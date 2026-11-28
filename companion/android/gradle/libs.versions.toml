@@ -1,0 +1,25 @@
+[versions]
+agp = "9.5.0"
+kotlin = "2.4.21"
+compose-bom = "2026.09.00"
+material3 = "1.5.0-beta02"
+activity-compose = "1.13.0"
+lifecycle = "2.11.0"
+core-ktx = "1.18.0"
+code-scanner = "16.1.0"
+installreferrer = "2.2"
+
+[libraries]
+androidx-activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activity-compose" }
+androidx-compose-bom = { module = "androidx.compose:compose-bom", version.ref = "compose-bom" }
+androidx-compose-material3 = { module = "androidx.compose.material3:material3", version.ref = "material3" }
+androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "core-ktx" }
+androidx-lifecycle-runtime = { module = "androidx.lifecycle:lifecycle-runtime", version.ref = "lifecycle" }
+# QR scanning through Google Play services: the scanner UI runs there, so no camera permission.
+play-services-code-scanner = { module = "com.google.android.gms:play-services-code-scanner", version.ref = "code-scanner" }
+# Reads the pairing data the PC's QR put in the Play Store link, so a fresh install pairs by itself.
+installreferrer = { module = "com.android.installreferrer:installreferrer", version.ref = "installreferrer" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }
+kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }

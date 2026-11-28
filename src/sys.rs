@@ -1,0 +1,1395 @@
+//! OS integrations. Every source is event-driven: callbacks that arrive on OS
+//! threads only `PostMessageW` to the UI thread, which owns all state.
+
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+
+use windows::core::{Interface, Ref, Result, BOOL, GUID, HSTRING, PCWSTR};
+use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
+use windows::Win32::Foundation::*;
+use windows::Win32::Globalization::{GetLocaleInfoEx, LCIDToLocaleName, LOCALE_SNATIVELANGUAGENAME};
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Graphics::Imaging::*;
+use windows::Win32::Media::Audio::Endpoints::*;
+use windows::Win32::Media::Audio::*;
+use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
+use windows::Win32::System::Com::*;
+use windows::Win32::System::DataExchange::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Memory::*;
+use windows::Win32::System::Ole::*;
+use windows::Win32::System::Power::*;
+use windows::Win32::System::Registry::*;
+use windows::Win32::System::SystemServices::*;
+use windows::Win32::UI::Accessibility::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows_core::implement;
+
+// ---------------- messaging ----------------
+
+pub static HWND_RAW: AtomicIsize = AtomicIsize::new(0);
+
+pub const WM_APP_MEDIA: u32 = WM_APP + 1; // Box<Option<media::Snap>>
+pub const WM_APP_ART: u32 = WM_APP + 2; // Box<Decoded>
+pub const WM_APP_VOLUME: u32 = WM_APP + 3; // wp = level*1000, lp = muted
+pub const WM_APP_DEVICE: u32 = WM_APP + 4; // default output changed
+pub const WM_APP_NET: u32 = WM_APP + 5; // Box<Net>
+pub const WM_APP_CAPS: u32 = WM_APP + 6;
+pub const WM_APP_LANG: u32 = WM_APP + 7;
+pub const WM_APP_FG: u32 = WM_APP + 8; // wp = 1 if foreground changed
+pub const WM_APP_THUMB: u32 = WM_APP + 9; // Box<Decoded>
+pub const WM_APP_LYRICS: u32 = WM_APP + 10; // Box<lyrics::Lyrics>
+pub const WM_APP_DRAG: u32 = WM_APP + 11; // wp = 1 enter / 0 leave
+pub const WM_APP_DROP: u32 = WM_APP + 12; // Box<Vec<String>>
+pub const WM_APP_NOTES: u32 = WM_APP + 13; // Box<notify::Batch>
+pub const WM_APP_PRIVACY: u32 = WM_APP + 14; // Box<Privacy>
+pub const WM_APP_GEO: u32 = WM_APP + 15; // Box<Option<(f64, f64)>>
+pub const WM_APP_PHONE: u32 = WM_APP + 18; // Box<share::Incoming>
+pub const WM_APP_WEATHER: u32 = WM_APP + 20; // Box<Option<weather::Weather>>
+pub const WM_APP_ASK: u32 = WM_APP + 21; // Box<ask::Reply>
+pub const WM_APP_KEYCHECK: u32 = WM_APP + 22; // Box<String>
+pub const WM_APP_CAL: u32 = WM_APP + 23; // Box<Option<Vec<calendar::Event>>>
+pub const WM_APP_CONVERTED: u32 = WM_APP + 24; // Box<Option<String>>: new file
+pub const WM_APP_CAMFRAME: u32 = WM_APP + 25; // Box<camera::Frame>
+pub const WM_APP_CAMERR: u32 = WM_APP + 26; // Box<camera::CamError>
+pub const WM_APP_LS: u32 = WM_APP + 27; // Box<localsend::Event>
+pub const WM_APP_KDE: u32 = WM_APP + 28; // Box<kdeconnect::Event>
+pub const WM_APP_SHOT: u32 = WM_APP + 29; // Box<String>: a new screenshot file
+pub const WM_APP_QUICK: u32 = WM_APP + 30; // Box<quick::Radios>
+pub const WM_APP_TRAY: u32 = WM_APP + 31; // Box<Vec<tray::TrayIcon>>
+pub const WM_APP_TRAYICON: u32 = WM_APP + 32; // Islet's own notification-area icon callbacks
+pub const WM_APP_CONN: u32 = WM_APP + 33; // Box<conn::ConnEvent>
+pub const WM_APP_TRAY_MENU_END: u32 = WM_APP + 34;
+pub const WM_APP_OCR: u32 = WM_APP + 19; // Box<String>: recognised text (may be empty)
+pub const WM_APP_DEVICE_ON: u32 = WM_APP + 17; // Box<String>: endpoint id that became active
+
+pub fn hwnd() -> HWND {
+    HWND(HWND_RAW.load(Ordering::Relaxed) as *mut _)
+}
+
+pub fn post_raw(msg: u32, wp: usize, lp: isize) {
+    unsafe {
+        let _ = PostMessageW(Some(hwnd()), msg, WPARAM(wp), LPARAM(lp));
+    }
+}
+
+pub fn post<T: Send + 'static>(msg: u32, v: T) {
+    let p = Box::into_raw(Box::new(v));
+    unsafe {
+        if PostMessageW(Some(hwnd()), msg, WPARAM(0), LPARAM(p as isize)).is_err() {
+            drop(Box::from_raw(p));
+        }
+    }
+}
+
+/// # Safety
+/// `lp` must come from `post::<T>` with the same `T`.
+pub unsafe fn take<T>(lp: LPARAM) -> Box<T> {
+    unsafe { Box::from_raw(lp.0 as *mut T) }
+}
+
+// ---------------- images ----------------
+
+pub struct Decoded {
+    pub key: u64,
+    pub w: u32,
+    pub h: u32,
+    pub px: Vec<u8>,
+}
+
+pub fn com_mta() {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
+}
+
+fn wic() -> Option<IWICImagingFactory> {
+    unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok() }
+}
+
+/// Scale to fit `max` px and convert to premultiplied BGRA.
+fn wic_pixels(f: &IWICImagingFactory, src: &IWICBitmapSource, max: u32) -> Option<(u32, u32, Vec<u8>)> {
+    unsafe {
+        let (mut w, mut h) = (0, 0);
+        src.GetSize(&mut w, &mut h).ok()?;
+        if w == 0 || h == 0 {
+            return None;
+        }
+        let s = (max as f32 / w.max(h) as f32).min(1.0);
+        let (tw, th) = (((w as f32 * s) as u32).max(1), ((h as f32 * s) as u32).max(1));
+        let scaler = f.CreateBitmapScaler().ok()?;
+        scaler.Initialize(src, tw, th, WICBitmapInterpolationModeHighQualityCubic).ok()?;
+        let conv = f.CreateFormatConverter().ok()?;
+        conv.Initialize(&scaler, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
+        let mut px = vec![0u8; (tw * th * 4) as usize];
+        conv.CopyPixels(std::ptr::null(), tw * 4, &mut px).ok()?;
+        Some((tw, th, px))
+    }
+}
+
+/// Images Windows can decode (HEIC/WebP need their codecs, which most PCs have).
+pub fn is_image(path: &str) -> bool {
+    let ext = std::path::Path::new(path).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "bmp" | "gif" | "tif" | "tiff" | "webp" | "heic" | "heif" | "ico" | "jxr")
+}
+
+/// Next to `src`, same name, new extension; never overwrites ("photo (2).jpg").
+fn sibling(src: &str, ext: &str) -> std::path::PathBuf {
+    let p = std::path::Path::new(src);
+    let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "image".into());
+    let dir = p.parent().map(|d| d.to_path_buf()).unwrap_or_default();
+    let first = dir.join(format!("{stem}.{ext}"));
+    if !first.exists() {
+        return first;
+    }
+    (2..1000).map(|n| dir.join(format!("{stem} ({n}).{ext}"))).find(|p| !p.exists()).unwrap_or(first)
+}
+
+/// Re-encode an image as PNG or JPEG with Windows' own codecs. Returns the new file.
+pub fn convert_image(src: &str, to_png: bool) -> Option<String> {
+    let f = wic()?;
+    let dest = sibling(src, if to_png { "png" } else { "jpg" });
+    let ok = (|| -> Option<()> {
+        unsafe {
+            let dec = f.CreateDecoderFromFilename(&windows::core::HSTRING::from(src), None, windows::Win32::Foundation::GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok()?;
+            let frame = dec.GetFrame(0).ok()?;
+            // JPEG has no transparency: flatten to 24-bit; PNG keeps alpha.
+            let fmt = if to_png { GUID_WICPixelFormat32bppBGRA } else { GUID_WICPixelFormat24bppBGR };
+            let conv = f.CreateFormatConverter().ok()?;
+            conv.Initialize(&frame, &fmt, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
+            let (mut w, mut h) = (0, 0);
+            conv.GetSize(&mut w, &mut h).ok()?;
+            let stream = f.CreateStream().ok()?;
+            stream.InitializeFromFilename(&windows::core::HSTRING::from(dest.as_os_str()), windows::Win32::Foundation::GENERIC_WRITE.0).ok()?;
+            let enc = f.CreateEncoder(if to_png { &GUID_ContainerFormatPng } else { &GUID_ContainerFormatJpeg }, std::ptr::null()).ok()?;
+            enc.Initialize(&stream, WICBitmapEncoderNoCache).ok()?;
+            let mut fe = None;
+            let mut props = None;
+            enc.CreateNewFrame(&mut fe, &mut props).ok()?;
+            let fe = fe?;
+            fe.Initialize(props.as_ref()).ok()?;
+            fe.SetSize(w, h).ok()?;
+            let mut pf = fmt;
+            fe.SetPixelFormat(&mut pf).ok()?;
+            fe.WriteSource(&conv, std::ptr::null()).ok()?;
+            fe.Commit().ok()?;
+            enc.Commit().ok()?;
+            Some(())
+        }
+    })();
+    if ok.is_none() {
+        let _ = std::fs::remove_file(&dest); // no half-written files
+        return None;
+    }
+    Some(dest.to_string_lossy().into_owned())
+}
+
+/// Open Explorer with the file selected.
+pub fn reveal(path: &str) {
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    let args = windows::core::HSTRING::from(format!("/select,\"{path}\""));
+    unsafe {
+        let _ = ShellExecuteW(None, windows::core::w!("open"), windows::core::w!("explorer.exe"), &args, None, windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL);
+    }
+}
+
+pub fn decode_stream(stream: &IStream, max: u32) -> Option<(u32, u32, Vec<u8>)> {
+    let f = wic()?;
+    unsafe {
+        let dec = f.CreateDecoderFromStream(stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand).ok()?;
+        let frame = dec.GetFrame(0).ok()?;
+        wic_pixels(&f, &frame.cast().ok()?, max)
+    }
+}
+
+/// Shell thumbnail (or icon) for a file, decoded off the UI thread.
+pub fn spawn_thumb(key: u64, path: String) {
+    std::thread::spawn(move || {
+        com_mta();
+        if let Some((w, h, px)) = thumb(&path, 96) {
+            post(WM_APP_THUMB, Decoded { key, w, h, px });
+        }
+    });
+}
+
+fn thumb(path: &str, size: i32) -> Option<(u32, u32, Vec<u8>)> {
+    unsafe {
+        let fac: IShellItemImageFactory = SHCreateItemFromParsingName(&HSTRING::from(path), None).ok()?;
+        let hbmp = fac.GetImage(SIZE { cx: size, cy: size }, SIIGBF_BIGGERSIZEOK).ok()?;
+        let f = wic();
+        let out = f.as_ref().and_then(|f| {
+            let bmp = f.CreateBitmapFromHBITMAP(hbmp, HPALETTE::default(), WICBitmapUsePremultipliedAlpha).ok()?;
+            wic_pixels(f, &bmp.cast().ok()?, size as u32)
+        });
+        let _ = DeleteObject(hbmp.into());
+        let (w, h, mut px) = out?;
+        // Opaque thumbnails often come back with alpha = 0 everywhere.
+        if px.chunks_exact(4).all(|p| p[3] == 0) {
+            px.chunks_exact_mut(4).for_each(|p| p[3] = 255);
+        }
+        Some((w, h, px))
+    }
+}
+
+/// Dominant, slightly saturated color of an image, for tinting UI.
+pub fn accent(px: &[u8]) -> [f32; 3] {
+    let (mut r, mut g, mut b, mut wsum) = (0f32, 0f32, 0f32, 0f32);
+    for p in px.chunks_exact(4).step_by(7) {
+        let (pb, pg, pr) = (p[0] as f32, p[1] as f32, p[2] as f32);
+        let mx = pr.max(pg).max(pb);
+        let mn = pr.min(pg).min(pb);
+        let w = (mx - mn) / 255.0 * (mx / 255.0) + 0.02; // favour vivid, bright pixels
+        r += pr * w;
+        g += pg * w;
+        b += pb * w;
+        wsum += w;
+    }
+    if wsum <= 0.0 {
+        return [0.9, 0.9, 0.95];
+    }
+    let mut c = [r / wsum / 255.0, g / wsum / 255.0, b / wsum / 255.0];
+    let mx = c[0].max(c[1]).max(c[2]).max(0.001);
+    let lift = (0.85 / mx).min(3.0); // normalise brightness so it reads on black
+    for v in &mut c {
+        *v = (*v * lift).min(1.0);
+    }
+    c
+}
+
+// ---------------- audio ----------------
+
+#[implement(IAudioEndpointVolumeCallback)]
+struct VolumeCb;
+
+impl IAudioEndpointVolumeCallback_Impl for VolumeCb_Impl {
+    fn OnNotify(&self, data: *mut AUDIO_VOLUME_NOTIFICATION_DATA) -> Result<()> {
+        if let Some(d) = unsafe { data.as_ref() } {
+            post_raw(WM_APP_VOLUME, (d.fMasterVolume * 1000.0).round() as usize, d.bMuted.as_bool() as isize);
+        }
+        Ok(())
+    }
+}
+
+#[implement(IMMNotificationClient)]
+struct DeviceCb;
+
+impl IMMNotificationClient_Impl for DeviceCb_Impl {
+    /// Earbuds connecting usually activate an endpoint without changing the
+    /// default device (especially behind virtual drivers like Nahimic).
+    fn OnDeviceStateChanged(&self, id: &PCWSTR, state: DEVICE_STATE) -> Result<()> {
+        if state == DEVICE_STATE_ACTIVE {
+            if let Ok(s) = unsafe { id.to_string() } {
+                post(WM_APP_DEVICE_ON, s);
+            }
+        }
+        Ok(())
+    }
+    fn OnDeviceAdded(&self, _: &PCWSTR) -> Result<()> {
+        Ok(())
+    }
+    fn OnDeviceRemoved(&self, _: &PCWSTR) -> Result<()> {
+        Ok(())
+    }
+    fn OnDefaultDeviceChanged(&self, flow: EDataFlow, role: ERole, _: &PCWSTR) -> Result<()> {
+        if flow == eRender && role == eConsole {
+            post_raw(WM_APP_DEVICE, 0, 0);
+        }
+        Ok(())
+    }
+    fn OnPropertyValueChanged(&self, _: &PCWSTR, _: &PROPERTYKEY) -> Result<()> {
+        Ok(())
+    }
+}
+
+pub struct Audio {
+    devices: IMMDeviceEnumerator,
+    endpoint: Option<IAudioEndpointVolume>,
+    volume_cb: IAudioEndpointVolumeCallback,
+    device_cb: IMMNotificationClient,
+}
+
+impl Audio {
+    pub fn new() -> Option<Self> {
+        unsafe {
+            let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+            let device_cb: IMMNotificationClient = DeviceCb.into();
+            let _ = devices.RegisterEndpointNotificationCallback(&device_cb);
+            let mut a = Self { devices, endpoint: None, volume_cb: VolumeCb.into(), device_cb };
+            a.rebind();
+            Some(a)
+        }
+    }
+
+    /// (Re)attach to the default output. Returns its friendly name.
+    pub fn rebind(&mut self) -> Option<String> {
+        unsafe {
+            if let Some(ep) = self.endpoint.take() {
+                let _ = ep.UnregisterControlChangeNotify(&self.volume_cb);
+            }
+            let dev = self.devices.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
+            if let Ok(ep) = dev.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) {
+                let _ = ep.RegisterControlChangeNotify(&self.volume_cb);
+                self.endpoint = Some(ep);
+            }
+            let store = dev.OpenPropertyStore(STGM_READ).ok()?;
+            let pv = store.GetValue(&PKEY_Device_FriendlyName).ok()?;
+            let s = PropVariantToStringAlloc(&pv).ok()?;
+            let name = s.to_string().ok();
+            CoTaskMemFree(Some(s.0 as _));
+            name
+        }
+    }
+
+    /// Friendly name of an *output* endpoint (None for microphones, virtual
+    /// audio drivers, or unknown ids).
+    pub fn render_name(&self, id: &str) -> Option<String> {
+        unsafe {
+            let dev = self.devices.GetDevice(&HSTRING::from(id)).ok()?;
+            if dev.cast::<IMMEndpoint>().ok()?.GetDataFlow().ok()? != eRender {
+                return None;
+            }
+            let store = dev.OpenPropertyStore(STGM_READ).ok()?;
+            let pv = store.GetValue(&PKEY_Device_FriendlyName).ok()?;
+            let s = PropVariantToStringAlloc(&pv).ok()?;
+            let name = s.to_string().ok();
+            CoTaskMemFree(Some(s.0 as _));
+            name.filter(|n| !is_virtual_audio(n))
+        }
+    }
+
+    pub fn level(&self) -> (f32, bool) {
+        let Some(ep) = &self.endpoint else { return (0.0, false) };
+        unsafe { (ep.GetMasterVolumeLevelScalar().unwrap_or(0.0), ep.GetMute().map(|m| m.as_bool()).unwrap_or(false)) }
+    }
+
+    pub fn set(&self, v: f32) {
+        if let Some(ep) = &self.endpoint {
+            unsafe {
+                if ep.GetMute().map(|m| m.as_bool()).unwrap_or(false) {
+                    let _ = ep.SetMute(false, std::ptr::null());
+                }
+                let _ = ep.SetMasterVolumeLevelScalar(v.clamp(0.0, 1.0), std::ptr::null());
+            }
+        }
+    }
+}
+
+impl Drop for Audio {
+    fn drop(&mut self) {
+        unsafe {
+            if let Some(ep) = &self.endpoint {
+                let _ = ep.UnregisterControlChangeNotify(&self.volume_cb);
+            }
+            let _ = self.devices.UnregisterEndpointNotificationCallback(&self.device_cb);
+        }
+    }
+}
+
+/// Virtual/processing endpoints that aren't something the user plugged in.
+pub fn is_virtual_audio(name: &str) -> bool {
+    let l = name.to_lowercase();
+    ["vad", "virtual", "voicemeeter", "cable", "steam streaming", "nahimic", "sonar"].iter().any(|k| l.contains(k))
+}
+
+// ---------------- power ----------------
+
+pub const POWER_GUIDS: [GUID; 3] = [GUID_ACDC_POWER_SOURCE, GUID_BATTERY_PERCENTAGE_REMAINING, GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS];
+
+pub fn register_power(hwnd: HWND) {
+    for g in &POWER_GUIDS {
+        unsafe {
+            // Lives for the process; Windows cleans up on exit.
+            let _ = RegisterPowerSettingNotification(HANDLE(hwnd.0), g, DEVICE_NOTIFY_WINDOW_HANDLE);
+        }
+    }
+}
+
+/// (has_battery, percent, on_ac)
+pub fn battery() -> (bool, u8, bool) {
+    let mut s = SYSTEM_POWER_STATUS::default();
+    unsafe {
+        if GetSystemPowerStatus(&mut s).is_err() {
+            return (false, 0, true);
+        }
+    }
+    let has = s.BatteryFlag != 128 && s.BatteryFlag != 255 && s.BatteryLifePercent <= 100;
+    (has, s.BatteryLifePercent.min(100), s.ACLineStatus == 1)
+}
+
+// ---------------- network ----------------
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Net {
+    pub online: bool,
+    pub wifi: bool,
+    pub name: String,
+}
+
+fn net_state() -> Net {
+    use windows::Networking::Connectivity::*;
+    let Ok(p) = NetworkInformation::GetInternetConnectionProfile() else {
+        return Net { online: false, wifi: false, name: String::new() };
+    };
+    let online = p.GetNetworkConnectivityLevel().map(|l| l == NetworkConnectivityLevel::InternetAccess).unwrap_or(false);
+    let wifi = p.IsWlanConnectionProfile().unwrap_or(false);
+    let name = if wifi {
+        p.WlanConnectionProfileDetails().and_then(|d| d.GetConnectedSsid()).map(|s| s.to_string()).unwrap_or_default()
+    } else {
+        p.ProfileName().map(|s| s.to_string()).unwrap_or_default()
+    };
+    Net { online, wifi, name }
+}
+
+/// Free bytes on the drive holding `dir`.
+pub fn free_space(dir: &std::path::Path) -> Option<u64> {
+    let mut free = 0u64;
+    let wide = windows::core::HSTRING::from(dir.as_os_str());
+    unsafe { windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(&wide, Some(&mut free), None, None).ok()? };
+    Some(free)
+}
+
+/// Watch the Screenshots folder (Win+PrtScn, Snipping Tool) and post each new image once it is
+/// fully written. One thread, asleep in the kernel until the folder changes.
+pub fn watch_screenshots() {
+    use windows::Win32::Storage::FileSystem::{FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_SIZE};
+    use windows::Win32::System::Threading::{WaitForSingleObject, INFINITE};
+    use windows::Win32::UI::Shell::{FOLDERID_Screenshots, KNOWN_FOLDER_FLAG, SHGetKnownFolderPath};
+    std::thread::spawn(|| unsafe {
+        let Ok(p) = SHGetKnownFolderPath(&FOLDERID_Screenshots, KNOWN_FOLDER_FLAG(0), None) else { return };
+        let dir = p.to_string().unwrap_or_default();
+        windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as _));
+        if dir.is_empty() || std::fs::create_dir_all(&dir).is_err() {
+            return;
+        }
+        let wide = windows::core::HSTRING::from(dir.as_str());
+        let Ok(h) = FindFirstChangeNotificationW(&wide, false, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_SIZE) else { return };
+        let newest = |since: std::time::SystemTime| -> Vec<(std::time::SystemTime, String)> {
+            std::fs::read_dir(&dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|e| {
+                    let m = e.metadata().ok()?;
+                    let t = m.created().or_else(|_| m.modified()).ok()?;
+                    let p = e.path();
+                    (m.is_file() && t > since && is_image(&p.to_string_lossy())).then(|| (t, p.to_string_lossy().into_owned()))
+                })
+                .collect()
+        };
+        let mut since = std::time::SystemTime::now();
+        while WaitForSingleObject(h, INFINITE).0 == 0 {
+            std::thread::sleep(std::time::Duration::from_millis(400)); // let the writer finish
+            let mut found = newest(since);
+            found.sort();
+            for (t, path) in found {
+                // Written completely? Same size twice in a row.
+                let size = || std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                let mut last = size();
+                for _ in 0..20 {
+                    std::thread::sleep(std::time::Duration::from_millis(150));
+                    let now = size();
+                    if now == last && now > 0 {
+                        break;
+                    }
+                    last = now;
+                }
+                since = since.max(t);
+                post(WM_APP_SHOT, path);
+            }
+            if FindNextChangeNotification(h).is_err() {
+                break;
+            }
+        }
+        let _ = FindCloseChangeNotification(h);
+    });
+}
+
+/// Explorer's "TaskbarCreated" message (it restarted: add the tray icon again).
+pub fn taskbar_created() -> u32 {
+    static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *ID.get_or_init(|| unsafe { RegisterWindowMessageW(windows::core::w!("TaskbarCreated")) })
+}
+
+/// The icon embedded in the executable, shared by Explorer and our windows.
+pub fn app_icon() -> Option<HICON> {
+    unsafe {
+        let inst = GetModuleHandleW(None).ok()?;
+        LoadIconW(Some(inst.into()), PCWSTR::from_raw(1 as *const u16)).ok()
+    }
+}
+
+/// Islet's notification-area icon uses the same approved mark as the executable.
+pub fn set_tray_icon(hwnd: HWND, on: bool) {
+    use windows::Win32::UI::Shell::*;
+    unsafe {
+        let mut nid = NOTIFYICONDATAW { cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32, hWnd: hwnd, uID: 1, ..Default::default() };
+        if !on {
+            let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+            return;
+        }
+        let Some(icon) = app_icon() else { return };
+        nid.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE;
+        nid.uCallbackMessage = WM_APP_TRAYICON;
+        nid.hIcon = icon;
+        for (d, c) in nid.szTip.iter_mut().zip("Islet".encode_utf16()) {
+            *d = c;
+        }
+        if !Shell_NotifyIconW(NIM_MODIFY, &nid).as_bool() {
+            let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+        }
+    }
+}
+
+pub fn watch_network() {
+    std::thread::spawn(|| {
+        com_mta();
+        post(WM_APP_NET, net_state());
+        let handler = windows::Networking::Connectivity::NetworkStatusChangedEventHandler::new(|_| {
+            post(WM_APP_NET, net_state());
+            Ok(())
+        });
+        // Registration lives for the process.
+        let _ = windows::Networking::Connectivity::NetworkInformation::NetworkStatusChanged(&handler);
+    });
+}
+
+// ---------------- keyboard ----------------
+
+static CAPS_DOWN: AtomicBool = AtomicBool::new(false);
+
+unsafe extern "system" fn kb_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 {
+        let k = unsafe { &*(lp.0 as *const KBDLLHOOKSTRUCT) };
+        let up = matches!(wp.0 as u32, WM_KEYUP | WM_SYSKEYUP);
+        match VIRTUAL_KEY(k.vkCode as u16) {
+            VK_CAPITAL if !up => {
+                if !CAPS_DOWN.swap(true, Ordering::Relaxed) {
+                    post_raw(WM_APP_CAPS, 0, 0);
+                }
+            }
+            VK_CAPITAL => CAPS_DOWN.store(false, Ordering::Relaxed),
+            VK_SPACE | VK_SHIFT | VK_LSHIFT | VK_RSHIFT | VK_MENU | VK_LMENU | VK_RMENU | VK_LWIN | VK_RWIN | VK_CONTROL | VK_LCONTROL | VK_RCONTROL if up => {
+                post_raw(WM_APP_LANG, 0, 0)
+            }
+            _ => {}
+        }
+    }
+    unsafe { CallNextHookEx(None, code, wp, lp) }
+}
+
+/// Low-level hook only forwards Caps Lock and language-switch chords; no key data is kept.
+pub fn hook_keyboard() {
+    unsafe {
+        let module = GetModuleHandleW(None).ok().map(|m| HINSTANCE(m.0));
+        let _ = SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb_proc), module, 0);
+    }
+}
+
+pub fn caps_on() -> bool {
+    unsafe { GetKeyState(VK_CAPITAL.0 as i32) & 1 == 1 }
+}
+
+pub fn fg_layout() -> isize {
+    unsafe {
+        let fg = GetForegroundWindow();
+        let tid = GetWindowThreadProcessId(fg, None);
+        GetKeyboardLayout(tid).0 as isize
+    }
+}
+
+/// (native language name, short code) for a keyboard layout handle.
+pub fn layout_name(hkl: isize) -> (String, String) {
+    let lcid = (hkl & 0xffff) as u32;
+    let mut buf = [0u16; 85];
+    let n = unsafe { LCIDToLocaleName(lcid, Some(&mut buf), 0) };
+    if n <= 1 {
+        return ("Keyboard".into(), "??".into());
+    }
+    let tag = String::from_utf16_lossy(&buf[..n as usize - 1]);
+    let code = tag.split('-').next().unwrap_or("").to_uppercase();
+    let mut out = [0u16; 128];
+    let m = unsafe { GetLocaleInfoEx(PCWSTR(buf.as_ptr()), LOCALE_SNATIVELANGUAGENAME, Some(&mut out)) };
+    let mut name = if m > 1 { String::from_utf16_lossy(&out[..m as usize - 1]) } else { tag };
+    if let Some(first) = name.chars().next() {
+        name = first.to_uppercase().collect::<String>() + &name[first.len_utf8()..];
+    }
+    (name, code)
+}
+
+// ---------------- foreground / full-screen ----------------
+
+pub static FG_PENDING: AtomicBool = AtomicBool::new(false);
+
+unsafe extern "system" fn win_event(_: HWINEVENTHOOK, event: u32, hwnd: HWND, id_object: i32, _: i32, _: u32, _: u32) {
+    let _ = (event, hwnd, id_object);
+    // Coalesce bursts of foreground switches (Alt+Tab).
+    if !FG_PENDING.swap(true, Ordering::Relaxed) {
+        post_raw(WM_APP_FG, 1, 0);
+    }
+}
+
+pub fn hook_foreground() {
+    unsafe {
+        SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(win_event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+    }
+}
+
+/// Is the foreground window an app (not the desktop or taskbar) on `mon`? Only then can it go
+/// full-screen in place (browser video, F11), so only then does Islet keep checking.
+pub fn app_in_front_on(mon: HMONITOR, me: HWND) -> bool {
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.is_invalid() || fg == me || MonitorFromWindow(fg, MONITOR_DEFAULTTONULL) != mon {
+            return false;
+        }
+        let mut cls = [0u16; 64];
+        let n = GetClassNameW(fg, &mut cls) as usize;
+        !matches!(String::from_utf16_lossy(&cls[..n]).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
+    }
+}
+
+pub fn fullscreen_on(mon: HMONITOR, me: HWND) -> bool {
+    unsafe {
+        if let Ok(s) = SHQueryUserNotificationState() {
+            if s == QUNS_RUNNING_D3D_FULL_SCREEN || s == QUNS_PRESENTATION_MODE {
+                return true;
+            }
+        }
+        let fg = GetForegroundWindow();
+        if fg.is_invalid() || fg == me || MonitorFromWindow(fg, MONITOR_DEFAULTTONULL) != mon {
+            return false;
+        }
+        let mut cls = [0u16; 64];
+        let n = GetClassNameW(fg, &mut cls) as usize;
+        let cls = String::from_utf16_lossy(&cls[..n]);
+        if matches!(cls.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "XamlExplorerHostIslandWindow") {
+            return false;
+        }
+        if GetWindowLongW(fg, GWL_STYLE) as u32 & WS_CAPTION.0 == WS_CAPTION.0 {
+            return false; // a maximised window with a title bar is not "full-screen"
+        }
+        let mut wr = RECT::default();
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if GetWindowRect(fg, &mut wr).is_err() || !GetMonitorInfoW(mon, &mut mi).as_bool() {
+            return false;
+        }
+        let m = mi.rcMonitor;
+        wr.left <= m.left && wr.top <= m.top && wr.right >= m.right && wr.bottom >= m.bottom
+    }
+}
+
+// ---------------- clipboard ----------------
+
+struct ClipGuard;
+impl Drop for ClipGuard {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseClipboard();
+        }
+    }
+}
+
+fn open_clipboard(hwnd: HWND) -> Option<ClipGuard> {
+    // Another app may hold it briefly; a few quick retries beat a timer.
+    for _ in 0..4 {
+        if unsafe { OpenClipboard(Some(hwnd)) }.is_ok() {
+            return Some(ClipGuard);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+    None
+}
+
+fn fmt(name: PCWSTR) -> u32 {
+    unsafe { RegisterClipboardFormatW(name) }
+}
+
+/// Clipboard text, unless the source marked it private (password managers).
+pub fn read_clipboard(hwnd: HWND) -> Option<String> {
+    unsafe {
+        if IsClipboardFormatAvailable(CF_UNICODETEXT.0 as u32).is_err() {
+            return None;
+        }
+        let _g = open_clipboard(hwnd)?;
+        if IsClipboardFormatAvailable(fmt(windows::core::w!("ExcludeClipboardContentFromMonitorProcessing"))).is_ok() {
+            return None;
+        }
+        let allow = fmt(windows::core::w!("CanIncludeInClipboardHistory"));
+        if let Ok(h) = GetClipboardData(allow) {
+            let p = GlobalLock(HGLOBAL(h.0)) as *const u32;
+            let deny = !p.is_null() && *p == 0;
+            let _ = GlobalUnlock(HGLOBAL(h.0));
+            if deny {
+                return None;
+            }
+        }
+        let h = GetClipboardData(CF_UNICODETEXT.0 as u32).ok()?;
+        let g = HGLOBAL(h.0);
+        let p = GlobalLock(g) as *const u16;
+        if p.is_null() {
+            return None;
+        }
+        let max = GlobalSize(g) / 2;
+        let mut len = 0;
+        while len < max && *p.add(len) != 0 {
+            len += 1;
+        }
+        let s = String::from_utf16_lossy(std::slice::from_raw_parts(p, len));
+        let _ = GlobalUnlock(g);
+        Some(s)
+    }
+}
+
+pub fn write_clipboard(hwnd: HWND, s: &str) -> bool {
+    unsafe {
+        let Some(_g) = open_clipboard(hwnd) else { return false };
+        let _ = EmptyClipboard();
+        let wide: Vec<u16> = s.encode_utf16().chain(std::iter::once(0)).collect();
+        let Ok(mem) = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2) else { return false };
+        let p = GlobalLock(mem) as *mut u16;
+        if p.is_null() {
+            let _ = GlobalFree(Some(mem));
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(wide.as_ptr(), p, wide.len());
+        let _ = GlobalUnlock(mem);
+        if SetClipboardData(CF_UNICODETEXT.0 as u32, Some(HANDLE(mem.0))).is_err() {
+            let _ = GlobalFree(Some(mem));
+            return false;
+        }
+        true
+    }
+}
+
+// ---------------- drag & drop ----------------
+
+fn hdrop_format() -> FORMATETC {
+    FORMATETC { cfFormat: CF_HDROP.0, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 }
+}
+
+fn has_files(d: &IDataObject) -> bool {
+    unsafe { d.QueryGetData(&hdrop_format()) == S_OK }
+}
+
+fn read_files(d: &IDataObject) -> Vec<String> {
+    let mut out = Vec::new();
+    unsafe {
+        let Ok(mut medium) = d.GetData(&hdrop_format()) else { return out };
+        let hdrop = HDROP(medium.u.hGlobal.0);
+        let n = DragQueryFileW(hdrop, u32::MAX, None);
+        for i in 0..n {
+            let len = DragQueryFileW(hdrop, i, None) as usize;
+            let mut buf = vec![0u16; len + 1];
+            DragQueryFileW(hdrop, i, Some(&mut buf));
+            out.push(String::from_utf16_lossy(&buf[..len]));
+        }
+        ReleaseStgMedium(&mut medium);
+    }
+    out
+}
+
+#[implement(IDropTarget)]
+struct DropTarget;
+
+impl IDropTarget_Impl for DropTarget_Impl {
+    fn DragEnter(&self, data: Ref<IDataObject>, _: MODIFIERKEYS_FLAGS, _: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
+        let ok = data.as_ref().map(has_files).unwrap_or(false);
+        ACCEPT.store(ok, Ordering::Relaxed);
+        unsafe { *effect = if ok { DROPEFFECT_COPY } else { DROPEFFECT_NONE } };
+        if ok {
+            post_raw(WM_APP_DRAG, 1, 0);
+        }
+        Ok(())
+    }
+    fn DragOver(&self, _: MODIFIERKEYS_FLAGS, _: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
+        unsafe { *effect = if ACCEPT.load(Ordering::Relaxed) { DROPEFFECT_COPY } else { DROPEFFECT_NONE } };
+        Ok(())
+    }
+    fn DragLeave(&self) -> Result<()> {
+        post_raw(WM_APP_DRAG, 0, 0);
+        Ok(())
+    }
+    fn Drop(&self, data: Ref<IDataObject>, _: MODIFIERKEYS_FLAGS, _: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
+        let files = data.as_ref().map(read_files).unwrap_or_default();
+        unsafe { *effect = if files.is_empty() { DROPEFFECT_NONE } else { DROPEFFECT_COPY } };
+        if !files.is_empty() {
+            post(WM_APP_DROP, files);
+        }
+        post_raw(WM_APP_DRAG, 0, 0);
+        Ok(())
+    }
+}
+
+static ACCEPT: AtomicBool = AtomicBool::new(false);
+
+pub fn register_drop(hwnd: HWND) {
+    let t: IDropTarget = DropTarget.into();
+    unsafe {
+        let _ = RegisterDragDrop(hwnd, &t);
+    }
+}
+
+/// Shell data object for a file (CF_HDROP + shell formats); what Explorer would drag.
+pub fn file_data(path: &str) -> Option<IDataObject> {
+    unsafe {
+        let item = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(path), None).ok()?;
+        item.BindToHandler::<_, IDataObject>(None, &BHID_DataObject).ok()
+    }
+}
+
+/// Data object carrying plain text (CF_UNICODETEXT).
+pub fn text_data(s: &str) -> Option<IDataObject> {
+    unsafe {
+        let data = SHCreateDataObject::<_, IDataObject>(None, None, None::<&IDataObject>).ok()?;
+        let wide: Vec<u16> = s.encode_utf16().chain(std::iter::once(0)).collect();
+        let mem = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2).ok()?;
+        let p = GlobalLock(mem) as *mut u16;
+        if p.is_null() {
+            let _ = GlobalFree(Some(mem));
+            return None;
+        }
+        std::ptr::copy_nonoverlapping(wide.as_ptr(), p, wide.len());
+        let _ = GlobalUnlock(mem);
+        let fmt = FORMATETC { cfFormat: CF_UNICODETEXT.0, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+        let medium = STGMEDIUM { tymed: TYMED_HGLOBAL.0 as u32, u: STGMEDIUM_0 { hGlobal: mem }, pUnkForRelease: std::mem::ManuallyDrop::new(None) };
+        // fRelease = true: the data object now owns `mem`.
+        if data.SetData(&fmt, &medium, true).is_err() {
+            let _ = GlobalFree(Some(mem));
+            return None;
+        }
+        Some(data)
+    }
+}
+
+/// Modal shell drag of a file (shell supplies drag image + drop source).
+/// Must be called while the app state is NOT borrowed (runs a nested loop).
+pub fn drag_out(hwnd: HWND, path: &str) {
+    if let Some(data) = file_data(path) {
+        unsafe {
+            let _ = SHDoDragDrop(Some(hwnd), &data, None, DROPEFFECT_COPY | DROPEFFECT_LINK);
+        }
+    }
+}
+
+/// Modal drag of plain text (clipboard history item → chat, email, editor).
+pub fn drag_text(hwnd: HWND, s: &str) {
+    if let Some(data) = text_data(s) {
+        unsafe {
+            let _ = SHDoDragDrop(Some(hwnd), &data, None, DROPEFFECT_COPY);
+        }
+    }
+}
+
+pub fn open_path(path: &str) {
+    unsafe {
+        ShellExecuteW(None, windows::core::w!("open"), &HSTRING::from(path), None, None, SW_SHOWNORMAL);
+    }
+}
+
+// ---------------- misc ----------------
+
+const RUN_KEY: PCWSTR = windows::core::w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+
+pub fn autostart() -> bool {
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, windows::core::w!("Islet"), RRF_RT_REG_SZ, None, None, None) == ERROR_SUCCESS }
+}
+
+pub fn set_autostart(on: bool) {
+    unsafe {
+        if on {
+            let Ok(exe) = std::env::current_exe() else { return };
+            let v: Vec<u16> = format!("\"{}\"", exe.display()).encode_utf16().chain(std::iter::once(0)).collect();
+            let _ = RegSetKeyValueW(HKEY_CURRENT_USER, RUN_KEY, windows::core::w!("Islet"), REG_SZ.0, Some(v.as_ptr().cast()), (v.len() * 2) as u32);
+        } else {
+            let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, windows::core::w!("Islet"));
+        }
+    }
+}
+
+pub fn animations_enabled() -> bool {
+    let mut on = BOOL(1);
+    unsafe {
+        let _ = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut on as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
+    }
+    on.as_bool()
+}
+
+// ---------------- displays ----------------
+
+/// Monitors with the primary first, then Windows' enumeration order.
+pub fn monitors() -> Vec<HMONITOR> {
+    unsafe extern "system" fn cb(m: HMONITOR, _: HDC, _: *mut RECT, lp: LPARAM) -> BOOL {
+        unsafe { (*(lp.0 as *mut Vec<HMONITOR>)).push(m) };
+        BOOL(1)
+    }
+    let mut v: Vec<HMONITOR> = Vec::new();
+    unsafe {
+        let _ = EnumDisplayMonitors(None, None, Some(cb), LPARAM(&mut v as *mut _ as isize));
+    }
+    v.sort_by_key(|m| {
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        unsafe {
+            let _ = GetMonitorInfoW(*m, &mut mi);
+        }
+        (mi.dwFlags & MONITORINFOF_PRIMARY) == 0
+    });
+    v
+}
+
+// ---------------- camera / microphone in use ----------------
+
+#[derive(Default, Clone, PartialEq, Debug)]
+pub struct Privacy {
+    pub cam: Option<String>,
+    pub mic: Option<String>,
+}
+
+const CONSENT: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\";
+
+fn qword(key: HKEY, sub: &str, name: PCWSTR) -> u64 {
+    let sub = HSTRING::from(sub);
+    let mut v = 0u64;
+    let mut n = 8u32;
+    unsafe {
+        let _ = RegGetValueW(key, PCWSTR(sub.as_ptr()), name, RRF_RT_REG_QWORD, None, Some(&mut v as *mut _ as *mut _), Some(&mut n));
+    }
+    v
+}
+
+fn subkeys(key: HKEY) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut buf = [0u16; 512];
+    for i in 0.. {
+        let mut len = buf.len() as u32;
+        if unsafe { RegEnumKeyExW(key, i, Some(windows::core::PWSTR(buf.as_mut_ptr())), &mut len, None, None, None, None) } != ERROR_SUCCESS {
+            break;
+        }
+        out.push(String::from_utf16_lossy(&buf[..len as usize]));
+    }
+    out
+}
+
+/// Friendly app name from a consent-store key ("C:#Program Files#Zoom#Zoom.exe",
+/// "Microsoft.WindowsCamera_8wekyb3d8bbwe").
+pub fn consent_app_name(k: &str) -> String {
+    let last = k.rsplit('#').next().unwrap_or(k);
+    let stem = last.trim_end_matches(".exe").trim_end_matches(".EXE");
+    let stem = stem.split('_').next().unwrap_or(stem);
+    stem.rsplit('.').next().unwrap_or(stem).to_string()
+}
+
+fn using(key: HKEY, name: &str) -> bool {
+    qword(key, name, windows::core::w!("LastUsedTimeStop")) == 0 && qword(key, name, windows::core::w!("LastUsedTimeStart")) != 0
+}
+
+fn in_use(root: HKEY) -> Option<String> {
+    for name in subkeys(root) {
+        if name == "NonPackaged" {
+            let mut np = HKEY::default();
+            let sub = HSTRING::from("NonPackaged");
+            if unsafe { RegOpenKeyExW(root, PCWSTR(sub.as_ptr()), None, KEY_READ, &mut np) } == ERROR_SUCCESS {
+                let hit = subkeys(np).into_iter().find(|n| using(np, n));
+                unsafe {
+                    let _ = RegCloseKey(np);
+                }
+                if let Some(h) = hit {
+                    return Some(consent_app_name(&h));
+                }
+            }
+        } else if using(root, &name) {
+            return Some(consent_app_name(&name));
+        }
+    }
+    None
+}
+
+/// Sleeps on registry change notifications; wakes only when an app starts or
+/// stops using the camera or microphone.
+pub fn watch_privacy() {
+    std::thread::spawn(|| unsafe {
+        let mut keys = [HKEY::default(); 2];
+        for (i, cap) in ["webcam", "microphone"].iter().enumerate() {
+            let p = HSTRING::from(format!("{CONSENT}{cap}"));
+            if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(p.as_ptr()), None, KEY_READ | KEY_NOTIFY, &mut keys[i]) != ERROR_SUCCESS {
+                return;
+            }
+        }
+        let events: Vec<HANDLE> = (0..2).filter_map(|_| windows::Win32::System::Threading::CreateEventW(None, false, false, None).ok()).collect();
+        if events.len() != 2 {
+            return;
+        }
+        let mut last = Privacy { cam: Some(String::new()), mic: None }; // force the first post
+        loop {
+            for (k, e) in keys.iter().zip(&events) {
+                let _ = RegNotifyChangeKeyValue(*k, true, REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET, Some(*e), true);
+            }
+            let now = Privacy { cam: in_use(keys[0]), mic: in_use(keys[1]) };
+            if now != last {
+                post(WM_APP_PRIVACY, now.clone());
+                last = now;
+            }
+            windows::Win32::System::Threading::WaitForMultipleObjects(&events, false, u32::MAX);
+        }
+    });
+}
+
+// ---------------- native volume / brightness flyout ----------------
+
+fn native_osd_windows() -> Vec<HWND> {
+    let mut found = Vec::new();
+    unsafe {
+        let Ok(tray) = FindWindowW(windows::core::w!("Shell_TrayWnd"), PCWSTR::null()) else { return found };
+        let mut explorer = 0u32;
+        GetWindowThreadProcessId(tray, Some(&mut explorer));
+        let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+        let mut after: Option<HWND> = None;
+        while let Ok(h) = FindWindowExW(None, after, windows::core::w!("XamlExplorerHostIslandWindow"), PCWSTR::null()) {
+            after = Some(h);
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
+            let mut r = RECT::default();
+            let small = GetWindowRect(h, &mut r).is_ok() && (r.right - r.left) < sw / 2 && (r.bottom - r.top) < sh / 2;
+            if pid == explorer && ex & WS_EX_NOACTIVATE.0 != 0 && small {
+                found.push(h);
+            }
+        }
+    }
+    found
+}
+
+/// Make Explorer's volume/brightness flyout invisible and click-through (or
+/// restore it). Same approach as Bloom; always restored on exit.
+pub fn set_native_osd_hidden(hide: bool) {
+    for h in native_osd_windows() {
+        set_window_ghost(h, hide);
+    }
+}
+
+/// Fully transparent + click-through (or back). Idempotent; a window that is
+/// layered at alpha 0 is treated as ours to restore (even after a crash).
+fn set_window_ghost(h: HWND, hide: bool) {
+    unsafe {
+        let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
+        let mut alpha = 255u8;
+        let hidden = ex & WS_EX_LAYERED.0 != 0 && GetLayeredWindowAttributes(h, None, Some(&mut alpha), None).is_ok() && alpha == 0;
+        if hide && !hidden {
+            SetWindowLongW(h, GWL_EXSTYLE, (ex | WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0) as i32);
+            let _ = SetLayeredWindowAttributes(h, COLORREF(0), 0, LWA_ALPHA);
+        } else if !hide && hidden {
+            let _ = SetLayeredWindowAttributes(h, COLORREF(0), 255, LWA_ALPHA);
+            SetWindowLongW(h, GWL_EXSTYLE, (ex & !(WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0)) as i32);
+        }
+    }
+}
+
+// ---------------- location (for prayer times) ----------------
+
+/// One-shot Windows location lookup; posts WM_APP_GEO with Some((lat, lng)) or None.
+pub fn locate() {
+    std::thread::spawn(|| {
+        com_mta();
+        let r = (|| {
+            let g = windows::Devices::Geolocation::Geolocator::new().ok()?;
+            let p = g.GetGeopositionAsync().ok()?.join().ok()?.Coordinate().ok()?.Point().ok()?.Position().ok()?;
+            Some((p.Latitude, p.Longitude))
+        })();
+        post(WM_APP_GEO, r);
+    });
+}
+
+// ---------------- time zones ----------------
+
+pub struct Zone {
+    pub key: String,
+    pub display: String,
+    info: windows::Win32::System::Time::DYNAMIC_TIME_ZONE_INFORMATION,
+}
+
+/// Every Windows time zone, in the order Windows lists them (west -> east).
+pub fn zones() -> &'static [Zone] {
+    use std::sync::OnceLock;
+    use windows::Win32::System::Time::*;
+    static Z: OnceLock<Vec<Zone>> = OnceLock::new();
+    Z.get_or_init(|| {
+        let mut v = Vec::new();
+        for i in 0.. {
+            let mut d = DYNAMIC_TIME_ZONE_INFORMATION::default();
+            if unsafe { EnumDynamicTimeZoneInformation(i, &mut d) } != 0 {
+                break;
+            }
+            let w = |a: &[u16]| String::from_utf16_lossy(&a[..a.iter().position(|c| *c == 0).unwrap_or(a.len())]);
+            let key = w(&d.TimeZoneKeyName);
+            let display = zone_display(&key).unwrap_or_else(|| key.clone());
+            v.push(Zone { key, display, info: d });
+        }
+        v
+    })
+}
+
+fn zone_display(key: &str) -> Option<String> {
+    let sub = HSTRING::from(format!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\{key}"));
+    let mut buf = [0u16; 256];
+    let mut n = (buf.len() * 2) as u32;
+    let r = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, PCWSTR(sub.as_ptr()), windows::core::w!("Display"), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr().cast()), Some(&mut n)) };
+    (r == ERROR_SUCCESS).then(|| String::from_utf16_lossy(&buf[..(n as usize / 2).saturating_sub(1)]))
+}
+
+/// Current UTC offset of a zone in minutes (DST-aware).
+pub fn zone_offset_min(key: &str, utc_ms: i64) -> Option<i32> {
+    use windows::Win32::System::Time::*;
+    let z = zones().iter().find(|z| z.key == key)?;
+    let ticks = (utc_ms + 11_644_473_600_000) * 10_000;
+    let ft = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
+    let (mut utc, mut local) = (SYSTEMTIME::default(), SYSTEMTIME::default());
+    unsafe {
+        FileTimeToSystemTime(&ft, &mut utc).ok()?;
+        SystemTimeToTzSpecificLocalTimeEx(Some(&z.info), &utc, &mut local).ok()?;
+        let mut lf = FILETIME::default();
+        SystemTimeToFileTime(&local, &mut lf).ok()?;
+        let lt = ((lf.dwHighDateTime as i64) << 32) | lf.dwLowDateTime as i64;
+        Some(((lt - ticks) / 600_000_000) as i32)
+    }
+}
+
+/// "(UTC+09:00) Osaka, Sapporo, Tokyo" -> the city the query matched, else the first.
+pub fn zone_city(display: &str, query: &str) -> String {
+    let list = display.split_once(") ").map(|x| x.1).unwrap_or(display);
+    let q = query.trim().to_lowercase();
+    let cities: Vec<&str> = list.split(", ").map(|c| c.trim()).collect();
+    cities.iter().find(|c| !q.is_empty() && c.to_lowercase().contains(&q)).or(cities.first()).map(|c| c.to_string()).unwrap_or_default()
+}
+
+/// Zones whose display name or key contains every word of the query.
+pub fn search_zones(query: &str) -> Vec<&'static Zone> {
+    let words: Vec<String> = query.to_lowercase().split_whitespace().map(String::from).collect();
+    zones()
+        .iter()
+        .filter(|z| {
+            let hay = format!("{} {}", z.display, z.key).to_lowercase();
+            words.iter().all(|w| hay.contains(w.as_str()))
+        })
+        .collect()
+}
+
+pub fn offset_label(min: i32) -> String {
+    format!("UTC{}{:02}:{:02}", if min < 0 { '−' } else { '+' }, min.abs() / 60, min.abs() % 60)
+}
+
+// ---------------- hotkey ----------------
+
+pub const HOTKEY_ID: i32 = 1;
+pub const OCR_HOTKEY_ID: i32 = 2;
+pub const ASK_HOTKEY_ID: i32 = 3;
+
+/// Ctrl+Alt+Space: the Ask bar.
+pub fn set_ask_hotkey(hwnd: HWND, on: bool) {
+    unsafe {
+        let _ = UnregisterHotKey(Some(hwnd), ASK_HOTKEY_ID);
+        if on {
+            let _ = RegisterHotKey(Some(hwnd), ASK_HOTKEY_ID, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 0x20);
+        }
+    }
+}
+
+/// Encrypt a secret for this Windows user (DPAPI), as hex for the settings file.
+pub fn protect(s: &str) -> String {
+    use windows::Win32::Security::Cryptography::*;
+    if s.is_empty() {
+        return String::new();
+    }
+    unsafe {
+        let inp = CRYPT_INTEGER_BLOB { cbData: s.len() as u32, pbData: s.as_ptr() as *mut u8 };
+        let mut out = CRYPT_INTEGER_BLOB::default();
+        if CryptProtectData(&inp, windows::core::PCWSTR::null(), None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut out).is_err() {
+            return String::new();
+        }
+        let hex = std::slice::from_raw_parts(out.pbData, out.cbData as usize).iter().map(|b| format!("{b:02x}")).collect();
+        let _ = windows::Win32::Foundation::LocalFree(Some(windows::Win32::Foundation::HLOCAL(out.pbData as _)));
+        hex
+    }
+}
+
+pub fn unprotect(hex: &str) -> Option<String> {
+    use windows::Win32::Security::Cryptography::*;
+    if hex.is_empty() || hex.len() % 2 != 0 {
+        return None;
+    }
+    let bytes: Vec<u8> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16)).collect::<std::result::Result<_, _>>().ok()?;
+    unsafe {
+        let inp = CRYPT_INTEGER_BLOB { cbData: bytes.len() as u32, pbData: bytes.as_ptr() as *mut u8 };
+        let mut out = CRYPT_INTEGER_BLOB::default();
+        CryptUnprotectData(&inp, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut out).ok()?;
+        let s = String::from_utf8(std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec()).ok();
+        let _ = windows::Win32::Foundation::LocalFree(Some(windows::Win32::Foundation::HLOCAL(out.pbData as _)));
+        s
+    }
+}
+
+/// Windows display language tag, e.g. "en-US".
+pub fn user_language() -> String {
+    let mut buf = [0u16; 85];
+    let n = unsafe { windows::Win32::Globalization::GetUserDefaultLocaleName(&mut buf) };
+    if n > 1 { String::from_utf16_lossy(&buf[..n as usize - 1]) } else { "en-US".into() }
+}
+
+/// Ctrl+Alt+T: copy text from the screen.
+pub fn set_ocr_hotkey(hwnd: HWND, on: bool) {
+    unsafe {
+        let _ = UnregisterHotKey(Some(hwnd), OCR_HOTKEY_ID);
+        if on {
+            let _ = RegisterHotKey(Some(hwnd), OCR_HOTKEY_ID, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, b'T' as u32);
+        }
+    }
+}
+
+pub fn set_hotkey(hwnd: HWND, on: bool) {
+    unsafe {
+        let _ = UnregisterHotKey(Some(hwnd), HOTKEY_ID);
+        if on {
+            let _ = RegisterHotKey(Some(hwnd), HOTKEY_ID, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, b'N' as u32);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    fn read_text(d: &windows::Win32::System::Com::IDataObject) -> String {
+        use windows::Win32::System::Com::*;
+        use windows::Win32::System::Memory::*;
+        use windows::Win32::System::Ole::*;
+        unsafe {
+            let fmt = FORMATETC { cfFormat: CF_UNICODETEXT.0, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+            let mut m = d.GetData(&fmt).expect("text format present");
+            let g = m.u.hGlobal;
+            let p = GlobalLock(g) as *const u16;
+            let mut n = 0;
+            while *p.add(n) != 0 {
+                n += 1;
+            }
+            let out = String::from_utf16_lossy(std::slice::from_raw_parts(p, n));
+            let _ = GlobalUnlock(g);
+            ReleaseStgMedium(&mut m);
+            out
+        }
+    }
+
+    /// The payloads that drag-out hands to the shell: files carry CF_HDROP with
+    /// the right path, clipboard items carry the exact text.
+    #[test]
+    fn drag_payloads() {
+        unsafe {
+            let _ = windows::Win32::System::Ole::OleInitialize(None);
+        }
+        let text = "héllo — Islet ✓";
+        assert_eq!(read_text(&super::text_data(text).expect("text data object")), text);
+
+        let path = std::env::temp_dir().join("islet-drag-test.txt");
+        std::fs::write(&path, "x").unwrap();
+        let p = path.to_string_lossy().to_string();
+        let files = super::read_files(&super::file_data(&p).expect("file data object"));
+        assert_eq!(files.len(), 1);
+        assert!(files[0].eq_ignore_ascii_case(&p), "{:?} vs {p}", files);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Hide → invisible + click-through; restore → exactly the original styles.
+    #[test]
+    fn flyout_ghosting_roundtrip() {
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        unsafe {
+            let h = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, windows::core::w!("STATIC"), windows::core::w!("osd-test"), WS_POPUP, 0, 0, 10, 10, None, None, None, None).expect("test window");
+            let before = GetWindowLongW(h, GWL_EXSTYLE) as u32;
+            super::set_window_ghost(h, true);
+            let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
+            let mut a = 255u8;
+            assert!(ex & WS_EX_LAYERED.0 != 0 && ex & WS_EX_TRANSPARENT.0 != 0);
+            assert!(GetLayeredWindowAttributes(h, None, Some(&mut a), None).is_ok() && a == 0);
+            super::set_window_ghost(h, true); // idempotent
+            super::set_window_ghost(h, false);
+            assert_eq!(GetWindowLongW(h, GWL_EXSTYLE) as u32, before);
+            let _ = DestroyWindow(h);
+        }
+    }
+
+    /// A real BMP converted to PNG and JPEG with Windows' codecs, then decoded back.
+    #[test]
+    fn images_convert_both_ways() {
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+        }
+        let dir = std::env::temp_dir().join("islet-convert-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // 3x2 24-bit BMP, rows padded to 4 bytes, bottom-up.
+        let (w, h) = (3u32, 2u32);
+        let row = ((w * 3 + 3) / 4) * 4;
+        let mut b = Vec::new();
+        b.extend_from_slice(b"BM");
+        b.extend_from_slice(&(54 + row * h).to_le_bytes());
+        b.extend_from_slice(&[0; 4]);
+        b.extend_from_slice(&54u32.to_le_bytes());
+        b.extend_from_slice(&40u32.to_le_bytes());
+        b.extend_from_slice(&(w as i32).to_le_bytes());
+        b.extend_from_slice(&(h as i32).to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&24u16.to_le_bytes());
+        b.extend_from_slice(&[0; 24]);
+        for _ in 0..h {
+            for x in 0..w {
+                b.extend_from_slice(&[(x * 80) as u8, 30, 200]);
+            }
+            b.extend_from_slice(&vec![0; (row - w * 3) as usize]);
+        }
+        let src = dir.join("pic.bmp");
+        std::fs::write(&src, &b).unwrap();
+        let png = super::convert_image(&src.to_string_lossy(), true).expect("png");
+        let jpg = super::convert_image(&src.to_string_lossy(), false).expect("jpg");
+        assert!(png.ends_with("pic.png") && jpg.ends_with("pic.jpg"));
+        assert_eq!(&std::fs::read(&png).unwrap()[1..4], b"PNG");
+        assert_eq!(&std::fs::read(&jpg).unwrap()[0..2], &[0xFF, 0xD8]);
+        let again = super::convert_image(&src.to_string_lossy(), true).expect("png again");
+        assert!(again.ends_with("pic (2).png"), "never overwrites: {again}");
+        assert!(super::convert_image(&dir.join("nope.bmp").to_string_lossy(), true).is_none());
+        assert!(!dir.join("nope.png").exists(), "no half-written file on failure");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn secrets_are_encrypted_at_rest() {
+        let key = "AIzaTestKey-1234567890";
+        let stored = super::protect(key);
+        assert!(!stored.is_empty() && !stored.contains("AIza"), "never stored in plain text");
+        assert_eq!(super::unprotect(&stored).as_deref(), Some(key));
+        assert_eq!(super::unprotect("zz"), None);
+        assert_eq!(super::protect(""), "");
+    }
+
+    #[test]
+    fn virtual_audio_is_ignored() {
+        assert!(super::is_virtual_audio("Speakers (Nahimic VAD)"));
+        assert!(super::is_virtual_audio("CABLE Input (VB-Audio Virtual Cable)"));
+        assert!(!super::is_virtual_audio("Headphones (pro2)"));
+        assert!(!super::is_virtual_audio("Speakers (ATK N9 Ultra dongle)"));
+    }
+
+    #[test]
+    fn time_zones() {
+        let z = super::zones();
+        assert!(z.len() > 100, "{} zones", z.len());
+        assert!(super::search_zones("tokyo").iter().any(|z| z.key == "Tokyo Standard Time"));
+        assert_eq!(super::zone_offset_min("Tokyo Standard Time", 1_700_000_000_000), Some(540));
+        assert_eq!(super::zone_offset_min("Eastern Standard Time", 1_720_000_000_000), Some(-240));
+        assert_eq!(super::zone_offset_min("Eastern Standard Time", 1_705_000_000_000), Some(-300));
+        assert_eq!(super::zone_city("(UTC+09:00) Osaka, Sapporo, Tokyo", "tok"), "Tokyo");
+        assert_eq!(super::offset_label(345), "UTC+05:45");
+    }
+
+    #[test]
+    fn consent_names() {
+        assert_eq!(super::consent_app_name("C:#Program Files#Zoom#bin#Zoom.exe"), "Zoom");
+        assert_eq!(super::consent_app_name("Microsoft.WindowsCamera_8wekyb3d8bbwe"), "WindowsCamera");
+        assert_eq!(super::consent_app_name("Discord"), "Discord");
+    }
+}

@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#313E86">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg">
+<link rel="apple-touch-icon" href="/icon.png">
+<title>Islet</title>
+<style>
+:root {
+  --bg: #f2f2f7; --card: #ffffff; --text: #000; --dim: rgba(60,60,67,.6); --line: rgba(60,60,67,.14);
+  --fill: rgba(118,118,128,.12); --blue: #007aff; --green: #34c759; --red: #ff3b30; --pill: #000; --thumb: #fff;
+  --spring: cubic-bezier(.32,1.25,.5,1); --ease: cubic-bezier(.25,.8,.25,1);
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #000; --card: #1c1c1e; --text: #fff; --dim: rgba(235,235,245,.6); --line: rgba(84,84,88,.6);
+          --fill: rgba(118,118,128,.24); --blue: #0a84ff; --green: #30d158; --red: #ff453a; --pill: #1c1c1e; --thumb: #636366; }
+}
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; background: var(--bg); color: var(--text); }
+body { font: 17px/1.35 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+       padding: env(safe-area-inset-top) 0 calc(env(safe-area-inset-bottom) + 96px); -webkit-font-smoothing: antialiased; }
+header { padding: 14px 20px 8px; display: flex; align-items: center; gap: 12px; }
+.island { width: 46px; height: 18px; background: url('/mark.svg') center / 54px 54px no-repeat; position: relative; flex: none; }
+.island::after { content: ""; position: absolute; right: -2px; top: 5px; width: 7px; height: 7px; border-radius: 50%;
+                 background: var(--green); transition: background .3s; }
+@media (prefers-color-scheme: dark) { .island { background-image: url('/mark-white.svg'); } }
+body.off .island::after { background: var(--red); }
+body.live .island { animation: breathe 2.4s var(--ease) 1; }
+@keyframes breathe { 40% { transform: scaleX(1.22); } }
+h1 { font-size: 28px; font-weight: 700; letter-spacing: -.4px; margin: 0; flex: 1; }
+.pc { font-size: 13px; color: var(--dim); text-align: right; }
+.seg { margin: 6px 16px 14px; background: var(--fill); border-radius: 9px; padding: 2px; display: grid;
+       grid-template-columns: 1fr 1fr; position: relative; }
+.seg button { position: relative; z-index: 1; border: 0; background: none; color: var(--text); font-family: inherit; font-size: 13px; font-weight: 600; line-height: 1;
+              padding: 8px 0; border-radius: 7px; }
+.seg .thumb { position: absolute; top: 2px; bottom: 2px; left: 2px; width: calc(50% - 2px); border-radius: 7px;
+              background: var(--thumb); box-shadow: 0 3px 8px rgba(0,0,0,.12), 0 3px 1px rgba(0,0,0,.04);
+              transition: transform .45s var(--spring); }
+body.shelf .seg .thumb { transform: translateX(100%); }
+.count { color: var(--dim); font-weight: 500; margin-left: 4px; }
+.pane { display: none; padding: 0 16px; }
+body:not(.shelf) #clips, body.shelf #files { display: block; animation: rise .4s var(--ease); }
+@keyframes rise { from { opacity: 0; transform: translateY(8px); } }
+.list { background: var(--card); border-radius: 12px; overflow: hidden; }
+.row { display: flex; align-items: center; gap: 12px; padding: 12px 16px; position: relative; min-height: 56px; transition: background .2s; }
+.row.new { animation: pop .45s var(--spring) both; }
+.row + .row::before { content: ""; position: absolute; top: 0; left: 16px; right: 0; border-top: .5px solid var(--line); }
+.row:active { background: var(--fill); }
+@keyframes pop { from { opacity: 0; transform: scale(.96); } }
+.clip { flex: 1; min-width: 0; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden;
+        white-space: pre-wrap; word-break: break-word; font-size: 15px; }
+.act { flex: none; color: var(--blue); font-size: 15px; font-weight: 500; }
+.thumbimg, .ficon { width: 44px; height: 44px; border-radius: 9px; flex: none; object-fit: cover; background: var(--fill); }
+.ficon { display: grid; place-items: center; font-size: 10px; font-weight: 700; color: var(--dim); letter-spacing: .3px; }
+.meta { flex: 1; min-width: 0; }
+.name { font-size: 15px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sub { font-size: 13px; color: var(--dim); }
+.bar { height: 3px; border-radius: 2px; background: var(--fill); margin-top: 6px; overflow: hidden; }
+.bar i { display: block; height: 100%; background: var(--blue); transform: scaleX(0); transform-origin: left; transition: transform .2s linear; }
+.empty { text-align: center; color: var(--dim); padding: 48px 24px; font-size: 15px; }
+.empty b { display: block; color: var(--text); font-size: 17px; margin-bottom: 4px; }
+.note { color: var(--dim); font-size: 13px; padding: 8px 4px 0; }
+.dock { position: fixed; left: 0; right: 0; bottom: 0; padding: 10px 12px calc(env(safe-area-inset-bottom) + 10px);
+        background: color-mix(in srgb, var(--bg) 72%, transparent); backdrop-filter: saturate(180%) blur(20px);
+        -webkit-backdrop-filter: saturate(180%) blur(20px); border-top: .5px solid var(--line); display: flex; gap: 8px; align-items: flex-end; }
+textarea { flex: 1; resize: none; border: 0; outline: 0; border-radius: 18px; padding: 9px 14px; font-family: inherit; font-size: 16px; line-height: 1.3;
+           background: var(--card); color: var(--text); max-height: 120px; box-shadow: inset 0 0 0 .5px var(--line); }
+.btn { border: 0; border-radius: 18px; height: 36px; padding: 0 16px; font-family: inherit; font-size: 15px; font-weight: 600; color: #fff; background: var(--blue);
+       transition: transform .3s var(--spring), opacity .2s; flex: none; }
+.btn:active { transform: scale(.92); }
+.btn:disabled { opacity: .4; }
+.btn.ghost { background: var(--fill); color: var(--blue); }
+body:not(.shelf) #up, body.shelf #txt, body.shelf #send { display: none; }
+#up { flex: 1; height: 44px; border-radius: 12px; }
+.toast { position: fixed; left: 50%; top: calc(env(safe-area-inset-top) + 10px); transform: translate(-50%, -80px) scale(.9);
+         background: var(--pill); color: #fff; padding: 10px 18px; border-radius: 22px; font-size: 14px; font-weight: 600;
+         box-shadow: 0 8px 24px rgba(0,0,0,.25); transition: transform .5s var(--spring); z-index: 9; white-space: nowrap; }
+.toast.show { transform: translate(-50%, 0) scale(1); }
+.banner { margin: 0 16px 12px; padding: 12px 14px; border-radius: 12px; background: var(--card); font-size: 14px; display: none; }
+body.off .banner { display: block; }
+</style>
+</head>
+<body>
+<header>
+  <div class="island"></div>
+  <h1>Islet</h1>
+  <div class="pc" id="pc"></div>
+</header>
+<div class="banner" id="banner">Reconnecting to your PC…</div>
+<div class="seg">
+  <div class="thumb"></div>
+  <button id="tabClips">Clipboard<span class="count" id="nClips"></span></button>
+  <button id="tabFiles">Shelf<span class="count" id="nFiles"></span></button>
+</div>
+<section class="pane" id="clips"><div class="list" id="clipList"></div><div class="note">Tap to copy. Text you send appears on your PC's clipboard.</div></section>
+<section class="pane" id="files"><div class="list" id="fileList"></div><div class="note">Tap to download. Files you send are saved to Downloads\Islet and appear on the shelf.</div></section>
+<div class="dock">
+  <textarea id="txt" rows="1" placeholder="Send text to your PC"></textarea>
+  <button class="btn" id="send" disabled>Send</button>
+  <button class="btn ghost" id="up">Send files to PC</button>
+  <input type="file" id="pick" multiple hidden>
+</div>
+<div class="toast" id="toast"></div>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  // The pairing key arrives in the URL fragment (never sent to the server in a URL), then lives in this phone's storage.
+  let key = location.hash.slice(1);
+  try { if (key) localStorage.setItem("islet-key", key); else key = localStorage.getItem("islet-key") || ""; } catch (e) {}
+  if (location.hash) history.replaceState(null, "", "/");
+  const H = { "X-Key": key };
+  let gen = 0, state = { shelf: [], clips: [] }, toastT = 0;
+  let seenClips = null, seenFiles = null; // null = first paint: everything animates in
+
+  const toast = msg => {
+    const t = $("toast"); t.textContent = msg; t.classList.add("show");
+    clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("show"), 1400);
+    if (navigator.vibrate) navigator.vibrate(8);
+  };
+  const esc = s => s.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const size = n => n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(0) + " KB" : n < 1073741824 ? (n / 1048576).toFixed(1) + " MB" : (n / 1073741824).toFixed(2) + " GB";
+  const fileUrl = (f, view) => `/f/${f.i}/${encodeURIComponent(f.name)}?k=${encodeURIComponent(key)}${view ? "&view=1" : ""}`;
+
+  // Copy that also works on plain http (navigator.clipboard needs https).
+  function copy(text) {
+    if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
+    const ta = document.createElement("textarea");
+    ta.value = text; ta.setAttribute("readonly", ""); ta.style.cssText = "position:fixed;top:0;opacity:0";
+    document.body.appendChild(ta); ta.select(); ta.setSelectionRange(0, text.length);
+    const ok = document.execCommand("copy"); ta.remove();
+    return ok ? Promise.resolve() : Promise.reject();
+  }
+
+  function render() {
+    $("nClips").textContent = state.clips.length ? " " + state.clips.length : "";
+    $("nFiles").textContent = state.shelf.length ? " " + state.shelf.length : "";
+    $("pc").textContent = state.pc || "";
+    const isNew = (seen, k) => !seen || !seen.has(k);
+    $("clipList").innerHTML = state.clips.length
+      ? state.clips.map((c, i) => `<div class="row${isNew(seenClips, c) ? " new" : ""}" data-c="${i}" style="animation-delay:${seenClips ? 0 : Math.min(i, 8) * 25}ms"><div class="clip">${esc(c)}</div><div class="act">Copy</div></div>`).join("")
+      : `<div class="empty"><b>Nothing copied yet</b>Copy text on your PC and it shows up here instantly.</div>`;
+    const files = state.shelf.map((f, i) => {
+      const ext = (f.name.split(".").pop() || "").slice(0, 4).toUpperCase();
+      const icon = f.img ? `<img class="thumbimg" loading="lazy" src="${fileUrl(f, true)}" alt="">` : `<div class="ficon">${f.dir ? "DIR" : esc(ext)}</div>`;
+      const body = `${icon}<div class="meta"><div class="name">${esc(f.name)}</div><div class="sub">${f.dir ? "Folder · not downloadable" : size(f.size)}</div></div>`;
+      return f.dir ? `<div class="row">${body}</div>`
+        : `<a class="row${isNew(seenFiles, f.name) ? " new" : ""}" style="color:inherit;text-decoration:none;animation-delay:${seenFiles ? 0 : Math.min(i, 8) * 25}ms" href="${fileUrl(f)}" download="${esc(f.name)}">${body}<div class="act">↓</div></a>`;
+    }).join("");
+    seenClips = new Set(state.clips); seenFiles = new Set(state.shelf.map(f => f.name));
+    $("fileList").innerHTML = (uploads.size ? [...uploads.values()].map(u => u.html()).join("") : "") +
+      (files || (uploads.size ? "" : `<div class="empty"><b>Shelf is empty</b>Drop files on the notch, or send some from this phone.</div>`));
+  }
+
+  // Live updates: long-poll that returns the moment the PC's shelf or clipboard changes.
+  let backoff = 500;
+  async function poll() {
+    try {
+      const r = await fetch(`/api/state?since=${gen}`, { headers: H, cache: "no-store" });
+      if (r.status === 401) { document.body.classList.add("off"); $("banner").textContent = "This phone isn't paired anymore. Scan the QR code on your PC's shelf again."; return; }
+      const s = await r.json();
+      if (s.gen) {
+        const first = !gen; gen = s.gen; state = s; render();
+        if (!first) { document.body.classList.remove("live"); void document.body.offsetWidth; document.body.classList.add("live"); }
+      }
+      document.body.classList.remove("off"); backoff = 500;
+    } catch (e) {
+      document.body.classList.add("off"); $("banner").textContent = "Reconnecting to your PC…";
+      await new Promise(r => setTimeout(r, backoff)); backoff = Math.min(backoff * 2, 5000);
+    }
+    poll();
+  }
+
+  $("clipList").addEventListener("click", e => {
+    const row = e.target.closest("[data-c]"); if (!row) return;
+    copy(state.clips[+row.dataset.c]).then(() => toast("Copied"), () => toast("Couldn't copy — long-press to select"));
+  });
+  $("tabClips").onclick = () => document.body.classList.remove("shelf");
+  $("tabFiles").onclick = () => document.body.classList.add("shelf");
+
+  const txt = $("txt"), send = $("send");
+  txt.addEventListener("input", () => { send.disabled = !txt.value.trim(); txt.style.height = "auto"; txt.style.height = txt.scrollHeight + "px"; });
+  send.onclick = async () => {
+    const v = txt.value; if (!v.trim()) return;
+    send.disabled = true;
+    try {
+      const r = await fetch("/api/text", { method: "POST", headers: H, body: v });
+      if (!r.ok) throw 0;
+      txt.value = ""; txt.style.height = "auto"; send.disabled = true; toast("Sent to " + (state.pc || "PC"));
+    } catch (e) { toast("Not sent — check Wi-Fi"); send.disabled = false; }
+  };
+
+  // Uploads: one request per file, raw body, with progress.
+  const uploads = new Map(); let uid = 0;
+  function upload(file) {
+    const id = ++uid, u = { p: 0, html: () => `<div class="row new"><div class="ficon">↑</div><div class="meta"><div class="name">${esc(file.name)}</div><div class="bar"><i id="up${id}" style="transform:scaleX(${u.p})"></i></div></div></div>` };
+    uploads.set(id, u); render();
+    const x = new XMLHttpRequest();
+    x.open("POST", "/api/file?name=" + encodeURIComponent(file.name));
+    x.setRequestHeader("X-Key", key);
+    x.upload.onprogress = e => { if (e.lengthComputable) { u.p = e.loaded / e.total; const b = $("up" + id); if (b) b.style.transform = `scaleX(${u.p})`; } };
+    x.onload = () => { uploads.delete(id); render(); toast(x.status === 200 ? "Sent " + file.name : "Upload failed"); };
+    x.onerror = () => { uploads.delete(id); render(); toast("Upload failed — check Wi-Fi"); };
+    x.send(file);
+  }
+  $("up").onclick = () => $("pick").click();
+  $("pick").onchange = e => { [...e.target.files].forEach(upload); e.target.value = ""; };
+  document.addEventListener("dragover", e => e.preventDefault());
+  document.addEventListener("drop", e => { e.preventDefault(); [...e.dataTransfer.files].forEach(upload); });
+
+  if (!key) { document.body.classList.add("off"); $("banner").textContent = "Open Islet's shelf on your PC and scan the QR code to pair."; render(); }
+  else { render(); poll(); }
+})();
+</script>
+</body>
+</html>
