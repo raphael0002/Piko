@@ -24,8 +24,10 @@ mod media;
 mod notify;
 mod ocr;
 mod prayer;
+mod quickshare;
 mod settings;
 mod share;
+mod smb;
 mod store;
 mod sys;
 mod ui;
@@ -84,6 +86,15 @@ pub fn with_app_pub<R>(f: impl FnOnce(&mut app::App) -> R) -> Option<R> {
     with_app(f)
 }
 
+/// Paths after `--send` (Explorer's Send to appends the selected files).
+fn send_args() -> Vec<String> {
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() != Some("--send") {
+        return Vec::new();
+    }
+    args.filter(|p| std::path::Path::new(p).exists()).collect()
+}
+
 /// Right-click menu for a shelf file or clipboard item: send to a phone, copy, convert, …
 fn show_item_menu(hwnd: HWND, t: &app::Target) -> u32 {
     use menu::Entry;
@@ -91,11 +102,14 @@ fn show_item_menu(hwnd: HWND, t: &app::Target) -> u32 {
     if t.clip.is_some() {
         e.push(Entry::item(5, "Copy"));
     }
-    // One "Send to" per phone: LocalSend ids 100+, paired Android (Islet Companion) 200+.
+    // One "Send to" per phone: LocalSend ids 100+, paired Android (Islet Companion) 200+, Quick Share picker 300.
     if !t.sharing {
         e.push(Entry::note("Send to phone: turn it on in Settings → Phone"));
-    } else if t.phones.is_empty() && t.androids.is_empty() {
+    } else if t.phones.is_empty() && t.androids.is_empty() && !t.quick_share {
         e.push(Entry::note("Send to phone: open the phone app…"));
+    }
+    if t.quick_share {
+        e.push(Entry::item(300, "Send with Quick Share…"));
     }
     for (i, p) in t.phones.iter().enumerate() {
         e.push(Entry::item(100 + i as u32, format!("Send to {p}")));
@@ -108,6 +122,9 @@ fn show_item_menu(hwnd: HWND, t: &app::Target) -> u32 {
         if t.image {
             e.push(Entry::item(1, "Convert to PNG"));
             e.push(Entry::item(2, "Convert to JPEG"));
+        }
+        if t.iphone {
+            e.push(Entry::item(6, "Put in iPhone folder"));
         }
         e.push(Entry::item(3, "Show in folder"));
         e.push(Entry::item(4, "Remove from shelf"));
@@ -303,6 +320,15 @@ fn main() {
     unsafe {
         let _single = CreateMutexW(None, true, w!("Local\\IsletNotch.SingleInstance"));
         if GetLastError() == ERROR_ALREADY_EXISTS {
+            // Explorer's "Send to → Quick Share (Islet)": hand the files to the running Islet.
+            let files = send_args();
+            if !files.is_empty() {
+                if let Ok(h) = windows::Win32::UI::WindowsAndMessaging::FindWindowW(w!("IsletNotch"), None) {
+                    let data: Vec<u16> = files.join("\n").encode_utf16().collect();
+                    let cds = windows::Win32::System::DataExchange::COPYDATASTRUCT { dwData: app::COPYDATA_SEND, cbData: (data.len() * 2) as u32, lpData: data.as_ptr() as *mut _ };
+                    let _ = windows::Win32::UI::WindowsAndMessaging::SendMessageW(h, windows::Win32::UI::WindowsAndMessaging::WM_COPYDATA, None, Some(LPARAM(&cds as *const _ as isize)));
+                }
+            }
             return;
         }
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -343,6 +369,10 @@ fn main() {
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
     }
     with_app(|a| a.start());
+    let files = send_args();
+    if !files.is_empty() {
+        with_app(|a| a.send_files(files)); // started by "Send to": open the picker once running
+    }
     run();
     APP.with(|c| c.borrow_mut().take());
 }

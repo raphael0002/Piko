@@ -114,6 +114,14 @@ pub struct Settings {
     /// Android link (KDE Connect) and the paired phones: [device id, name, certificate SHA-256].
     pub kde_enabled: bool,
     pub kde_paired: Vec<[String; 3]>,
+    /// Quick Share with Android phones (no app), and whether phones can see this PC.
+    pub qs_enabled: bool,
+    pub qs_visible: bool,
+    /// Also visible on networks Windows calls Public (Windows 11 makes new networks Public by default).
+    pub qs_public: bool,
+    /// iPhone folder (SMB share) set up, and its password (DPAPI-encrypted for this Windows account).
+    pub smb_on: bool,
+    pub smb_password: String,
     /// Peek in the notch when a phone's clipboard syncs (off: quiet, like Universal Clipboard).
     pub phone_clip_peek: bool,
     /// New screenshots on this PC go to paired Android phones.
@@ -172,6 +180,13 @@ impl Default for Settings {
             ls_trusted: Vec::new(),
             kde_enabled: false,
             kde_paired: Vec::new(),
+            qs_enabled: !cfg!(test), // tests never advertise on the real network
+            qs_visible: true,
+            // On: Windows makes new home networks Public, so hiding there hides it from most people.
+            // Safe enough: every transfer asks, shows a code, and connections are rate-limited.
+            qs_public: true,
+            smb_on: false,
+            smb_password: String::new(),
             phone_clip_peek: false,
             phone_screens: true,
             ai_key: String::new(),

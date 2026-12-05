@@ -541,6 +541,7 @@ fn upload(req: &Req, r: &mut impl Read) -> Result<(), &'static str> {
         return Err(if ok_size { "422 Unprocessable Entity" } else { bad });
     }
     std::fs::rename(&part, &dest).map_err(|_| fail)?;
+    crate::share::mark_downloaded(&dest);
     // The session ends once every file has arrived.
     with(|s| {
         if let Some((_, _, files)) = s.session.as_mut() {
@@ -638,7 +639,7 @@ pub fn send(dev: Device, what: Payload) {
     });
 }
 
-fn mime(name: &str) -> &'static str {
+pub(crate) fn mime(name: &str) -> &'static str {
     let e = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     match e.as_str() {
         "png" => "image/png",

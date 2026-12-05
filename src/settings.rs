@@ -85,6 +85,10 @@ pub enum Key {
     PreviewPeeks,
     Share,
     ShareReset,
+    ShareShortcuts,
+    SmbSetup,
+    SmbCopy,
+    SmbRemove,
     PreviewLyrics,
     ShowClock,
     Minimal,
@@ -96,6 +100,10 @@ pub enum Key {
     LsForget,
     PhoneClipPeek,
     PhoneScreens,
+    QsEnabled,
+    QsVisible,
+    QsPublic,
+    QsSendTo,
     KdeEnabled,
     KdeForget,
     KdePairQr,
@@ -350,11 +358,35 @@ fn rows(a: &App, section: u8) -> Vec<Row> {
                 Toggle(Key::Share, "Share with your phone", "Shelf and clipboard in your phone's browser — no app"),
                 Button(Key::ShareReset, "Reset pairing", "Unpairs every phone; scan the new QR to pair again", "Reset"),
             ];
+            if a.share_url.is_some() {
+                v.push(Button(Key::ShareShortcuts, "iPhone Shortcuts", "Copies the address and key your Shortcuts use (see the README)", "Copy"));
+            }
             v.push(Info(match &a.share_url {
                 Some(u) => format!("Serving on {} — QR under Shelf → Phone. Saves to Downloads\\Islet.", u.trim_start_matches("http://").split('/').next().unwrap_or("")),
                 None if a.store.settings.share => "Couldn't start: no network, or ports 47800–47809 are busy.".into(),
                 None => "Off. Only phones that scanned the QR can connect, on your local network.".into(),
             }));
+            if a.store.settings.smb_on {
+                let ip = crate::share::lan_ip().map_or_else(|| "this-pc".to_string(), |i| i.to_string());
+                v.push(Info(format!("iPhone Files → Connect to Server → smb://{ip} · name {}", crate::smb::USER)));
+                v.push(Button(Key::SmbCopy, "iPhone folder password", "Inbox → shelf; Outbox → iPhone", "Copy"));
+                v.push(Button(Key::SmbRemove, "Remove the iPhone folder", "Removes the account and share; files stay", "Remove"));
+            } else {
+                v.push(Button(Key::SmbSetup, "iPhone folder (no app)", "Files on iPhone connects to this PC. Asks for administrator once", "Set up"));
+            }
+            v.push(Toggle(Key::QsEnabled, "Quick Share (Android, no app)", "Send and receive with Android's own share sheet. Same Wi-Fi"));
+            if a.store.settings.qs_enabled {
+                v.push(Toggle(Key::QsVisible, "Visible to nearby phones", "Every transfer asks first, with a code to check"));
+                if a.store.settings.qs_visible {
+                    v.push(Toggle(Key::QsPublic, "Also on Public networks", "Off: hidden on networks Windows calls Public (cafés, airports)"));
+                    if crate::quickshare::hidden_by_public() {
+                        v.push(Info("Hidden now: Windows calls this network Public. If it's your home network, make it Private in Windows Settings → Network, or turn on the switch above.".into()));
+                    }
+                }
+                v.push(Info("To send: drag files onto the notch → Send to phone, or right-click a shelf file".into()));
+                let on = crate::sys::send_to_installed();
+                v.push(Button(Key::QsSendTo, "Explorer's Send to menu", "Right-click any file → Send to → Quick Share (Islet)", if on { "Remove" } else { "Add" }));
+            }
             v.push(Toggle(Key::LsEnabled, "Nearby sharing (LocalSend)", "Files, photos and text both ways with the free LocalSend app"));
             if a.store.settings.ls_enabled {
                 let found: Vec<String> = a.ls_devices.iter().map(|d| d.alias.clone()).collect();
@@ -429,6 +461,9 @@ fn flag(a: &mut App, k: Key) -> Option<&mut bool> {
         Key::KdeEnabled => &mut s.settings.kde_enabled,
         Key::PhoneClipPeek => &mut s.settings.phone_clip_peek,
         Key::PhoneScreens => &mut s.settings.phone_screens,
+        Key::QsEnabled => &mut s.settings.qs_enabled,
+        Key::QsVisible => &mut s.settings.qs_visible,
+        Key::QsPublic => &mut s.settings.qs_public,
         Key::AskHotkey => &mut s.settings.ask_hotkey,
         Key::Floating => &mut s.settings.floating,
         Key::Page(i) => s.settings.page_show.get_mut(i as usize)?,
@@ -716,6 +751,13 @@ fn act(a: &mut App, p: SAct) {
         SAct::Button(Key::PreviewCharging) => a.preview_charging(),
         SAct::Button(Key::PreviewPeeks) => a.preview_peeks(),
         SAct::Button(Key::ShareReset) => a.reset_pairing(),
+        SAct::Button(Key::ShareShortcuts) => a.copy_shortcut_setup(),
+        SAct::Button(Key::SmbSetup) => a.smb_setup(),
+        SAct::Button(Key::QsSendTo) => {
+            crate::sys::toggle_send_to();
+        }
+        SAct::Button(Key::SmbCopy) => a.copy_smb_password(),
+        SAct::Button(Key::SmbRemove) => crate::smb::remove(),
         SAct::Button(Key::KdePairQr) => a.open_pair(),
         SAct::Button(Key::KdeAlwaysOn) => crate::kdeconnect::grant_always_on(),
         SAct::Button(Key::KdeForget) => {

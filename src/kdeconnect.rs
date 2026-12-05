@@ -691,6 +691,7 @@ fn download(ip: IpAddr, port: u16, file: &str, size: u64, from: &str) -> Result<
         return Err("the transfer was cut off".into());
     }
     std::fs::rename(&part, &dest).map_err(|e| e.to_string())?;
+    crate::share::mark_downloaded(&dest);
     post(Event::Received { name: from.to_string(), path: dest.to_string_lossy().into_owned() });
     Ok(())
 }

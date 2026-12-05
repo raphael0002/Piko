@@ -353,7 +353,9 @@ fn choose(m: &Menu) -> u32 {
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let handled = MENU.with(|cell| {
-        let mut b = cell.borrow_mut();
+        // Busy drawing: a message sent from another process (PrintWindow, accessibility) can
+        // arrive inside a COM call mid-frame. Let Windows handle it rather than abort.
+        let mut b = cell.try_borrow_mut().ok()?;
         let m = b.as_mut()?;
         if m.hwnd != hwnd {
             return None;

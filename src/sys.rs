@@ -40,7 +40,7 @@ pub const WM_APP_LANG: u32 = WM_APP + 7;
 pub const WM_APP_FG: u32 = WM_APP + 8; // wp = 1 if foreground changed
 pub const WM_APP_THUMB: u32 = WM_APP + 9; // Box<Decoded>
 pub const WM_APP_LYRICS: u32 = WM_APP + 10; // Box<lyrics::Lyrics>
-pub const WM_APP_DRAG: u32 = WM_APP + 11; // wp = 1 enter / 0 leave
+pub const WM_APP_DRAG: u32 = WM_APP + 11; // wp = 1 enter / 2 over (lp = client point) / 0 leave
 pub const WM_APP_DROP: u32 = WM_APP + 12; // Box<Vec<String>>
 pub const WM_APP_NOTES: u32 = WM_APP + 13; // Box<notify::Batch>
 pub const WM_APP_PRIVACY: u32 = WM_APP + 14; // Box<Privacy>
@@ -61,6 +61,9 @@ pub const WM_APP_TRAY: u32 = WM_APP + 31; // Box<Vec<tray::TrayIcon>>
 pub const WM_APP_TRAYICON: u32 = WM_APP + 32; // Islet's own notification-area icon callbacks
 pub const WM_APP_CONN: u32 = WM_APP + 33; // Box<conn::ConnEvent>
 pub const WM_APP_TRAY_MENU_END: u32 = WM_APP + 34;
+pub const WM_APP_QS: u32 = WM_APP + 35; // Box<quickshare::Event>
+pub const WM_APP_SMB: u32 = WM_APP + 36; // Box<Result<bool, String>>: iPhone share set up (true) / removed (false)
+pub const WM_APP_SMBFILE: u32 = WM_APP + 37; // Box<String>: a file the iPhone put in Inbox
 pub const WM_APP_OCR: u32 = WM_APP + 19; // Box<String>: recognised text (may be empty)
 pub const WM_APP_DEVICE_ON: u32 = WM_APP + 17; // Box<String>: endpoint id that became active
 
@@ -452,13 +455,67 @@ pub fn free_space(dir: &std::path::Path) -> Option<u64> {
 /// Watch the Screenshots folder (Win+PrtScn, Snipping Tool) and post each new image once it is
 /// fully written. One thread, asleep in the kernel until the folder changes.
 pub fn watch_screenshots() {
+    use windows::Win32::UI::Shell::{FOLDERID_Screenshots, KNOWN_FOLDER_FLAG, SHGetKnownFolderPath};
+    let dir = unsafe {
+        let Ok(p) = SHGetKnownFolderPath(&FOLDERID_Screenshots, KNOWN_FOLDER_FLAG(0), None) else { return };
+        let d = p.to_string().unwrap_or_default();
+        windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as _));
+        d
+    };
+    watch_folder(dir, WM_APP_SHOT, is_image, false);
+}
+
+/// Explorer's right-click → Send to → "Quick Share (Islet)": a shortcut to `islet.exe --send`
+/// (Explorer appends the selected files). Toggles: returns whether it exists afterwards.
+pub fn toggle_send_to() -> bool {
+    use windows::core::{Interface, HSTRING};
+    use windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Shell::{FOLDERID_SendTo, IShellLinkW, SHGetKnownFolderPath, ShellLink, KNOWN_FOLDER_FLAG};
+    let Some(lnk) = (unsafe {
+        SHGetKnownFolderPath(&FOLDERID_SendTo, KNOWN_FOLDER_FLAG(0), None).ok().map(|p| {
+            let d = p.to_string().unwrap_or_default();
+            windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as _));
+            std::path::PathBuf::from(d).join("Quick Share (Islet).lnk")
+        })
+    }) else {
+        return false;
+    };
+    if lnk.exists() {
+        let _ = std::fs::remove_file(&lnk);
+        return lnk.exists();
+    }
+    let Ok(exe) = std::env::current_exe() else { return false };
+    unsafe {
+        let made = (|| -> windows::core::Result<()> {
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+            link.SetPath(&HSTRING::from(exe.as_os_str()))?;
+            link.SetArguments(&HSTRING::from("--send"))?;
+            link.SetDescription(&HSTRING::from("Send to an Android phone with Quick Share"))?;
+            link.cast::<IPersistFile>()?.Save(&HSTRING::from(lnk.as_os_str()), true)
+        })();
+        made.is_ok() && lnk.exists()
+    }
+}
+
+pub fn send_to_installed() -> bool {
+    use windows::Win32::UI::Shell::{FOLDERID_SendTo, SHGetKnownFolderPath, KNOWN_FOLDER_FLAG};
+    unsafe {
+        SHGetKnownFolderPath(&FOLDERID_SendTo, KNOWN_FOLDER_FLAG(0), None).ok().is_some_and(|p| {
+            let d = p.to_string().unwrap_or_default();
+            windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as _));
+            std::path::Path::new(&d).join("Quick Share (Islet).lnk").exists()
+        })
+    }
+}
+
+/// Post `msg` (Box<String>) for each file that appears in `dir`, once it's fully written.
+/// `exclusive`: wait until nobody else has it open (files copied over the network grow slowly,
+/// or arrive preallocated); otherwise until its size holds still. One thread, asleep in the
+/// kernel until the folder changes.
+pub fn watch_folder(dir: String, msg: u32, keep: fn(&str) -> bool, exclusive: bool) {
     use windows::Win32::Storage::FileSystem::{FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_SIZE};
     use windows::Win32::System::Threading::{WaitForSingleObject, INFINITE};
-    use windows::Win32::UI::Shell::{FOLDERID_Screenshots, KNOWN_FOLDER_FLAG, SHGetKnownFolderPath};
-    std::thread::spawn(|| unsafe {
-        let Ok(p) = SHGetKnownFolderPath(&FOLDERID_Screenshots, KNOWN_FOLDER_FLAG(0), None) else { return };
-        let dir = p.to_string().unwrap_or_default();
-        windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as _));
+    std::thread::spawn(move || unsafe {
         if dir.is_empty() || std::fs::create_dir_all(&dir).is_err() {
             return;
         }
@@ -472,8 +529,8 @@ pub fn watch_screenshots() {
                 .filter_map(|e| {
                     let m = e.metadata().ok()?;
                     let t = m.created().or_else(|_| m.modified()).ok()?;
-                    let p = e.path();
-                    (m.is_file() && t > since && is_image(&p.to_string_lossy())).then(|| (t, p.to_string_lossy().into_owned()))
+                    let p = e.path().to_string_lossy().into_owned();
+                    (m.is_file() && t > since && keep(&p)).then_some((t, p))
                 })
                 .collect()
         };
@@ -483,19 +540,33 @@ pub fn watch_screenshots() {
             let mut found = newest(since);
             found.sort();
             for (t, path) in found {
-                // Written completely? Same size twice in a row.
-                let size = || std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-                let mut last = size();
-                for _ in 0..20 {
-                    std::thread::sleep(std::time::Duration::from_millis(150));
-                    let now = size();
-                    if now == last && now > 0 {
-                        break;
+                if exclusive {
+                    // Up to 30 minutes for a big copy over Wi-Fi: the writer's handle closes at the end.
+                    use std::os::windows::fs::OpenOptionsExt;
+                    let free = || std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).is_ok();
+                    let mut tries = 0;
+                    while !free() && tries < 3600 {
+                        std::thread::sleep(std::time::Duration::from_millis(500));
+                        tries += 1;
                     }
-                    last = now;
+                    if !std::path::Path::new(&path).is_file() {
+                        continue; // cancelled and deleted
+                    }
+                } else {
+                    // Written completely? Same size twice in a row.
+                    let size = || std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                    let mut last = size();
+                    for _ in 0..20 {
+                        std::thread::sleep(std::time::Duration::from_millis(150));
+                        let now = size();
+                        if now == last && now > 0 {
+                            break;
+                        }
+                        last = now;
+                    }
                 }
                 since = since.max(t);
-                post(WM_APP_SHOT, path);
+                post(msg, path);
             }
             if FindNextChangeNotification(h).is_err() {
                 break;
@@ -793,17 +864,23 @@ fn read_files(d: &IDataObject) -> Vec<String> {
 struct DropTarget;
 
 impl IDropTarget_Impl for DropTarget_Impl {
-    fn DragEnter(&self, data: Ref<IDataObject>, _: MODIFIERKEYS_FLAGS, _: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
+    fn DragEnter(&self, data: Ref<IDataObject>, _: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
         let ok = data.as_ref().map(has_files).unwrap_or(false);
         ACCEPT.store(ok, Ordering::Relaxed);
+        DRAG_AT.store(-1, Ordering::Relaxed);
         unsafe { *effect = if ok { DROPEFFECT_COPY } else { DROPEFFECT_NONE } };
         if ok {
             post_raw(WM_APP_DRAG, 1, 0);
+            drag_at(pt);
         }
         Ok(())
     }
-    fn DragOver(&self, _: MODIFIERKEYS_FLAGS, _: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
-        unsafe { *effect = if ACCEPT.load(Ordering::Relaxed) { DROPEFFECT_COPY } else { DROPEFFECT_NONE } };
+    fn DragOver(&self, _: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
+        let ok = ACCEPT.load(Ordering::Relaxed);
+        unsafe { *effect = if ok { DROPEFFECT_COPY } else { DROPEFFECT_NONE } };
+        if ok {
+            drag_at(pt);
+        }
         Ok(())
     }
     fn DragLeave(&self) -> Result<()> {
@@ -822,6 +899,20 @@ impl IDropTarget_Impl for DropTarget_Impl {
 }
 
 static ACCEPT: AtomicBool = AtomicBool::new(false);
+static DRAG_AT: AtomicIsize = AtomicIsize::new(-1);
+
+/// Where a file drag is over the notch, as WM_APP_DRAG wp = 2 with mouse-message lParam
+/// (client pixels); posted only when it moves (DragOver fires continuously).
+fn drag_at(pt: &POINTL) {
+    let mut p = POINT { x: pt.x, y: pt.y };
+    unsafe {
+        let _ = ScreenToClient(hwnd(), &mut p);
+    }
+    let lp = ((p.y as u16 as isize) << 16) | p.x as u16 as isize;
+    if DRAG_AT.swap(lp, Ordering::Relaxed) != lp {
+        post_raw(WM_APP_DRAG, 2, lp);
+    }
+}
 
 pub fn register_drop(hwnd: HWND) {
     let t: IDropTarget = DropTarget.into();

@@ -75,7 +75,7 @@ pub fn lan_ips() -> Vec<IpAddr> {
 }
 
 /// 0 = 192.168/16, 1 = 172.16/12, 2 = 10/8, 3 = anything else, 4 = CGNAT (100.64/10: Tailscale etc.).
-fn lan_rank(ip: &Ipv4Addr) -> u8 {
+pub(crate) fn lan_rank(ip: &Ipv4Addr) -> u8 {
     match ip.octets() {
         [192, 168, ..] => 0,
         [172, b, ..] if (16..32).contains(&b) => 1,
@@ -269,6 +269,19 @@ fn serve(stream: TcpStream) -> std::io::Result<()> {
             respond(&mut w, "200 OK", "application/json", body.as_bytes())
         }
         ("GET", p) if p.starts_with("/f/") => send_file(&mut w, &req),
+        // For iPhone Shortcuts ("Get Contents of URL" + header X-Key): plain answers, no JSON to dig through.
+        ("GET", "/api/clipboard") => {
+            let text = STATE.lock().ok().and_then(|s| s.clips.first().cloned()).unwrap_or_default();
+            respond(&mut w, "200 OK", "text/plain; charset=utf-8", text.as_bytes())
+        }
+        ("GET", "/api/latest") => {
+            // The newest shelf file, under its own name.
+            let first = STATE.lock().ok().and_then(|s| s.shelf.first().cloned());
+            match first {
+                Some(p) => send_file(&mut w, &Req { path: format!("/f/0/{}", pct_encode(&file_name(&p))), ..req }),
+                None => respond(&mut w, "404 Not Found", "text/plain", b"the shelf is empty"),
+            }
+        }
         ("POST", "/api/text") => {
             if req.len as usize > MAX_TEXT {
                 return respond(&mut w, "413 Payload Too Large", "text/plain", b"");
@@ -362,6 +375,7 @@ fn receive(r: &mut BufReader<TcpStream>, len: u64, name: &str) -> std::io::Resul
         return Err(std::io::ErrorKind::UnexpectedEof.into());
     }
     std::fs::rename(&part, &dest)?;
+    mark_downloaded(&dest);
     Ok(dest)
 }
 
@@ -375,6 +389,19 @@ pub(crate) fn unique(dir: &Path, name: &str) -> PathBuf {
         _ => (name.to_string(), String::new()),
     };
     (2..1000).map(|n| dir.join(format!("{stem} ({n}){ext}"))).find(|p| !p.exists()).unwrap_or(p)
+}
+
+/// A file a phone sent that would run code if opened: a click shows it in its folder instead.
+pub(crate) fn is_risky_download(p: &str) -> bool {
+    const RISKY: [&str; 22] = ["exe", "msi", "msix", "appx", "bat", "cmd", "com", "scr", "pif", "ps1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "hta", "lnk", "url", "reg", "cpl", "jar"];
+    let path = Path::new(p);
+    path.starts_with(inbox()) && RISKY.contains(&ext(p).as_str()) && path.is_file()
+}
+
+/// Mark a received file as downloaded from the internet (Mark of the Web), so SmartScreen,
+/// Defender and Office check it before it runs or opens with macros. Best effort (NTFS only).
+pub(crate) fn mark_downloaded(p: &Path) {
+    let _ = std::fs::write(format!("{}:Zone.Identifier", p.display()), "[ZoneTransfer]\r\nZoneId=3\r\n");
 }
 
 /// File names from the phone: no paths, no reserved characters or device names, never empty.
@@ -457,6 +484,23 @@ const ICON: &str = include_str!("../brand/islet-logo/digital/islet-app-icon.svg"
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn programs_from_phones_are_flagged() {
+        let dir = super::inbox();
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, risky) in [("setup.EXE", true), ("run.ps1", true), ("photo.jpg", false)] {
+            let p = dir.join(name);
+            std::fs::write(&p, b"x").unwrap();
+            assert_eq!(super::is_risky_download(&p.to_string_lossy()), risky, "{name}");
+            let _ = std::fs::remove_file(&p);
+        }
+        // the same program elsewhere (the user's own file) opens normally
+        let own = std::env::temp_dir().join("islet-own-tool.exe");
+        std::fs::write(&own, b"x").unwrap();
+        assert!(!super::is_risky_download(&own.to_string_lossy()));
+        let _ = std::fs::remove_file(&own);
+    }
+
     #[test]
     fn endless_header_lines_are_refused() {
         let mut r = std::io::Cursor::new(vec![b'a'; 100_000]);
@@ -561,12 +605,22 @@ mod tests {
         assert_eq!((st, b.as_slice()), (200, &b"shelf bytes"[..]));
         assert_eq!(http(port, &format!("GET /f/0/other.txt?k={key} HTTP/1.1\r\n\r\n"), b"").0, 404);
 
+        // iPhone Shortcuts: newest clip as plain text, newest shelf file by itself; both need the key.
+        let (st, b) = http(port, &format!("GET /api/clipboard HTTP/1.1\r\nX-Key: {key}\r\n\r\n"), b"");
+        assert_eq!((st, b.as_slice()), (200, &b"second clip"[..]));
+        assert_eq!(http(port, "GET /api/clipboard HTTP/1.1\r\n\r\n", b"").0, 401);
+        let (st, b) = http(port, &format!("GET /api/latest HTTP/1.1\r\nX-Key: {key}\r\n\r\n"), b"");
+        assert_eq!((st, b.as_slice()), (200, &b"shelf bytes"[..]));
+        assert_eq!(http(port, "GET /api/latest HTTP/1.1\r\nX-Key: nope\r\n\r\n", b"").0, 401);
+
         // Upload: path tricks are stripped, bytes land intact.
         let body = vec![7u8; 300_000];
         let (st, _) = http(port, &format!("POST /api/file?name=..%2F..%2Fpic.jpg HTTP/1.1\r\nX-Key: {key}\r\nContent-Length: {}\r\n\r\n", body.len()), &body);
         assert_eq!(st, 200);
         let saved = inbox().join("pic.jpg");
         assert_eq!(std::fs::read(&saved).unwrap(), body);
+        let zone = std::fs::read_to_string(format!("{}:Zone.Identifier", saved.display())).unwrap();
+        assert!(zone.contains("ZoneId=3"), "uploads carry the Mark of the Web");
         let _ = std::fs::remove_file(&saved);
 
         let (st, _) = http(port, &format!("POST /api/text HTTP/1.1\r\nX-Key: {key}\r\nContent-Length: 5\r\n\r\n"), b"hi pc");

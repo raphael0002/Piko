@@ -39,8 +39,12 @@ windows = { version = "0.62", features = [
   "Win32_System_WinRT", "Win32_System_Variant", "Win32_System_Recovery",
   "Win32_Media_Audio", "Win32_Media_Audio_Endpoints",
   "Win32_Devices_FunctionDiscovery", "Win32_Devices_Properties",
-  "Win32_Globalization", "Win32_Storage_FileSystem",
+  "Win32_Globalization", "Win32_Storage_FileSystem", "Win32_NetworkManagement_Dns", "Devices_Bluetooth_Advertisement", "Win32_Networking_NetworkListManager",
 ] }
+# Quick Share (Android, no app): protobuf frames, AES-256-CBC for its secure channel (ring has no CBC).
+prost = { version = "0.14.6", default-features = false, features = ["derive", "std"] }
+aes = "0.9.4"
+cbc = { version = "0.2.1", features = ["alloc"] }
 
 [build-dependencies]
 embed-resource = "3.0"

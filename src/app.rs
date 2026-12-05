@@ -78,6 +78,35 @@ pub enum Page {
     Pair,
     /// Quick panel: radios, brightness, volume, mic, dark mode… Not a tab.
     Panel,
+    /// Quick Share: pick the Android phone to send to. Not a tab.
+    SendTo,
+    /// Running transfers, each with Cancel (open the notch on the transfer peek). Not a tab.
+    Transfers,
+}
+
+/// A Quick Share request waiting for Accept / Decline, with the code the phone shows.
+pub struct QsAsk {
+    pub id: u64,
+    pub from: String,
+    pub pin: String,
+    pub files: Vec<(String, u64)>,
+    pub texts: Vec<String>,
+}
+
+/// WM_COPYDATA tag: a second `islet.exe --send <files>` (Explorer's Send to) hands over its files.
+pub const COPYDATA_SEND: usize = 0x51534E44; // "QSND"
+
+/// LocalSend's (single) outgoing transfer in `xfers`; Quick Share ids count up from 1.
+pub const LS_XFER: u64 = u64::MAX;
+
+/// A transfer running in the background (shown as a live peek, never a pinned page).
+pub struct Xfer {
+    pub id: u64,
+    pub peer: String,
+    pub out: bool,
+    pub done: u64,
+    pub total: u64,
+    pub start: Instant,
 }
 
 /// What a right-click landed on, with what its menu can offer.
@@ -88,6 +117,8 @@ pub struct Target {
     pub sharing: bool,
     pub phones: Vec<String>,
     pub androids: Vec<String>,
+    pub quick_share: bool,
+    pub iphone: bool,
 }
 
 /// Ask bar state.
@@ -133,12 +164,17 @@ pub enum PeekKind {
     Privacy { cam: bool, app: String },
     /// Something arrived from a paired phone: (what, detail).
     Phone(String, String),
+    /// Quick Share send: accept on the phone, whose code must match (what, "Code 1234").
+    /// Important, so a mirrored phone notification can't cover the code.
+    Code(String, String),
     /// Calendar event coming up: (title, when).
     Event(String, String),
     /// Shelf file converted: (new file name, worked).
     Converted(String, bool),
     /// Smart OCR result: (first words, found any text).
     Copied(String, bool),
+    /// A file transfer running in the background: (peer, sending?, others queued/running).
+    Transfer { peer: String, out: bool, more: usize },
 }
 
 pub struct Peek {
@@ -179,6 +215,14 @@ pub enum Act {
     LsDecide(u8),
     /// Answer to an Android phone's pair request.
     KdePair(bool),
+    /// Answer to a Quick Share request.
+    QsDecide(bool),
+    /// Quick Share picker: send to phone #n.
+    QsSend(u8),
+    /// Transfers page: stop transfer #n.
+    XferCancel(u8),
+    /// Shelf page while dragging files: the "Send to phone" drop zone (not clickable).
+    DropSend,
     /// Close a pinned page (the pairing QR).
     Close,
     /// Header button: the quick panel on/off.
@@ -388,6 +432,8 @@ pub struct App {
     inside: bool,
     tracking: bool,
     pub dragging_files: bool,
+    /// A file drag is over the "Send to phone" zone.
+    pub drop_send: bool,
     pub page: Page,
     pub hits: Vec<([f32; 4], Act)>,
     pub hot: Option<Act>,
@@ -441,6 +487,15 @@ pub struct App {
     kde_on: bool,
     pub kde_phones: Vec<crate::kdeconnect::Phone>,
     pub kde_pair: Option<(String, String)>,
+    /// Quick Share (Android phones, no app): running?, phones seen while the picker is open,
+    /// the request waiting for an answer, what the picker will send, transfers running.
+    pub qs_on: bool,
+    /// The (visible, public ok) last applied, so other settings changes don't re-advertise.
+    qs_vis: (bool, bool),
+    pub qs_devices: Vec<crate::quickshare::Device>,
+    pub qs_incoming: Option<QsAsk>,
+    pub qs_pick: Option<crate::quickshare::What>,
+    pub xfers: Vec<Xfer>,
     /// The Islet Companion pairing QR (modules) while its page is open.
     pub pair_qr: Option<(usize, Vec<bool>)>,
     /// Quick panel state (read when it opens).
@@ -558,6 +613,7 @@ impl App {
             inside: false,
             tracking: false,
             dragging_files: false,
+            drop_send: false,
             page,
             hits: Vec::new(),
             hot: None,
@@ -600,6 +656,12 @@ impl App {
             kde_on: false,
             kde_phones: Vec::new(),
             kde_pair: None,
+            qs_on: false,
+            qs_vis: (false, false),
+            qs_devices: Vec::new(),
+            qs_incoming: None,
+            qs_pick: None,
+            xfers: Vec::new(),
             pair_qr: None,
             radios: Default::default(),
             cal_offset: 0,
@@ -666,6 +728,9 @@ impl App {
         sys::register_power(self.hwnd);
         sys::watch_network();
         sys::watch_screenshots();
+        if self.store.settings.smb_on {
+            crate::smb::watch_inbox();
+        }
         sys::hook_keyboard();
         sys::hook_foreground();
         self.watch_fullscreen();
@@ -734,6 +799,8 @@ impl App {
             Page::Mirror => (PAGE_W, 236.0),
             Page::Incoming => (PAGE_W, 154.0 + 19.0 * self.incoming_lines() as f32),
             Page::Pair => (PAGE_W, 244.0),
+            Page::SendTo => (PAGE_W, 112.0 + 44.0 * self.qs_devices.len().clamp(1, 4) as f32),
+            Page::Transfers => (PAGE_W, 100.0 + 52.0 * self.xfers.len().clamp(1, 4) as f32),
             Page::Panel => (PAGE_W, if self.panel_view == 0 { crate::ui::PANEL_CONTROLS_H } else { 278.0 }),
         }
     }
@@ -871,6 +938,7 @@ impl App {
         let text = g.measure(&label.0, 14.0, crate::gfx::SEMIBOLD) + g.measure(&label.1, 12.0, crate::gfx::MEDIUM);
         match k {
             PeekKind::Volume | PeekKind::Brightness | PeekKind::Power { charging: true, .. } => (300.0, 36.0),
+            PeekKind::Transfer { .. } => (380.0, 36.0),
             PeekKind::Note(_) => ((text + 110.0).clamp(280.0, 540.0), 42.0),
             PeekKind::Reminder(_) | PeekKind::Water | PeekKind::Focus(_) | PeekKind::Prayer(..) => ((text + 92.0).clamp(240.0, 520.0), 40.0),
             _ => ((text + 84.0).clamp(220.0, 460.0), 34.0),
@@ -1394,6 +1462,9 @@ impl App {
     // ---------------- open / close ----------------
 
     fn expand(&mut self) {
+        if self.hidden {
+            self.pinned = false; // nothing opened, so nothing to keep open
+        }
         if self.expanded || self.hidden {
             return;
         }
@@ -1404,6 +1475,7 @@ impl App {
                 PeekKind::Focus(_) => Page::Focus,
                 PeekKind::Track => Page::Media,
                 PeekKind::Note(_) => Page::Today,
+                PeekKind::Transfer { .. } if !self.xfers.is_empty() => Page::Transfers,
                 PeekKind::Prayer(..) if self.store.prayer.enabled => Page::Prayer,
                 _ => self.page,
             };
@@ -1415,7 +1487,8 @@ impl App {
         self.reveal.to(1.0, anim::REVEAL);
         self.pfade.snap(1.0);
         self.prev_page = None;
-        if !self.pages().contains(&self.page) {
+        let transfers = self.page == Page::Transfers && !self.xfers.is_empty();
+        if !transfers && !self.pages().contains(&self.page) {
             self.page = self.pages()[0];
         }
         if self.page == Page::Today && !crate::notify::LIVE.load(std::sync::atomic::Ordering::Relaxed) {
@@ -1426,12 +1499,19 @@ impl App {
     }
 
     fn collapse(&mut self) {
+        self.pinned = false; // a pin lasts while open; left set, the next hover-open would never close
         if !self.expanded {
             return;
         }
         crate::camera::stop(); // the camera never outlives the open mirror
         if let Some((id, ..)) = self.ls_incoming.take() {
             crate::localsend::decide(id, false, false); // closed without answering = decline
+        }
+        if let Some(q) = self.qs_incoming.take() {
+            crate::quickshare::decide(q.id, false);
+        }
+        if self.qs_pick.take().is_some() {
+            crate::quickshare::browse(false); // the picker closed: stop the beacon and the search
         }
         if let Some((id, _)) = self.kde_pair.take() {
             crate::kdeconnect::answer_pair(&id, false);
@@ -1699,7 +1779,11 @@ impl App {
             }
             Act::ShelfItem(i) => {
                 if let Some(p) = self.store.shelf.get(i) {
-                    sys::open_path(p);
+                    if crate::share::is_risky_download(p) {
+                        sys::reveal(p); // never run a program a phone sent
+                    } else {
+                        sys::open_path(p);
+                    }
                 }
             }
             Act::ShelfRemove(i) => {
@@ -1782,6 +1866,28 @@ impl App {
             }
             Act::OpenAsk => self.open_ask(),
             Act::LsDecide(d) => self.ls_decide(d),
+            Act::QsDecide(ok) => {
+                if let Some(q) = self.qs_incoming.take() {
+                    crate::quickshare::decide(q.id, ok);
+                }
+                unsafe {
+                    let _ = KillTimer(Some(self.hwnd), T_LS);
+                }
+                self.collapse();
+            }
+            Act::DropSend => {}
+            Act::XferCancel(i) => {
+                if let Some(x) = self.xfers.get(i as usize).filter(|x| x.id != LS_XFER) {
+                    crate::quickshare::cancel(x.id);
+                }
+            }
+            Act::QsSend(i) => {
+                if let (Some(d), Some(what)) = (self.qs_devices.get(i as usize).cloned(), self.qs_pick.take()) {
+                    crate::quickshare::send(d, what);
+                }
+                crate::quickshare::browse(false);
+                self.collapse();
+            }
             Act::CalMonth(d) => {
                 if d == 0 {
                     self.cal_offset = 0;
@@ -1841,7 +1947,6 @@ impl App {
                     crate::quick::set_dark_mode(self.dark);
                 }
                 5 => {
-                    self.pinned = false;
                     self.collapse();
                     crate::quick::snip();
                 }
@@ -1911,12 +2016,10 @@ impl App {
             Act::Tray(i) => {
                 if let Some((name, exe, _)) = self.tray.get(i as usize) {
                     crate::tray::click(name.clone(), exe.clone());
-                    self.pinned = false;
                     self.collapse(); // out of the way of the app that opens
                 }
             }
             Act::Close => {
-                self.pinned = false;
                 self.collapse();
             }
             Act::KdePair(ok) => {
@@ -1926,7 +2029,6 @@ impl App {
                 unsafe {
                     let _ = KillTimer(Some(self.hwnd), T_LS);
                 }
-                self.pinned = false;
                 self.collapse();
             }
             Act::Mirror => {
@@ -2062,7 +2164,6 @@ impl App {
             '\r' if self.page == Page::Ask => self.submit_ask(),
             '\u{1b}' if self.page == Page::Ask => {
                 self.edit = Editor::default();
-                self.pinned = false;
                 self.collapse();
             }
             '\t' if self.page == Page::Ask => {
@@ -2194,7 +2295,9 @@ impl App {
             shelf,
             clip,
             image: shelf.is_some_and(|i| sys::is_image(&self.store.shelf[i])),
-            sharing: self.ls_on || self.kde_on,
+            sharing: self.ls_on || self.kde_on || self.qs_on,
+            quick_share: self.qs_on,
+            iphone: self.store.settings.smb_on && shelf.is_some(),
             phones: self.ls_devices.iter().map(|d| d.alias.clone()).collect(),
             androids: self.androids().iter().map(|p| p.name.clone()).collect(),
         })
@@ -2207,6 +2310,15 @@ impl App {
 
     /// A choice from the right-click menu (100+ = send to phone #n).
     pub fn item_cmd(&mut self, t: &Target, cmd: u32) {
+        if cmd == 300 {
+            let what = match (t.shelf.and_then(|i| self.store.shelf.get(i).cloned()), t.clip.and_then(|i| self.clips.get(i).cloned())) {
+                (Some(p), _) => crate::quickshare::What::Files(vec![p.into()]),
+                (None, Some(text)) => crate::quickshare::What::Text(text),
+                _ => return,
+            };
+            self.open_send_to(what);
+            return;
+        }
         if cmd >= 200 {
             let Some(p) = self.androids().get((cmd - 200) as usize).cloned() else { return };
             if let Some(path) = t.shelf.and_then(|i| self.store.shelf.get(i).cloned()) {
@@ -2237,6 +2349,11 @@ impl App {
 
     /// Lines the incoming prompt lists: the text, up to 3 files, "and N more".
     pub fn incoming_lines(&self) -> usize {
+        if let Some(q) = &self.qs_incoming {
+            // texts (up to 1), files (up to 3, then "and N more"), and the code line
+            let f = q.files.len();
+            return ((!q.texts.is_empty()) as usize + f.min(3) + (f > 3) as usize).clamp(1, 4) + 1;
+        }
         if self.ls_incoming.is_none() && self.kde_pair.is_some() {
             return 1;
         }
@@ -2256,6 +2373,18 @@ impl App {
             self.kde_phones.clear();
         } else if self.kde_on {
             crate::kdeconnect::set_paired(pairs);
+        }
+        let (want, visible, public) = (self.store.settings.qs_enabled, self.store.settings.qs_visible, self.store.settings.qs_public);
+        if want && !self.qs_on {
+            self.qs_on = crate::quickshare::start(&alias, visible, public);
+            self.qs_vis = (visible, public);
+        } else if !want && self.qs_on {
+            crate::quickshare::stop();
+            self.qs_on = false;
+            self.qs_devices.clear();
+        } else if self.qs_on && self.qs_vis != (visible, public) {
+            self.qs_vis = (visible, public);
+            std::thread::spawn(move || crate::quickshare::set_visible(visible, public)); // COM + mDNS: off the UI thread
         }
         let want = self.store.settings.ls_enabled;
         if want && !self.ls_on {
@@ -2336,6 +2465,111 @@ impl App {
         self.retarget();
     }
 
+    /// A transfer ended: the Transfers page shrinks, and closes with the last one.
+    fn xfers_changed(&mut self) {
+        if self.page != Page::Transfers || !self.expanded {
+            return;
+        }
+        if self.xfers.is_empty() {
+            self.collapse();
+        } else {
+            self.retarget();
+        }
+    }
+
+    /// The live transfer peek: the biggest running transfer, smooth progress, never pinned open.
+    fn show_transfer(&mut self) {
+        let Some(x) = self.xfers.iter().max_by_key(|x| x.total) else { return };
+        let frac = if x.total > 0 { x.done as f32 / x.total as f32 } else { 0.0 };
+        let kind = PeekKind::Transfer { peer: x.peer.clone(), out: x.out, more: self.xfers.len() - 1 };
+        let fresh = !matches!(&self.peek, Some(p) if p.kind == kind);
+        if fresh {
+            self.level.snap(frac);
+        }
+        self.level.to(frac, anim::LEVEL);
+        // Re-armed by every progress event (10/s); lapses 4 s after the last one.
+        if fresh || self.peek.is_none() {
+            self.peek(kind, 4000);
+        } else if let Some(p) = &mut self.peek {
+            p.until = now_ms() + 4000;
+            unsafe {
+                SetTimer(Some(self.hwnd), T_PEEK, 4000, None);
+            }
+        }
+    }
+
+    /// Speed and time left of the transfer the peek shows: ("12.4 MB/s", "8 s left").
+    pub fn transfer_rate(&self) -> (String, String) {
+        let Some(x) = self.xfers.iter().max_by_key(|x| x.total) else { return (String::new(), String::new()) };
+        let secs = x.start.elapsed().as_secs_f64();
+        if secs < 0.5 || x.done == 0 {
+            return (String::new(), String::new());
+        }
+        let bps = x.done as f64 / secs;
+        let left = (x.total.saturating_sub(x.done) as f64 / bps).ceil() as u64;
+        let left = if left >= 60 { format!("{}:{:02} left", left / 60, left % 60) } else { format!("{left} s left") };
+        (format!("{:.1} MB/s", bps / 1e6), left)
+    }
+
+    /// Files from Explorer's Send to: the Quick Share picker (or why it can't open).
+    pub fn send_files(&mut self, files: Vec<String>) {
+        if files.is_empty() {
+            return;
+        }
+        if !self.qs_on {
+            self.peek(PeekKind::Phone("Turn on Quick Share".into(), "Settings → Phone".into()), 3200);
+            return;
+        }
+        self.open_send_to(crate::quickshare::What::Files(files.into_iter().map(Into::into).collect()));
+    }
+
+    /// Settings → Phone → iPhone folder: set up (one administrator prompt) with a fresh password.
+    pub fn smb_setup(&mut self) {
+        let pw = crate::smb::new_password();
+        self.store.settings.smb_password = sys::protect(&pw);
+        self.store.save();
+        crate::smb::setup(pw);
+    }
+
+    /// The iPhone folder's password, for the Settings row and its Copy button.
+    pub fn smb_password(&self) -> Option<String> {
+        sys::unprotect(&self.store.settings.smb_password)
+    }
+
+    pub fn copy_smb_password(&mut self) {
+        if let Some(pw) = self.smb_password() {
+            self.ignore_clip = sys::write_clipboard(self.hwnd, &pw);
+            self.peek(PeekKind::Phone("Password copied".into(), "Paste it in Files".into()), 2000);
+        }
+    }
+
+    /// Settings → Phone → iPhone Shortcuts: the address and key, ready to paste into a Shortcut.
+    pub fn copy_shortcut_setup(&mut self) {
+        let Some(url) = &self.share_url else { return };
+        let (base, key) = url.split_once("/#").unwrap_or((url.as_str(), ""));
+        let text = format!("Address: {base}\r\nX-Key: {key}");
+        self.ignore_clip = sys::write_clipboard(self.hwnd, &text);
+        self.peek(PeekKind::Phone("Copied for Shortcuts".into(), "Address and key".into()), 2200);
+    }
+
+    /// The Quick Share picker: look for phones (BLE beacon + mDNS) while it's open.
+    pub fn open_send_to(&mut self, what: crate::quickshare::What) {
+        if !self.qs_on {
+            return;
+        }
+        self.qs_devices.clear();
+        self.qs_pick = Some(what);
+        crate::quickshare::browse(true);
+        self.pinned = true;
+        if !self.expanded {
+            self.expand();
+        }
+        self.prev_page = None;
+        self.page = Page::SendTo;
+        self.pfade.snap(1.0);
+        self.retarget();
+    }
+
     /// Something to ask about in the notch (a phone's send or pair request): open the prompt, pinned.
     fn open_prompt(&mut self) {
         self.pinned = true;
@@ -2386,7 +2620,6 @@ impl App {
         unsafe {
             let _ = KillTimer(Some(self.hwnd), T_LS);
         }
-        self.pinned = false;
         self.collapse();
     }
 
@@ -2401,6 +2634,10 @@ impl App {
                 });
             }
             3 => sys::reveal(&p),
+            6 => match crate::smb::to_outbox(&p) {
+                Ok(d) => self.peek(PeekKind::Phone(d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), "In the iPhone folder".into()), 2400),
+                Err(e) => self.peek(PeekKind::Phone(format!("Couldn't: {e}"), String::new()), 3200),
+            },
             4 => {
                 self.store.shelf.remove(i);
                 self.thumbs.remove(&path_key(&p));
@@ -2492,7 +2729,6 @@ impl App {
     /// Ctrl+Alt+Space: open the Ask bar with the cursor in it (again closes it).
     pub fn open_ask(&mut self) {
         if self.expanded && self.page == Page::Ask {
-            self.pinned = false;
             self.collapse();
             return;
         }
@@ -2866,14 +3102,113 @@ impl App {
                     Event::Text { alias, text } => self.phone_text(text, format!("Copied · from {alias}"), 2800),
                     Event::Received { alias, path } => self.phone_file(path, &alias),
                     Event::Sending { to, sent, total } => {
-                        let pct = if total > 0 { sent * 100 / total } else { 0 };
-                        self.peek(PeekKind::Phone(format!("Sending to {to}"), format!("{pct}%")), 2000);
+                        // LocalSend sends one transfer at a time: one fixed id in the shared live activity.
+                        match self.xfers.iter_mut().find(|x| x.id == LS_XFER) {
+                            Some(x) => (x.done, x.total) = (sent, total),
+                            None => self.xfers.push(Xfer { id: LS_XFER, peer: to, out: true, done: sent, total, start: Instant::now() }),
+                        }
+                        self.show_transfer();
                     }
-                    Event::Sent { to, error } => match error {
-                        None => self.peek(PeekKind::Phone(format!("Sent to {to}"), "Done ✓".into()), 2200),
-                        Some(e) => self.peek(PeekKind::Phone(e, String::new()), 3600),
-                    },
+                    Event::Sent { to, error } => {
+                        self.xfers.retain(|x| x.id != LS_XFER);
+                        self.xfers_changed();
+                        match error {
+                            None => self.peek(PeekKind::Phone(format!("Sent to {to}"), "Done ✓".into()), 2200),
+                            Some(e) => self.peek(PeekKind::Phone(e, String::new()), 3600),
+                        }
+                    }
                 }
+                self.share_sync();
+                self.dirty = true;
+            }
+            WM_APP_QS => {
+                use crate::quickshare::Event;
+                match *unsafe { take::<Event>(lp) } {
+                    Event::Devices(list) => {
+                        self.qs_devices = list;
+                        if self.page == Page::SendTo {
+                            self.retarget(); // the picker grows a row per phone
+                        }
+                    }
+                    Event::Incoming { id, from, pin, files, texts } => {
+                        if self.qs_incoming.is_some() || self.ls_incoming.is_some() || self.kde_pair.is_some() {
+                            crate::quickshare::decide(id, false); // one prompt at a time: never swap a code under the user
+                        } else {
+                            self.qs_incoming = Some(QsAsk { id, from, pin, files, texts });
+                            self.open_prompt();
+                        }
+                    }
+                    Event::Pin { to, pin } => self.peek(PeekKind::Code(format!("Accept on {to}"), format!("Code {pin}")), 8000),
+                    Event::Progress { id, peer, out, done, total } => {
+                        match self.xfers.iter_mut().find(|x| x.id == id) {
+                            Some(x) => (x.done, x.total) = (done, total),
+                            None => {
+                                self.xfers.push(Xfer { id, peer, out, done, total, start: Instant::now() });
+                                if self.page == Page::Transfers {
+                                    self.retarget(); // a row per transfer
+                                }
+                            }
+                        }
+                        self.show_transfer();
+                    }
+                    Event::Received { from, path } => self.phone_file(path, &from),
+                    Event::Text { from, text } => self.phone_text(text, format!("Copied · from {from}"), 2800),
+                    Event::Done { id, peer, out, error } => {
+                        self.xfers.retain(|x| x.id != id);
+                        self.xfers_changed();
+                        if self.qs_incoming.as_ref().is_some_and(|q| q.id == id) {
+                            // the phone gave up while we were asking
+                            self.qs_incoming = None;
+                            unsafe {
+                                let _ = KillTimer(Some(self.hwnd), T_LS);
+                            }
+                            if self.page == Page::Incoming {
+                                self.collapse();
+                            }
+                        }
+                        match error {
+                            None if out => self.peek(PeekKind::Phone(format!("Sent to {peer}"), "Done ✓".into()), 2200),
+                            None => {} // received files already peeked one by one
+                            Some(e) => self.peek(PeekKind::Phone(e, String::new()), 3600),
+                        }
+                    }
+                }
+                self.share_sync();
+                self.dirty = true;
+            }
+            WM_COPYDATA => {
+                let cds = unsafe { &*(lp.0 as *const windows::Win32::System::DataExchange::COPYDATASTRUCT) };
+                if cds.dwData != COPYDATA_SEND || cds.lpData.is_null() {
+                    return None;
+                }
+                let wide = unsafe { std::slice::from_raw_parts(cds.lpData as *const u16, cds.cbData as usize / 2) };
+                let files: Vec<String> = String::from_utf16_lossy(wide).split('\n').filter(|p| std::path::Path::new(p).exists()).map(str::to_string).collect();
+                self.send_files(files);
+                return Some(LRESULT(1));
+            }
+            WM_APP_SMB => {
+                match *unsafe { take::<Result<bool, String>>(lp) } {
+                    Ok(on) => {
+                        self.store.settings.smb_on = on;
+                        if on {
+                            crate::smb::watch_inbox();
+                        } else {
+                            self.store.settings.smb_password.clear();
+                        }
+                        self.store.save();
+                        let what = if on { ("iPhone folder ready", "Connect from Files") } else { ("iPhone folder removed", "") };
+                        self.peek(PeekKind::Phone(what.0.into(), what.1.into()), 2600);
+                    }
+                    Err(e) => self.peek(PeekKind::Phone(e, String::new()), 4000),
+                }
+                if let Some(s) = &mut self.settings_win {
+                    s.dirty = true;
+                }
+            }
+            WM_APP_SMBFILE => {
+                let path = *unsafe { take::<String>(lp) };
+                crate::share::mark_downloaded(std::path::Path::new(&path));
+                self.phone_file(path, "iPhone");
                 self.share_sync();
                 self.dirty = true;
             }
@@ -2968,7 +3303,6 @@ impl App {
                     }
                     Event::Paired { id, name, fingerprint } => {
                         if self.page == Page::Pair {
-                            self.pinned = false;
                             self.collapse(); // the QR did its job
                         }
                         self.store.settings.kde_paired.retain(|p| p[0] != id);
@@ -3049,7 +3383,6 @@ impl App {
             }
             WM_HOTKEY if wp.0 as i32 == sys::HOTKEY_ID => {
                 if self.expanded {
-                    self.pinned = false;
                     self.collapse();
                 } else {
                     self.pinned = true;
@@ -3060,7 +3393,6 @@ impl App {
                 }
             }
             WM_KEYDOWN if !self.edit.focused && self.pinned && wp.0 as u16 == VK_ESCAPE.0 => {
-                self.pinned = false;
                 self.collapse();
             }
             WM_ACTIVATE if (wp.0 & 0xffff) as u32 == WA_INACTIVE => {
@@ -3166,6 +3498,8 @@ impl App {
             }
             WM_APP_NET => {
                 let n = *unsafe { take::<Net>(lp) };
+                // A real change (not the first report): the address or network category may differ now.
+                let moved = self.net.as_ref().is_some_and(|p| p.online != n.online || p.name != n.name);
                 if let Some(prev) = &self.net {
                     if prev.online != n.online || (n.online && prev.name != n.name) {
                         let k = PeekKind::Net { online: n.online, name: if n.online { n.name.clone() } else { prev.name.clone() }, wifi: n.wifi || prev.wifi };
@@ -3173,6 +3507,10 @@ impl App {
                     }
                 }
                 self.net = Some(n);
+                if self.qs_on && moved {
+                    let (visible, public) = (self.store.settings.qs_visible, self.store.settings.qs_public);
+                    std::thread::spawn(move || crate::quickshare::set_visible(visible, public)); // COM + mDNS: off the UI thread
+                }
             }
             WM_APP_CAPS => {
                 self.caps = !self.caps;
@@ -3196,8 +3534,16 @@ impl App {
                 self.check_fullscreen();
                 self.watch_fullscreen();
             }
+            WM_APP_DRAG if wp.0 == 2 => {
+                let on = self.hit(x, y) == Some(Act::DropSend);
+                if on != self.drop_send {
+                    self.drop_send = on;
+                    self.dirty = true;
+                }
+            }
             WM_APP_DRAG => {
                 self.dragging_files = wp.0 == 1;
+                self.drop_send = false;
                 if self.dragging_files {
                     self.expand();
                     self.set_page(Page::Shelf);
@@ -3251,6 +3597,10 @@ impl App {
             }
             WM_APP_DROP => {
                 let files = *unsafe { take::<Vec<String>>(lp) };
+                if std::mem::take(&mut self.drop_send) {
+                    self.send_files(files);
+                    return Some(LRESULT(0));
+                }
                 for f in files {
                     if !self.store.shelf.contains(&f) {
                         sys::spawn_thumb(path_key(&f), f.clone());
@@ -3399,8 +3749,10 @@ impl App {
                     crate::kdeconnect::answer_pair(&id, false);
                 }
                 self.ls_incoming = None;
+                if let Some(q) = self.qs_incoming.take() {
+                    crate::quickshare::decide(q.id, false);
+                }
                 if self.page == Page::Incoming {
-                    self.pinned = false;
                     self.collapse();
                 }
             }
@@ -3618,7 +3970,7 @@ impl App {
 }
 
 fn is_important(k: &PeekKind) -> bool {
-    matches!(k, PeekKind::Reminder(_) | PeekKind::Event(..) | PeekKind::Water | PeekKind::Focus(_) | PeekKind::Prayer(..) | PeekKind::Note(_))
+    matches!(k, PeekKind::Reminder(_) | PeekKind::Event(..) | PeekKind::Water | PeekKind::Focus(_) | PeekKind::Prayer(..) | PeekKind::Note(_) | PeekKind::Code(..))
 }
 
 trait HashU32 {
@@ -3750,6 +4102,23 @@ mod tests {
         let note = crate::notify::Note { id: 7, app: "Chat".into(), title: "Hi".into(), body: "there".into(), at_ms: now_ms(), icon: None, aumid: String::new() };
         a.handle(WM_APP_NOTES, WPARAM(0), boxed(crate::notify::Batch { notes: vec![note], fresh: Some(7) }));
         assert_eq!(kind(&a), Some(PeekKind::Note(7)));
+
+        // A pin never outlives the open island: any way of closing it (here, as when a
+        // notification is clicked) leaves hover-to-open able to close again.
+        a.pinned = true;
+        a.expand();
+        a.collapse();
+        assert!(!a.pinned, "closing unpins");
+        a.inside = false;
+        a.expand();
+        a.maybe_collapse();
+        assert!(!a.expanded, "a hover-open closes once the pointer is gone");
+        // Asked to open (pinned) while hidden for a full-screen app: nothing opens, nothing stays pinned.
+        a.hidden = true;
+        a.pinned = true;
+        a.expand();
+        assert!(!a.expanded && !a.pinned, "no pin left behind while hidden");
+        a.hidden = false;
 
         // A reminder that arrives while the island is open waits, then shows on close.
         a.peek = None;

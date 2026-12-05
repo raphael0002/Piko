@@ -202,10 +202,11 @@ pub fn peek_text(a: &App, k: &PeekKind) -> (String, String) {
             })
             .unwrap_or_default(),
         PeekKind::Privacy { cam, app } => (if *cam { "Camera in use" } else { "Microphone in use" }.into(), app.clone()),
-        PeekKind::Phone(what, detail) => (what.clone(), detail.clone()),
+        PeekKind::Phone(what, detail) | PeekKind::Code(what, detail) => (what.clone(), detail.clone()),
         PeekKind::Event(title, when) => (title.clone(), when.clone()),
         PeekKind::Converted(name, ok) => (name.clone(), if *ok { "Converted · on the shelf".into() } else { String::new() }),
         PeekKind::Copied(what, found) => (what.clone(), if *found { "Text copied".into() } else { "Try a bigger box".into() }),
+        PeekKind::Transfer { peer, out, .. } => (format!("{} {peer}", if *out { "To" } else { "From" }), a.transfer_rate().0),
     }
 }
 
@@ -406,6 +407,11 @@ fn check_circle(g: &Gfx, cx: f32, cy: f32, c: Rgba) {
     g.icon(G_CHECK, cx, cy + 0.5, 8.5, c);
 }
 
+fn fmt_size(n: u64) -> String {
+    let s = n as f64;
+    if s < 1e6 { format!("{:.0} KB", (s / 1e3).max(1.0)) } else if s < 1e9 { format!("{:.1} MB", s / 1e6) } else { format!("{:.2} GB", s / 1e9) }
+}
+
 fn file_name(p: &str) -> &str {
     p.rsplit(['\\', '/']).find(|s| !s.is_empty()).unwrap_or(p)
 }
@@ -562,6 +568,27 @@ fn peek(a: &App, g: &Gfx, k: &PeekKind, x0: f32, w: f32, h: f32) {
         g.text(&format!("{}%", (lvl * 100.0).round()), x1 - 58.0, 0.0, 40.0, h, 13.5, SEMIBOLD, Align::Right, GREEN);
         return;
     }
+    if let PeekKind::Transfer { peer, out, more } = k {
+        // Live activity: direction arrow, who, a bar that glides (spring) between 10 Hz updates, speed and time left.
+        let lvl = a.level.value.clamp(0.0, 1.0);
+        let arrow = if *out { '\u{E898}' } else { '\u{E896}' }; // Segoe Fluent: upload / download
+        scaled(g, pop, ix, cy, || g.icon(arrow, ix, cy, 14.0, BLUE));
+        let name: String = peer.chars().take(18).collect();
+        let nw = g.measure(&name, 12.5, SEMIBOLD).min(96.0);
+        g.text(&name, x0 + 44.0, 0.0, nw + 2.0, h, 12.5, SEMIBOLD, Align::Left, WHITE);
+        let (rate, left) = a.transfer_rate();
+        let mut right = [rate, left].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+        if *more > 0 {
+            right = format!("{right}  +{more}");
+        }
+        let rw = g.measure(&right, 11.5, MEDIUM).max(30.0) + 4.0;
+        let bx = x0 + 52.0 + nw;
+        let bw = (x1 - 18.0 - rw - 8.0 - bx).max(30.0);
+        g.fill_rrect(bx, cy - 3.0, bw, 6.0, 3.0, hex(0x0A84FF, 0.22));
+        g.fill_rrect(bx, cy - 3.0, (bw * lvl).max(6.0), 6.0, 3.0, BLUE);
+        g.text(&right, x1 - 18.0 - rw, 0.0, rw, h, 11.5, MEDIUM, Align::Right, DIM);
+        return;
+    }
     if matches!(k, PeekKind::Volume | PeekKind::Brightness) {
         let lvl = a.level.value.clamp(0.0, 1.0);
         let icon = match k {
@@ -606,11 +633,11 @@ fn peek(a: &App, g: &Gfx, k: &PeekKind, x0: f32, w: f32, h: f32) {
             None => g.icon(G_BELL, ix, cy, 16.0, WHITE),
         },
         PeekKind::Privacy { cam, .. } => g.icon(if *cam { G_CAMERA } else { G_MIC }, ix, cy, 16.0, if *cam { GREEN } else { ORANGE }),
-        PeekKind::Phone(..) => g.icon(G_PHONE, ix, cy, 16.0, BLUE),
+        PeekKind::Phone(..) | PeekKind::Code(..) => g.icon(G_PHONE, ix, cy, 16.0, BLUE),
         PeekKind::Event(..) => g.icon(G_CALENDAR, ix, cy, 15.0, BLUE),
         PeekKind::Converted(_, ok) => g.icon(G_DOC, ix, cy, 15.0, if *ok { GREEN } else { DIM }),
         PeekKind::Copied(_, found) => g.icon(G_COPY, ix, cy, 15.0, if *found { GREEN } else { DIM }),
-        PeekKind::Volume | PeekKind::Brightness => {}
+        PeekKind::Volume | PeekKind::Brightness | PeekKind::Transfer { .. } => {}
     });
     let sub_c = match k {
         PeekKind::Caps(true) | PeekKind::Power { charging: true, .. } => GREEN,
@@ -1017,6 +1044,8 @@ impl Ui<'_> {
             Page::Incoming => self.incoming(l, w),
             Page::Pair => self.pair(l, w, h),
             Page::Panel => self.panel(l, w),
+            Page::SendTo => self.send_to(l, w, h),
+            Page::Transfers => self.transfers(l, w),
         }
     }
 
@@ -1047,7 +1076,7 @@ impl Ui<'_> {
                 Page::Today => g.icon(G_CALENDAR, cx, cy, 15.0, c),
                 Page::Widgets => tiles_icon(g, cx, cy, c),
                 Page::Prayer => g.icon(G_MOON, cx, cy, 15.0, c),
-                Page::Ask | Page::Mirror | Page::Incoming | Page::Pair | Page::Panel => {}
+                Page::Ask | Page::Mirror | Page::Incoming | Page::Pair | Page::Panel | Page::SendTo | Page::Transfers => {}
             });
             self.hit([x, 12.0, 40.0, 32.0], act);
         }
@@ -1209,8 +1238,8 @@ impl Ui<'_> {
             self.text_button([split - 70.0, TOP - 8.0, 56.0, 20.0], "Clear", Act::ShelfClear);
         }
         if a.dragging_files {
-            g.fill_rrect(ax, ay, aw, ah, 18.0, hex(0x0A84FF, 0.16));
-            g.stroke_rrect(ax, ay, aw, ah, 18.0, 1.6, BLUE);
+            g.fill_rrect(ax, ay, aw, ah, 18.0, hex(0x0A84FF, if a.drop_send { 0.05 } else { 0.16 }));
+            g.stroke_rrect(ax, ay, aw, ah, 18.0, 1.6, if a.drop_send { hex(0xFFFFFF, 0.2) } else { BLUE });
         }
         if a.show_qr {
             // card drawn above; shelf items return when the card closes
@@ -1257,6 +1286,16 @@ impl Ui<'_> {
         // clipboard history
         let cx = split + 2.0;
         let cw = l + w - PAD - cx;
+        if a.dragging_files && a.qs_on {
+            // Dropping here sends to a phone with Quick Share instead of keeping the files.
+            let hot = a.drop_send;
+            g.fill_rrect(cx, ay, cw, ah, 18.0, hex(0x0A84FF, if hot { 0.16 } else { 0.05 }));
+            g.stroke_rrect(cx, ay, cw, ah, 18.0, 1.6, if hot { BLUE } else { hex(0xFFFFFF, 0.2) });
+            g.icon(G_PHONE, cx + cw / 2.0, ay + ah / 2.0 - 14.0, 20.0, if hot { WHITE } else { DIM });
+            g.text("Send to phone", cx, ay + ah / 2.0 + 4.0, cw, 20.0, 13.0, MEDIUM, Align::Center, if hot { WHITE } else { DIM });
+            self.hit([cx, ay, cw, ah], Act::DropSend);
+            return;
+        }
         g.text("Clipboard", cx + 6.0, TOP - 8.0, 120.0, 20.0, 12.5, SEMIBOLD, Align::Left, DIM);
         if !a.store.settings.clipboard_history {
             g.text("History is off", cx + 6.0, TOP + 16.0, cw, 30.0, 13.0, MEDIUM, Align::Left, FAINT);
@@ -1392,6 +1431,35 @@ impl Ui<'_> {
     fn incoming(&mut self, l: f32, w: f32) {
         let (a, g) = (self.a, self.g);
         let (x, cw) = (l + PAD, w - PAD * 2.0);
+        if let Some(q) = &a.qs_incoming {
+            // Quick Share: no "always accept" (senders can't be verified); the code must match the phone's.
+            g.icon(G_PHONE, x + 12.0, TOP + 12.0, 18.0, BLUE);
+            g.text(&format!("{} wants to send you", q.from), x + 32.0, TOP, cw - 32.0, 24.0, 15.0, SEMIBOLD, Align::Left, WHITE);
+            let mut lines: Vec<String> = Vec::new();
+            if let Some(t) = q.texts.first() {
+                lines.push(format!("“{}”", t.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(90).collect::<String>()));
+            }
+            for (name, size) in q.files.iter().take(3) {
+                lines.push(format!("{name}  ·  {}", fmt_size(*size)));
+            }
+            if q.files.len() > 3 {
+                lines.push(format!("and {} more", q.files.len() - 3));
+            }
+            let n = lines.len().min(4);
+            for (i, line) in lines.iter().take(4).enumerate() {
+                g.text(line, x + 32.0, TOP + 28.0 + i as f32 * 19.0, cw - 32.0, 19.0, 13.0, REGULAR, Align::Left, DIM);
+            }
+            g.text(&format!("Code {}  ·  check it matches the phone", q.pin), x + 32.0, TOP + 28.0 + n as f32 * 19.0, cw - 32.0, 19.0, 13.0, SEMIBOLD, Align::Left, BLUE);
+            let by = TOP + 42.0 + a.incoming_lines() as f32 * 19.0;
+            let mut bx = x + cw;
+            for (ok, label) in [(true, "Accept"), (false, "Decline")] {
+                let bw = g.measure(label, 14.0, SEMIBOLD) + 32.0;
+                bx -= bw;
+                self.pill([bx, by, bw, 34.0], label, Act::QsDecide(ok), if ok { BLUE } else { hex(0xFFFFFF, 0.1) }, WHITE);
+                bx -= 8.0;
+            }
+            return;
+        }
         let Some((_, alias, _, files, text)) = &a.ls_incoming else {
             // An Android phone asks to pair (KDE Connect).
             let Some((_, name)) = &a.kde_pair else { return };
@@ -1415,9 +1483,7 @@ impl Ui<'_> {
             lines.push(format!("“{}”", t.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(90).collect::<String>()));
         }
         for (name, size) in files.iter().take(3) {
-            let s = *size as f64;
-            let sz = if s < 1e6 { format!("{:.0} KB", (s / 1e3).max(1.0)) } else { format!("{:.1} MB", s / 1e6) };
-            lines.push(format!("{name}  ·  {sz}"));
+            lines.push(format!("{name}  ·  {}", fmt_size(*size)));
         }
         if files.len() > 3 {
             lines.push(format!("and {} more", files.len() - 3));
@@ -1434,6 +1500,58 @@ impl Ui<'_> {
             let fill = if d == 1 { BLUE } else { hex(0xFFFFFF, 0.1) };
             self.pill([bx, by, bw, 34.0], label, Act::LsDecide(d), fill, WHITE);
             bx -= 8.0;
+        }
+    }
+
+    /// Quick Share picker: Android phones nearby, found while this page is open.
+    fn send_to(&mut self, l: f32, w: f32, h: f32) {
+        let (a, g) = (self.a, self.g);
+        let (x, cw) = (l + PAD, w - PAD * 2.0);
+        g.text("Send with Quick Share", x, TOP - 4.0, cw - 70.0, 24.0, 15.0, SEMIBOLD, Align::Left, WHITE);
+        self.text_button([x + cw - 64.0, TOP - 2.0, 64.0, 22.0], "Cancel", Act::Close);
+        if a.qs_devices.is_empty() {
+            // looking: three breathing dots, and what to do on the phone
+            let t = clock();
+            for i in 0..3 {
+                let p = ((t * 3.0 - i as f32 * 0.35).sin() * 0.5 + 0.5).powf(2.0);
+                g.circle(x + 6.0 + i as f32 * 12.0, TOP + 40.0, 3.4, hex(0xFFFFFF, 0.3 + 0.6 * p));
+            }
+            g.text("Looking for phones…", x + 46.0, TOP + 30.0, cw - 46.0, 20.0, 13.5, MEDIUM, Align::Left, DIM);
+            g.text("On the phone: Quick Share → Receive (or visible to everyone). Same Wi-Fi, Bluetooth on.", x, TOP + 54.0, cw, h - TOP - 60.0, 11.5, REGULAR, Align::Left, FAINT);
+            return;
+        }
+        for (i, d) in a.qs_devices.iter().take(4).enumerate() {
+            let y = TOP + 28.0 + i as f32 * 44.0;
+            let r = [x, y, cw, 38.0];
+            let (hover, _) = self.fb(Act::QsSend(i as u8));
+            g.fill_rrect(r[0], r[1], r[2], r[3], 12.0, hex(0xFFFFFF, 0.06 + 0.06 * hover));
+            g.icon(G_PHONE, x + 20.0, y + 19.0, 16.0, BLUE);
+            g.text(&d.name, x + 40.0, y, cw - 52.0, 38.0, 14.0, SEMIBOLD, Align::Left, WHITE);
+            self.hit(r, Act::QsSend(i as u8));
+        }
+    }
+
+    /// Running transfers: who, which way, progress, speed, and Cancel (Quick Share ones).
+    fn transfers(&mut self, l: f32, w: f32) {
+        let (a, g) = (self.a, self.g);
+        let (x, cw) = (l + PAD, w - PAD * 2.0);
+        g.text("Transfers", x, TOP - 4.0, cw - 70.0, 24.0, 15.0, SEMIBOLD, Align::Left, WHITE);
+        self.text_button([x + cw - 64.0, TOP - 2.0, 64.0, 22.0], "Close", Act::Close);
+        for (i, t) in a.xfers.iter().take(4).enumerate() {
+            let y = TOP + 30.0 + i as f32 * 52.0;
+            g.fill_rrect(x, y, cw, 46.0, 12.0, hex(0xFFFFFF, 0.06));
+            g.icon(G_PHONE, x + 20.0, y + 23.0, 16.0, BLUE);
+            let what = format!("{} {}", if t.out { "To" } else { "From" }, t.peer);
+            let cancel = t.id != crate::app::LS_XFER;
+            let tw = cw - if cancel { 128.0 } else { 52.0 };
+            g.text(&what, x + 40.0, y + 5.0, tw, 20.0, 13.5, SEMIBOLD, Align::Left, WHITE);
+            let frac = if t.total > 0 { (t.done as f32 / t.total as f32).clamp(0.0, 1.0) } else { 0.0 };
+            g.fill_rrect(x + 40.0, y + 30.0, tw, 4.0, 2.0, hex(0xFFFFFF, 0.14));
+            g.fill_rrect(x + 40.0, y + 30.0, tw * frac, 4.0, 2.0, BLUE);
+            g.text(&format!("{} of {}", fmt_size(t.done), fmt_size(t.total)), x + 40.0, y + 5.0, tw, 20.0, 11.5, MEDIUM, Align::Right, DIM);
+            if cancel {
+                self.text_button([x + cw - 76.0, y + 12.0, 64.0, 22.0], "Cancel", Act::XferCancel(i as u8));
+            }
         }
     }
 

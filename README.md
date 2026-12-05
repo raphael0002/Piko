@@ -19,6 +19,9 @@ A native, event-driven Dynamic Island for Windows 10/11, written in Rust with Di
 | **Resting companion** | When idle, a little face appears and morphs smoothly between 19 expressions (glances, happy, laughing, surprised, wink, heart eyes, party stars, squint, confused, shy, sad, grumpy, dizzy, sleepy…). It reacts to your PC: copy text and it's surprised, plug in the charger and it gets heart eyes, mute and it winks "shh", tap Caps Lock twice and it giggles, low battery makes it sad, on the hour it goes "ding", Friday evenings and holidays bring party eyes, and late at night it gets sleepy. It dozes off, then waves hello when you come back |
 | **Privacy dots** | Green or orange dot while an app uses the camera or microphone |
 | **Phone sharing** (optional, no app) | Scan a QR code on the shelf and your phone's browser shows the shelf and clipboard live. Tap to copy or download; send text (lands on the PC clipboard) and files (saved to `Downloads\Islet`, added to the shelf) back. Local network only, paired by a private key in the QR; *Reset pairing* unpairs every phone. Add it to the home screen to open it like an app |
+| **Quick Share** (optional, Android, no app) | Islet speaks Google's Quick Share protocol, so it shows up in any Android phone's own share sheet. On the phone: Share → Quick Share → "Islet (your PC)". The notch shows who, what and a 4-digit code; check it matches the phone, then *Accept*. Files land in `Downloads\Islet` and on the shelf, text and links land on the clipboard (links are never opened). On the PC: right-click a shelf file or clip → *Send with Quick Share…*, drag files onto the notch's *Send to phone* zone, or in Explorer right-click any file → Send to → *Quick Share (Islet)*; pick the phone and accept on it. Transfers run in the background as a slim live activity with speed and time left; open the notch on it to see every transfer and cancel one. Same Wi-Fi, Bluetooth on (it wakes nearby phones). Every transfer asks: there is no "always accept", because Quick Share senders can't be verified without Google's servers. On by default; Settings → Phone turns it off, hides this PC, or hides it on networks Windows calls Public |
+| **iPhone folder** (optional, no app) | The iPhone's Files app connects to this PC: Files → Browse → ⋯ → Connect to Server → `smb://(your PC's address)`, name `IsletShare` and the password from Settings → Phone. Put files in *Inbox* and they land on the shelf; right-click a shelf file → *Put in iPhone folder* and it appears in *Outbox*. Setting it up asks for administrator once: it creates a hidden local account that can only reach this share (SMB encryption required) and opens File and Printer Sharing on Private networks. *Remove* undoes it |
+| **iPhone Shortcuts** (optional, no app) | Four Shortcuts put Islet in the iPhone's share sheet and on Back Tap or the Action Button: send to PC, send the clipboard, get the PC clipboard, get the newest shelf file. See [iPhone Shortcuts](#iphone-shortcuts) |
 | **Nearby sharing** (optional, with the free [LocalSend](https://localsend.org) app on Android or iPhone) | AirDrop-style, both ways. On the phone, share a photo, file or text to "Islet (your PC)": the notch asks *Accept / Always accept / Decline*, files land in `Downloads\Islet` and on the shelf, text lands on the clipboard. On the PC, right-click a shelf file or a clipboard item → *Send to (your phone)*. Phones find the PC by themselves on the same Wi-Fi; every connection is encrypted and identified by its certificate fingerprint. No account, no cloud. Turn on in Settings → Phone |
 | **Islet Companion for Android** (`companion/android`) | Scan the QR in Settings → Phone → *Pair an Android phone*: it opens the app on Google Play, and after installing it pairs by itself (the code carries the PC's address, certificate fingerprint and a one-time key, so there's no prompt and no way for another device to step in). Clipboard both ways (PC → phone instantly and quietly; phone → PC automatically while the app is open, or always with the optional *Always-on phone clipboard*, which Islet grants over USB in one click), files and photos both ways with progress and photo previews, screenshots both ways (each side has a switch), phone notifications in the notch, a searchable history that survives restarts, drag & drop into the app. iOS-style design: large titles, grouped lists, an island that mirrors the notch |
 | **Quick panel** (the switches button in the header) | iOS Control Center for Windows: Wi-Fi, Bluetooth, microphone, keep-awake, brightness and volume sliders you drag, dark mode, screen snip, Ask, camera mirror, battery, and your hidden tray icons (click = the app's click, right-click = its own menu, via Windows' accessibility API) |
@@ -33,6 +36,19 @@ A native, event-driven Dynamic Island for Windows 10/11, written in Rust with Di
 | **Swipe** | Two-finger sideways swipe on the notch: change page when open, skip tracks when closed |
 | **Make it yours** | Reorder or hide pages, turn the clock off, floating style |
 | **Settings app** | Native Mica window covering every option above (right-click the notch, or use the gear) |
+
+## iPhone Shortcuts
+
+Turn on *Share with your phone* in Settings → Phone, then press *Copy* next to *iPhone Shortcuts*. It copies the address (for example `http://192.168.1.12:47800`) and the key. Send both to the iPhone. In each Shortcut, *Get Contents of URL* gets a header named `X-Key` with the key. The phone must be on the same Wi-Fi. *Reset pairing* changes the key, which stops every Shortcut and browser until you update them.
+
+| Shortcut | Actions |
+| --- | --- |
+| **Send to PC** (turn on *Show in Share Sheet*: images, files, URLs, text) | For each item in *Shortcut Input*: *Get Contents of URL* `ADDRESS/api/file?name=` + the item's *Name* (its full name with extension), method POST, request body *File* = the item. For text or a link: `ADDRESS/api/text`, method POST, body *File* = the text. |
+| **Send Clipboard** | *Get Clipboard* → *Get Contents of URL* `ADDRESS/api/text`, POST, body *File* = Clipboard. It lands on the PC clipboard. |
+| **Get PC Clipboard** | *Get Contents of URL* `ADDRESS/api/clipboard` (GET) → *Copy to Clipboard*. Needs *Clipboard history* on in Islet. Passwords copied from password managers are never offered. |
+| **Get Files from PC** | *Get Contents of URL* `ADDRESS/api/latest` (GET) → *Save File*. The newest shelf file, under its own name. |
+
+Shortcuts can run from widgets, Siri, Back Tap (Settings → Accessibility → Touch → Back Tap) or the Action Button. The connection stays on your network. It isn't encrypted, so use it on networks you trust, as with the browser sharing it builds on.
 
 ## Build and run
 
@@ -55,3 +71,7 @@ cd companion\android
 ```
 
 The APK is written to `app/build/outputs/apk/release/app-release.apk`. The default build uses a debug key for local installation. To use your upload key, set `ISLET_KEYSTORE`, `ISLET_KEYSTORE_PASSWORD`, `ISLET_KEY_ALIAS`, and `ISLET_KEY_PASSWORD` in your build environment.
+
+## Third-party notices
+
+Quick Share message layouts follow the protocol buffer definitions Google publishes in Chromium and [google/nearby](https://github.com/google/nearby) (Apache License 2.0). The protocol notes come from [NearDrop](https://github.com/grishka/NearDrop) (Unlicense). Islet's implementation is its own; no code from those projects is included.

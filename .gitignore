@@ -49,3 +49,6 @@ CLAUDE.md
 /brand/islet-logo/masters/*
 !/brand/islet-logo/masters/islet-symbol-ink.svg
 !/brand/islet-logo/masters/islet-symbol-white.svg
+
+# Serena agent workspace
+.serena/
