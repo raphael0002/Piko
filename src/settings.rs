@@ -400,6 +400,8 @@ pub struct SettingsWin {
     popup: Option<(Key, f32, f32)>,
     backdrop_ok: bool,
     last: Instant,
+    /// One immediate redraw after a surface rebuild (no busy loop if the GPU stays away).
+    retried: bool,
 }
 
 // ---------------- window ----------------
@@ -502,6 +504,7 @@ pub fn open() {
             popup: None,
             backdrop_ok,
             last: Instant::now(),
+            retried: false,
         };
         crate::with_app_pub(|a| a.settings_win = Some(win));
         let _ = ShowWindow(hwnd, SW_SHOW);
@@ -1659,6 +1662,30 @@ pub fn frame(a: &mut App, _dt: f32) {
     hits.clear();
     let out = draw(a, &mut hits);
     if let Some(s) = a.settings_win.as_mut() {
+        if out.lost {
+            // The surface wouldn't draw. Once: try again next frame (often transient). Twice in a
+            // row (GPU reset, sleep, secure desktop): rebuild the whole window on the same page,
+            // which brings a fresh composition target, instead of leaving it blank.
+            if !std::mem::replace(&mut s.retried, true) {
+                s.dirty = true;
+                return;
+            }
+            // At most one rebuild every few seconds: no window churn if the GPU stays away.
+            thread_local!(static LAST: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) });
+            if LAST.get().is_some_and(|t| t.elapsed().as_secs() < 5) {
+                return;
+            }
+            LAST.set(Some(Instant::now()));
+            let (hwnd, page) = (s.hwnd, s.page);
+            a.settings_win = None;
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+            crate::defer(crate::Deferred::OpenSettingsAt(page));
+            crate::sys::post_raw(WM_NULL, 0, 0); // runs the deferred open now
+            return;
+        }
+        s.retried = false;
         s.hits = hits;
         s.content_h = out.content_h;
         for (k, on) in out.toggles {
@@ -1743,6 +1770,8 @@ struct Drawn {
     segs: Vec<(Key, usize)>,
     content_h: f32,
     results: usize,
+    /// The surface couldn't be drawn (GPU reset, secure desktop, sleep): remake it.
+    lost: bool,
 }
 
 /// A macOS-style switch (38 × 22) at its left edge `x`, centred on `cy`: accent track when on,
@@ -1851,10 +1880,11 @@ fn draw(a: &mut App, hits: &mut Vec<([f32; 4], SAct)>) -> Drawn {
     }
     let a: &App = a;
     let segs: Vec<(Key, usize)> = rows.iter().filter_map(|r| if let Row::Seg(k, ..) = r { Some((*k, seg_get(a, *k))) } else { None }).collect();
-    let mut out = Drawn { toggles, segs, content_h: 0.0, results: found.len() };
+    let mut out = Drawn { toggles, segs, content_h: 0.0, results: found.len(), lost: false };
     let Some(s) = a.settings_win.as_ref() else { return out };
     let g = &s.gfx;
     if !g.begin(s.scale) {
+        out.lost = true;
         return out;
     }
     let (ww, wh) = (s.w, s.h);
@@ -2240,7 +2270,7 @@ fn draw(a: &mut App, hits: &mut Vec<([f32; 4], SAct)>) -> Drawn {
     }
     g.set_xf(base);
     g.alpha.set(1.0);
-    let _ = g.end();
+    out.lost = g.end().is_err();
     out
 }
 

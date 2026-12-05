@@ -2345,9 +2345,12 @@ impl App {
                 }
             }
             Act::Tray(i) => {
-                if let Some((name, exe, _)) = self.tray.get(i as usize) {
-                    crate::tray::click(name.clone(), exe.clone());
-                    self.collapse(); // out of the way of the app that opens
+                if let (Some((name, exe, _)), Some([left, ..])) = (self.tray.get(i as usize), self.hit_rect(act)) {
+                    // Popups the app opens land just below the notch, like the right-click menu.
+                    let mut anchor = POINT { x: (left * self.scale).round() as i32, y: ((self.h.target + 6.0) * self.scale).round() as i32 };
+                    if unsafe { windows::Win32::Graphics::Gdi::ClientToScreen(self.hwnd, &mut anchor) }.as_bool() {
+                        crate::tray::activate(name.clone(), exe.clone(), anchor, false);
+                    }
                 }
             }
             Act::Close => {
@@ -3534,6 +3537,8 @@ impl App {
                 self.retarget(); // the panel grows a row when there are icons
                 self.dirty = true;
             }
+            // wp 1: the click opened the app's window, so the notch makes way.
+            WM_APP_TRAY_MENU_END if wp.0 == 1 => self.collapse(),
             WM_APP_TRAY_MENU_END => self.maybe_collapse(),
             WM_APP_CONN => {
                 use crate::conn::ConnEvent;
@@ -4608,6 +4613,15 @@ mod tests {
                 }
                 a.frame();
                 std::thread::sleep(std::time::Duration::from_millis(4));
+                // Like the real loop: pump so the compositor commits each frame (unpumped
+                // surface updates pile up until BeginDraw refuses with E_OUTOFMEMORY).
+                unsafe {
+                    let mut m = MSG::default();
+                    while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                        let _ = TranslateMessage(&m);
+                        DispatchMessageW(&m);
+                    }
+                }
             }
             panic!("animation never settled");
         };

@@ -334,9 +334,25 @@ impl Gfx {
     }
 
     pub fn set_shape(&self, outline: &ID2D1Geometry, tint: Rgba, glass: f32) -> Result<()> {
-        let src: IGeometrySource2D = GeometrySource(outline.clone()).into();
-        let path = CompositionPath::Create(&src)?;
-        for p in &self.scene.paths {
+        self.set_shapes([outline, outline, outline], tint, glass)
+    }
+
+    /// Like `set_shape` with separate outlines for the glass clip, the fill and the content clip.
+    /// Composition clips and shapes draw without anti-aliasing: the notch keeps their edges off
+    /// its visible outline (glass inset, content outset) and paints the body with Direct2D.
+    pub fn set_shapes(&self, outlines: [&ID2D1Geometry; 3], tint: Rgba, glass: f32) -> Result<()> {
+        // One composition path per distinct outline (they are rebuilt every animated frame).
+        let mut made: Vec<(&ID2D1Geometry, CompositionPath)> = Vec::with_capacity(3);
+        for (p, o) in self.scene.paths.iter().zip(outlines) {
+            let path = match made.iter().find(|m| std::ptr::eq(m.0, o)) {
+                Some(m) => m.1.clone(),
+                None => {
+                    let src: IGeometrySource2D = GeometrySource(o.clone()).into();
+                    let path = CompositionPath::Create(&src)?;
+                    made.push((o, path.clone()));
+                    path
+                }
+            };
             p.SetPath(&path)?;
         }
         self.scene.fill.SetColor(color(tint))?;

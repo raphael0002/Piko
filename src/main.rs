@@ -171,7 +171,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             // opened just below the notch (left click opens the app).
             if let Some(Some((name, exe, mut anchor))) = with_app(|a| a.tray_at(lp)) {
                 if windows::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut anchor).as_bool() {
-                    tray::show_app_menu(name, exe, anchor);
+                    tray::activate(name, exe, anchor, true);
                 }
                 return LRESULT(0);
             }

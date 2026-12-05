@@ -235,27 +235,36 @@ pub fn brightness_icon(v: f32) -> char {
 /// Island outline in *pixels* for the composition layer: flat top melting
 /// into the screen edge through concave shoulders, round bottom corners.
 fn outline(g: &Gfx, s: f32, x0: f32, w: f32, h: f32, r: f32, floating: bool) -> Option<ID2D1PathGeometry> {
+    outline_pad(g, s, x0, w, h, r, floating, 0.0)
+}
+
+/// The outline grown outward by `pad` DIPs (negative: shrunk), same shape.
+#[allow(clippy::too_many_arguments)]
+fn outline_pad(g: &Gfx, s: f32, x0: f32, w: f32, h: f32, r: f32, floating: bool, pad: f32) -> Option<ID2D1PathGeometry> {
+    let pad = pad.max(-(w.min(h) / 4.0)); // never shrink a tiny shape inside out
     if floating {
         // Floating style: a free-standing capsule, no shoulders melting into the edge.
-        let r = r.min(h / 2.0).min(w / 2.0).max(0.0);
+        let r = (r.min(h / 2.0).min(w / 2.0) + pad).max(0.0);
+        let (x0, w, y0, h) = (x0 - pad, w + 2.0 * pad, -pad, h + pad);
         let k = r * 0.448;
         let x1 = x0 + w;
         let p = |x: f32, y: f32| v2(x * s, y * s);
         return g.geometry(|sk| unsafe {
-            sk.BeginFigure(p(x0 + r, 0.0), D2D1_FIGURE_BEGIN_FILLED);
-            sk.AddLine(p(x1 - r, 0.0));
-            sk.AddBezier(&D2D1_BEZIER_SEGMENT { point1: p(x1 - k, 0.0), point2: p(x1, k), point3: p(x1, r) });
+            sk.BeginFigure(p(x0 + r, y0), D2D1_FIGURE_BEGIN_FILLED);
+            sk.AddLine(p(x1 - r, y0));
+            sk.AddBezier(&D2D1_BEZIER_SEGMENT { point1: p(x1 - k, y0), point2: p(x1, y0 + r - k), point3: p(x1, y0 + r) });
             sk.AddLine(p(x1, h - r));
-            sk.AddBezier(&D2D1_BEZIER_SEGMENT { point1: p(x1, h - k), point2: p(x1 - k, h), point3: p(x1 - r, h) });
+            sk.AddBezier(&D2D1_BEZIER_SEGMENT { point1: p(x1, h - r + k), point2: p(x1 - r + k, h), point3: p(x1 - r, h) });
             sk.AddLine(p(x0 + r, h));
-            sk.AddBezier(&D2D1_BEZIER_SEGMENT { point1: p(x0 + k, h), point2: p(x0, h - k), point3: p(x0, h - r) });
-            sk.AddLine(p(x0, r));
-            sk.AddBezier(&D2D1_BEZIER_SEGMENT { point1: p(x0, k), point2: p(x0 + k, 0.0), point3: p(x0 + r, 0.0) });
+            sk.AddBezier(&D2D1_BEZIER_SEGMENT { point1: p(x0 + r - k, h), point2: p(x0, h - r + k), point3: p(x0, h - r) });
+            sk.AddLine(p(x0, y0 + r));
+            sk.AddBezier(&D2D1_BEZIER_SEGMENT { point1: p(x0, y0 + r - k), point2: p(x0 + r - k, y0), point3: p(x0 + r, y0) });
             sk.EndFigure(D2D1_FIGURE_END_CLOSED);
         });
     }
     let f = FLARE.min(h * 0.45);
-    let r = r.min(h - f).min(w / 2.0).max(0.0);
+    let r = (r.min(h - f).min(w / 2.0) + pad).max(0.0);
+    let (x0, w, h) = (x0 - pad, w + 2.0 * pad, h + pad);
     let k = r * 0.448; // cubic circle approximation
     let x1 = x0 + w;
     let p = |x: f32, y: f32| v2(x * s, y * s);
@@ -406,13 +415,20 @@ pub fn draw(app: &mut App) -> bool {
             let (tint, glass) = material(a, rev);
             // (the sign of the scale slot keys the shape cache on the style too)
             if let Some(key) = g.shape_changed([x0, w, h, a.r.value, if floating { -a.scale } else { a.scale }, 0.0, 0.0], tint) {
-                if let Some(geo) = outline(g, a.scale, x0, w, h, a.r.value, floating).and_then(|p| p.cast::<ID2D1Geometry>().ok()) {
-                    if g.set_shape(&geo, tint, glass).is_ok() {
+                // Composition edges are aliased: the glass clip sits 1 px inside the outline and the
+                // content clip 1.5 px outside, so the visible edge is the Direct2D fill below.
+                let px = |pad: f32| outline_pad(g, a.scale, x0, w, h, a.r.value, floating, pad / a.scale).and_then(|p| p.cast::<ID2D1Geometry>().ok());
+                if let (Some(inner), Some(outer)) = (px(-1.0), px(1.5)) {
+                    if g.set_shapes([&inner, &inner, &outer], [0.0; 4], glass).is_ok() {
                         g.shape_applied(key);
                     }
                 }
             }
             if w > 1.0 && h > 1.0 {
+                // The body: anti-aliased, every frame (the surface is cleared each frame anyway).
+                if let Some(body) = outline(g, 1.0, x0, w, h, a.r.value, floating) {
+                    g.fill_geom(&body, tint);
+                }
                 edges(a, g, x0, w, h, rev, floating, glass);
                 let ca = (1.0 - rev * 2.5).clamp(0.0, 1.0) * a.cfade.value.clamp(0.0, 1.0);
                 if ca > 0.003 {
