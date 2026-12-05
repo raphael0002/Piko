@@ -822,11 +822,16 @@ impl Gfx {
 
     /// Icon-font glyph centered on (cx, cy).
     pub fn icon(&self, glyph: char, cx: f32, cy: f32, size: f32, c: Rgba) {
+        self.icon_w(glyph, cx, cy, size, REGULAR, c);
+    }
+
+    /// An icon at a given weight. The icon font has one weight; DirectWrite emboldens it.
+    pub fn icon_w(&self, glyph: char, cx: f32, cy: f32, size: f32, weight: i32, c: Rgba) {
         if self.alpha.get() <= 0.002 {
             return;
         }
         let box_ = size * 2.0;
-        if let Some(l) = self.layout(&glyph.to_string(), size, REGULAR, Align::Center, true, box_, box_) {
+        if let Some(l) = self.layout(&glyph.to_string(), size, weight, Align::Center, true, box_, box_) {
             // No pixel snapping: icons animate (press, pop) and snapping makes them jitter.
             unsafe { self.dc().DrawTextLayout(v2(cx - size, cy - size), &l, self.paint(c), D2D1_DRAW_TEXT_OPTIONS_NO_SNAP) };
         }

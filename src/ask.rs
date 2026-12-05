@@ -23,7 +23,7 @@ fn post(gen: u64, text: String, append: bool, done: bool, err: bool) {
 fn client() -> Option<windows::Web::Http::HttpClient> {
     let c = windows::Web::Http::HttpClient::new().ok()?;
     if let Ok(h) = c.DefaultRequestHeaders() {
-        let _ = h.UserAgent().and_then(|ua| ua.TryParseAdd(&HSTRING::from("Islet/0.1 (open-source notch for Windows)")));
+        let _ = h.UserAgent().and_then(|ua| ua.TryParseAdd(&HSTRING::from("Perch/0.1 (open-source notch for Windows)")));
     }
     Some(c)
 }
@@ -132,10 +132,12 @@ fn system_prompt(translate_to: Option<&str>) -> String {
             "You translate text. Detect the language of the user's message and translate it into {t}. \
              If it is already in {t}, translate it into English instead. Reply with only the translation, no notes."
         ),
-        None => "You are Islet, a helpful assistant living in a small notch at the top of a Windows PC. \
-                 Answer directly and briefly (under 120 words unless asked for more). Plain text only: no markdown, \
-                 no headings, no bullet symbols."
-            .into(),
+        None => format!(
+            "You are {}, a helpful assistant living in a small notch at the top of a Windows PC. \
+             Answer directly and briefly (under 120 words unless asked for more). Plain text only: no markdown, \
+             no headings, no bullet symbols.",
+            crate::APP_NAME
+        ),
     }
 }
 
@@ -382,7 +384,7 @@ mod tests {
         assert_eq!(o["messages"][1]["content"], "hi");
         let c: serde_json::Value = serde_json::from_str(&request_body(Provider::Claude, "claude-opus-5-5", "hi", None)).unwrap();
         assert_eq!(c["model"], "claude-opus-5-5");
-        assert!(c["system"].as_str().unwrap().contains("Islet"));
+        assert!(c["system"].as_str().unwrap().contains(crate::APP_NAME));
         assert_eq!(c["messages"][0]["content"], "hi");
         assert_eq!(c["output_config"]["effort"], "low");
         assert_eq!(c["fallbacks"], "default");

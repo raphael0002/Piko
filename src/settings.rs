@@ -30,12 +30,12 @@ use crate::theme::ic;
 
 /// Default and minimum window size (DIPs).
 const W0: f32 = 1040.0;
-const H0: f32 = 780.0;
+const H0: f32 = 820.0;
 const MIN_W: f32 = 820.0;
 const MIN_H: f32 = 520.0;
 /// Sidebar width, its row height, and where its list starts (below the search box).
 const SIDE: f32 = 272.0;
-const SROW: f32 = 34.0;
+const SROW: f32 = 36.0;
 const LIST_TOP: f32 = 60.0;
 /// Page header (title) height; content scrolls and fades under it.
 const HEAD: f32 = 78.0;
@@ -463,7 +463,7 @@ pub fn open() {
             (scale, w, h, cw, ch, wa.left + (wa.right - wa.left - ww) / 2, wa.top + (wa.bottom - wa.top - wh) / 2, ww, wh)
         };
         let (_, _, _, _, _, x, y, ww, wh) = place(GetDpiForSystem());
-        let Ok(hwnd) = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, class, w!("Islet Settings"), style, x, y, ww, wh, None, None, Some(inst.into()), None) else { return };
+        let Ok(hwnd) = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, class, &windows::core::HSTRING::from(format!("{} Settings", crate::APP_NAME)), style, x, y, ww, wh, None, None, Some(inst.into()), None) else { return };
         // The system DPI is fixed at sign-in; the monitor's may differ (scale changed since).
         let (scale, w, h, cw, ch, x, y, ww, wh) = place(GetDpiForWindow(hwnd).max(96));
         let _ = SetWindowPos(hwnd, None, x, y, ww, wh, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -729,7 +729,7 @@ fn rows(a: &App, page: u8) -> Vec<Row> {
             Button(Key::DataFolder, "Data folder", "", "Open"),
         ],
         _ => vec![
-            Head("Islet"),
+            Head(crate::APP_NAME),
             Info(format!("Version {}", env!("CARGO_PKG_VERSION"))),
             Info("A Dynamic Island for Windows. Everything stays on this PC.".into()),
         ],
@@ -1628,6 +1628,19 @@ pub fn frame(a: &mut App, _dt: f32) {
     let skeys: Vec<Key> = a.settings_win.as_ref().map(|s| s.segs.keys().copied().collect()).unwrap_or_default();
     let svals: Vec<(Key, usize)> = skeys.into_iter().map(|k| (k, seg_get(a, k))).collect();
     let Some(s) = a.settings_win.as_mut() else { return };
+    // The real client size and DPI, every frame: a WM_SIZE that arrived while the app was busy
+    // (and fell through to DefWindowProc) must not leave the layout for the old size.
+    unsafe {
+        let mut rc = RECT::default();
+        if GetClientRect(s.hwnd, &mut rc).is_ok() && rc.right > 0 && rc.bottom > 0 {
+            let scale = GetDpiForWindow(s.hwnd).max(96) as f32 / 96.0;
+            let (w, h) = (rc.right as f32 / scale, rc.bottom as f32 / scale);
+            if (w - s.w).abs() > 0.5 || (h - s.h).abs() > 0.5 || scale != s.scale {
+                (s.w, s.h, s.scale) = (w, h, scale);
+                let _ = s.gfx.resize(rc.right as u32, rc.bottom as u32);
+            }
+        }
+    }
     let dt = s.last.elapsed().as_secs_f32().min(1.0 / 30.0);
     s.last = Instant::now();
     for (k, on) in vals {
@@ -1830,7 +1843,7 @@ fn draw_preview(a: &App, s: &SettingsWin, g: &Gfx, x: f32, y: f32, w: f32, h: f3
         g.alpha.set(g.alpha.get() * ea);
         g.fill_rrect(px + 16.0, top + 16.0, 48.0, 48.0, 10.0, hex(0xE0306A, 1.0));
         g.text("Morning Drive", px + 76.0, top + 18.0, pw - 96.0, 18.0, 13.0, SEMIBOLD, Align::Left, WHITE);
-        g.text("Islet · Preview", px + 76.0, top + 37.0, pw - 96.0, 16.0, 11.5, MEDIUM, Align::Left, hex(0xFFFFFF, 0.6));
+        g.text(&format!("{} · Preview", crate::APP_NAME), px + 76.0, top + 37.0, pw - 96.0, 16.0, 11.5, MEDIUM, Align::Left, hex(0xFFFFFF, 0.6));
         g.fill_rrect(px + 16.0, top + 80.0, pw - 32.0, 4.0, 2.0, hex(0xFFFFFF, 0.18));
         g.fill_rrect(px + 16.0, top + 80.0, (pw - 32.0) * 0.42, 4.0, 2.0, hex(0xFFFFFF, 0.9));
         g.alpha.set(g.alpha.get() / ea);
@@ -1939,10 +1952,12 @@ fn draw(a: &mut App, hits: &mut Vec<([f32; 4], SAct)>) -> Drawn {
         let off = top - s.side_scroll.value;
         g.clip(0.0, top - 4.0, SIDE, wh - top + 4.0);
         // Highlights sit inset from the sidebar edge with a 2 DIP gap above and below each row.
-        let (x0, iw, ih) = (12.0, SIDE - 24.0, SROW - 4.0);
+        // Highlights: 10 DIP from the sidebar edges, 32 DIP tall with 4 DIP between rows;
+        // the icon and label sit 12 DIP inside them.
+        let (x0, iw, ih) = (10.0, SIDE - 20.0, SROW - 4.0);
         if !searching {
             let sy = s.side_sel.value + off + 2.0;
-            g.fill_rrect(x0, sy, iw, ih, 8.0, p.sel);
+            g.fill_rrect(x0, sy, iw, ih, 9.0, p.sel);
         }
         for (name, y) in heads {
             g.text(name, x0 + 10.0, y + off, iw, 22.0, 12.0, SEMIBOLD, Align::Left, p.faint);
@@ -1954,12 +1969,12 @@ fn draw(a: &mut App, hits: &mut Vec<([f32; 4], SAct)>) -> Drawn {
             let cur = pg == page && !searching;
             let h = hov(act);
             if h > 0.01 && !cur {
-                g.fill_rrect(x0, y + 2.0, iw, ih, 8.0, alpha(p.hover, h * 1.5));
+                g.fill_rrect(x0, y + 2.0, iw, ih, 9.0, alpha(p.hover, h * 1.5));
             }
             let d = &PAGES[pg as usize];
             let cy = y + SROW / 2.0;
-            g.icon(d.icon, x0 + 22.0, cy, 16.0, if cur { p.text } else { mix(p.sub, p.text, 0.35 + 0.65 * h) });
-            g.text(d.name, x0 + 42.0, y, iw - 52.0, SROW, 13.5, if cur { SEMIBOLD } else { REGULAR }, Align::Left, p.text);
+            g.icon_w(d.icon, x0 + 22.0, cy, 16.0, BOLD, if cur { p.text } else { mix(p.sub, p.text, 0.45 + 0.55 * h) });
+            g.text(d.name, x0 + 44.0, y, iw - 54.0, SROW, 13.5, if cur { SEMIBOLD } else { REGULAR }, Align::Left, p.text);
             if y + SROW > top && y < wh {
                 hit([x0, y.max(top), iw, SROW], act);
             }
@@ -2019,7 +2034,7 @@ fn draw(a: &mut App, hits: &mut Vec<([f32; 4], SAct)>) -> Drawn {
                     g.fill_rect(cx0 + 56.0, y, cw - 72.0, 1.0, p.line);
                 }
                 let d = &PAGES[fd.page as usize];
-                g.icon(d.icon, cx0 + 28.0, y + rh / 2.0, 16.0, p.sub);
+                g.icon_w(d.icon, cx0 + 28.0, y + rh / 2.0, 16.0, BOLD, p.sub);
                 g.text(&fd.title, cx0 + 56.0, y + 10.0, cw - 180.0, 20.0, 14.0, MEDIUM, Align::Left, p.text);
                 g.text(&fd.crumb, cx0 + 56.0, y + 30.0, cw - 180.0, 18.0, 12.0, REGULAR, Align::Left, p.sub);
                 hitv([cx0, y, cw - 80.0, rh], act);

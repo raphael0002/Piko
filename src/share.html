@@ -9,7 +9,7 @@
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icon.svg">
 <link rel="apple-touch-icon" href="/icon.png">
-<title>Islet</title>
+<title>Perch</title>
 <style>
 :root {
   --bg: #f2f2f7; --card: #ffffff; --text: #000; --dim: rgba(60,60,67,.6); --line: rgba(60,60,67,.14);
@@ -88,7 +88,7 @@ body.off .banner { display: block; }
 <body>
 <header>
   <div class="island"></div>
-  <h1>Islet</h1>
+  <h1>Perch</h1>
   <div class="pc" id="pc"></div>
 </header>
 <div class="banner" id="banner">Reconnecting to your PC…</div>
@@ -212,7 +212,7 @@ body.off .banner { display: block; }
   document.addEventListener("dragover", e => e.preventDefault());
   document.addEventListener("drop", e => { e.preventDefault(); [...e.dataTransfer.files].forEach(upload); });
 
-  if (!key) { document.body.classList.add("off"); $("banner").textContent = "Open Islet's shelf on your PC and scan the QR code to pair."; render(); }
+  if (!key) { document.body.classList.add("off"); $("banner").textContent = "Open the Perch shelf on your PC and scan the QR code to pair."; render(); }
   else { render(); poll(); }
 })();
 </script>

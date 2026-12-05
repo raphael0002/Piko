@@ -565,7 +565,7 @@ fn request(dev: &Device, method: &str, path: &str, body: &[u8]) -> Result<(u16, 
 /// One HTTPS request to a device, pinned to its announced certificate; `progress` gets body bytes sent.
 fn request_stream(dev: &Device, method: &str, path: &str, len: u64, body: &mut dyn Read, progress: &mut dyn FnMut(u64)) -> Result<(u16, Vec<u8>), String> {
     if !dev.https {
-        return Err(format!("{} has LocalSend encryption turned off; turn it on to share with Islet", dev.alias));
+        return Err(format!("{} has LocalSend encryption turned off; turn it on to share with {}", dev.alias, crate::APP_NAME));
     }
     let tcp = TcpStream::connect_timeout(&SocketAddr::new(dev.ip, dev.port), Duration::from_secs(4)).map_err(|_| format!("{} isn't reachable", dev.alias))?;
     // The phone may wait for its user to tap Accept.
@@ -686,7 +686,7 @@ fn send_now(dev: &Device, what: Payload) -> Result<(), String> {
     match status {
         200 => {}
         204 => return Ok(()), // message delivered, nothing to upload
-        401 => return Err(format!("{} needs a PIN — turn it off in LocalSend to receive from Islet", dev.alias)),
+        401 => return Err(format!("{} needs a PIN — turn it off in LocalSend to receive from {}", dev.alias, crate::APP_NAME)),
         403 => return Err(format!("{} declined", dev.alias)),
         409 => return Err(format!("{} is busy with another transfer", dev.alias)),
         s => return Err(format!("{} answered {s}", dev.alias)),

@@ -124,7 +124,7 @@ impl Ui<'_> {
         let notes: Vec<&crate::notify::Note> = a.visible_notes().collect();
         self.title(x, "Notifications", &if notes.is_empty() { String::new() } else { format!("{}", notes.len()) });
         if !a.store.settings.notifications {
-            return self.empty(l, TOP + 10.0, w, h - TOP - 20.0, ic::BELL, "Notifications are off", "Islet can show who's messaging and let you open it here", Some(("Turn on in Settings", Act::SettingsAt(SEC_NOTIFY))));
+            return self.empty(l, TOP + 10.0, w, h - TOP - 20.0, ic::BELL, "Notifications are off", "See who's messaging and open it from here", Some(("Turn on in Settings", Act::SettingsAt(SEC_NOTIFY))));
         }
         if !notes.is_empty() {
             self.buttons_right(l + w - PAD, TOP - 8.0, &[("Clear all", None, Act::NotesClear, Style::Danger)]);

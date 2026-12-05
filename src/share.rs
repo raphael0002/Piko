@@ -479,7 +479,7 @@ fn pc_name() -> String {
     std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".into())
 }
 
-const MANIFEST: &str = r##"{"name":"Islet","short_name":"Islet","start_url":"/","display":"standalone","background_color":"#313E86","theme_color":"#313E86","icons":[{"src":"/icon.svg","sizes":"any","type":"image/svg+xml"},{"src":"/icon.png","sizes":"512x512","type":"image/png"}]}"##;
+const MANIFEST: &str = r##"{"name":"Perch","short_name":"Perch","start_url":"/","display":"standalone","background_color":"#313E86","theme_color":"#313E86","icons":[{"src":"/icon.svg","sizes":"any","type":"image/svg+xml"},{"src":"/icon.png","sizes":"512x512","type":"image/png"}]}"##;
 const ICON: &str = include_str!("../brand/islet-logo/digital/islet-app-icon.svg");
 
 #[cfg(test)]
@@ -564,7 +564,7 @@ mod tests {
 
         let (st, page) = http(port, "GET / HTTP/1.1\r\n\r\n", b"");
         assert_eq!(st, 200);
-        assert!(String::from_utf8_lossy(&page).contains("<title>Islet</title>"));
+        assert!(String::from_utf8_lossy(&page).contains("<title>Perch</title>"));
         let (st, icon) = http(port, "GET /icon.svg HTTP/1.1\r\n\r\n", b"");
         assert_eq!(st, 200);
         assert_eq!(icon, ICON.as_bytes());

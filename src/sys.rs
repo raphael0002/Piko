@@ -632,7 +632,7 @@ pub fn set_tray_icon(hwnd: HWND, on: bool) {
         nid.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE;
         nid.uCallbackMessage = WM_APP_TRAYICON;
         nid.hIcon = icon;
-        for (d, c) in nid.szTip.iter_mut().zip("Islet".encode_utf16()) {
+        for (d, c) in nid.szTip.iter_mut().zip(crate::APP_NAME.encode_utf16()) {
             *d = c;
         }
         if !Shell_NotifyIconW(NIM_MODIFY, &nid).as_bool() {

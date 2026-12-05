@@ -1432,8 +1432,8 @@ impl App {
         self.lyrics_key = DEMO_KEY;
         let snap = Snap {
             title: "Lyrics preview".into(),
-            artist: "Islet".into(),
-            app: "Islet".into(),
+            artist: crate::APP_NAME.into(),
+            app: crate::APP_NAME.into(),
             playing: true,
             pos_ms: 0,
             dur_ms: 12500,
@@ -2694,7 +2694,7 @@ impl App {
 
     /// Start or stop nearby sharing to match the setting.
     fn sync_nearby(&mut self) {
-        let alias = format!("Islet ({})", std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".into()));
+        let alias = format!("{} ({})", crate::APP_NAME, std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".into()));
         let pairs: Vec<(String, String)> = self.store.settings.kde_paired.iter().map(|p| (p[0].clone(), p[2].clone())).collect();
         let want = self.store.settings.kde_enabled;
         if want && !self.kde_on {

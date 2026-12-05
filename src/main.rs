@@ -5,6 +5,10 @@
 //! (0 % CPU). While a spring is moving, frames are paced by the compositor
 //! clock (one frame per display refresh).
 
+/// The product name people see. Internal ids (data folder, window classes, autostart value,
+/// SMB share, exe) keep the original `Islet` so existing setups and data carry over.
+pub const APP_NAME: &str = "Perch";
+
 mod anim;
 mod calc;
 mod calendar;
@@ -154,11 +158,11 @@ fn show_menu(hwnd: HWND, s: [bool; 8]) -> u32 {
             Entry::check(13, "Minimal notch", s[7]),
             Entry::Sep,
             Entry::item(10, "Ask…\tCtrl+Alt+Space"),
-            Entry::item(11, "About Islet"),
+            Entry::item(11, format!("About {APP_NAME}")),
             Entry::item(8, "Settings…"),
             Entry::item(5, "Open data folder"),
             Entry::Sep,
-            Entry::item(9, "Quit Islet"),
+            Entry::item(9, format!("Quit {APP_NAME}")),
         ],
     )
 }
@@ -356,8 +360,8 @@ fn main() {
     match app::App::new(hwnd) {
         Ok(a) => APP.with(|c| *c.borrow_mut() = Some(a)),
         Err(e) => {
-            let text = windows::core::HSTRING::from(format!("Islet could not start the graphics device.\n\n{e}"));
-            unsafe { MessageBoxW(None, &text, w!("Islet"), MB_ICONERROR) };
+            let text = windows::core::HSTRING::from(format!("{APP_NAME} could not start the graphics device.\n\n{e}"));
+            unsafe { MessageBoxW(None, &text, &windows::core::HSTRING::from(APP_NAME), MB_ICONERROR) };
             return;
         }
     }
