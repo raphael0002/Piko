@@ -202,6 +202,36 @@ pub fn peek_text(a: &App, k: &PeekKind) -> (String, String) {
     }
 }
 
+/// Two lines for an alert peek (title, detail), or None for one-line peeks.
+pub fn alert_lines(a: &App, k: &PeekKind) -> Option<(String, String)> {
+    match k {
+        PeekKind::Note(_) | PeekKind::Reminder(_) | PeekKind::Event(..) => {
+            let (m, s) = peek_text(a, k);
+            Some((m, one_line(&s, 120)))
+        }
+        // "Focus done · 5 min break" reads better split over the two lines.
+        PeekKind::Focus(m) => Some(match m.split_once(" · ") {
+            Some((t, d)) => (t.to_string(), d.to_string()),
+            None => (m.clone(), "Focus".into()),
+        }),
+        _ => None,
+    }
+}
+
+/// Volume glyph that shows the level (0–3 waves), muted shows the cross.
+pub fn volume_icon(v: f32, muted: bool) -> char {
+    match v {
+        _ if muted || v <= 0.001 => ic::MUTE,
+        v if v < 0.34 => ic::VOL_1,
+        v if v < 0.67 => ic::VOL_2,
+        _ => ic::VOL_3,
+    }
+}
+
+pub fn brightness_icon(v: f32) -> char {
+    if v < 0.4 { ic::SUN_LOW } else { ic::SUN }
+}
+
 /// Island outline in *pixels* for the composition layer: flat top melting
 /// into the screen edge through concave shoulders, round bottom corners.
 fn outline(g: &Gfx, s: f32, x0: f32, w: f32, h: f32, r: f32, floating: bool) -> Option<ID2D1PathGeometry> {
@@ -266,6 +296,8 @@ fn material(a: &App, rev: f32, floating: bool) -> (Rgba, f32) {
 /// (centre x, centre y, radius). `s` is how far it has split: 0 tucked inside the notch,
 /// 1 detached beside it.
 pub fn bubble(x1: f32, h: f32, i: usize, s: f32) -> (f32, f32, f32) {
+    // Sized from the closed notch, never from a shell growing into a peek or page.
+    let h = h.min(40.0);
     let r = ((h - 6.0) / 2.0).max(6.0);
     let gap = 9.0;
     let home = x1 - r - 2.0;
@@ -426,7 +458,7 @@ pub fn draw(app: &mut App) -> bool {
                     let l = CX - tw / 2.0;
                     // content.in: content follows the shell, scale 0.92 → 1 and blur 8 → 0.
                     let base = g.push_xf(0.92 + 0.08 * e, CX, 0.0, 0.0, -8.0 * (1.0 - e));
-                    let mut ui = Ui { a, g, hits: &mut hits, live: a.expanded && ea > 0.6, clip: None, tip: None };
+                    let mut ui = Ui { a, g, hits: &mut hits, live: a.expanded && ea > 0.6, clip: None, tip: None, fade: Default::default() };
                     g.blurred((1.0 - e) * 8.0 * blur_ok(a), || {
                         g.alpha.set(e);
                         ui.header(l, tw);
@@ -817,9 +849,8 @@ fn peek(a: &App, g: &Gfx, k: &PeekKind, x0: f32, w: f32, h: f32) {
     if matches!(k, PeekKind::Volume | PeekKind::Brightness) {
         let lvl = a.level.value.clamp(0.0, 1.0);
         let icon = match k {
-            PeekKind::Volume if a.muted || a.volume <= 0.001 => ic::MUTE,
-            PeekKind::Volume => ic::VOLUME,
-            _ => ic::SUN,
+            PeekKind::Volume => volume_icon(lvl, a.muted),
+            _ => brightness_icon(lvl),
         };
         scaled(g, pop, ix, cy, || g.icon(icon, ix, cy, 15.0, WHITE));
         let (bx, bw) = (x0 + 50.0, w - 50.0 - 60.0);
@@ -836,6 +867,40 @@ fn peek(a: &App, g: &Gfx, k: &PeekKind, x0: f32, w: f32, h: f32) {
         }
         g.text("Screenshot saved", x0 + 76.0, cy - 19.0, w - 96.0, 20.0, 14.0, SEMIBOLD, Align::Left, WHITE);
         g.text(file_name(p), x0 + 76.0, cy, w - 96.0, 18.0, 12.0, MEDIUM, Align::Left, DIM);
+        return;
+    }
+    // Alerts (notifications, reminders, events, focus): the taller two-line presentation,
+    // an icon tile concentric with the capsule (radius = h/2 − inset).
+    if let Some((title, line)) = alert_lines(a, k) {
+        let inset = 12.0;
+        let tr = cy - inset;
+        let tx = x0 + inset + tr;
+        let col = match k {
+            PeekKind::Event(..) => BLUE,
+            PeekKind::Note(_) => WHITE,
+            _ => ORANGE,
+        };
+        scaled(g, pop, tx, cy, || match k {
+            PeekKind::Note(id) if a.note_icons.contains_key(id) => {
+                g.circle(tx, cy, tr, hex(0xFFFFFF, 0.1));
+                if let Some(img) = a.note_icons.get(id) {
+                    g.image(img, tx - tr * 0.62, cy - tr * 0.62, tr * 1.24, tr * 1.24, 6.0, 1.0);
+                }
+            }
+            _ => {
+                g.circle(tx, cy, tr, with_alpha(col, 0.18));
+                let glyph = match k {
+                    PeekKind::Event(..) => ic::CALENDAR,
+                    PeekKind::Focus(_) => ic::TIMER,
+                    _ => ic::BELL,
+                };
+                g.icon(glyph, tx, cy, 15.0, if col == WHITE { WHITE } else { col });
+            }
+        });
+        let lx = tx + tr + 12.0;
+        let lw = x1 - lx - 22.0;
+        g.text(&title, lx, cy - 20.0, lw, 21.0, 14.5, SEMIBOLD, Align::Left, WHITE);
+        g.text(&line, lx, cy + 1.0, lw, 19.0, 12.5, MEDIUM, Align::Left, if col == WHITE { DIM } else { col });
         return;
     }
     let (main, sub) = peek_text(a, k);
@@ -923,6 +988,8 @@ struct Ui<'a> {
     clip: Option<[f32; 4]>,
     /// A tooltip to draw on top of everything: (text, centre x, top y).
     tip: Option<(String, f32, f32)>,
+    /// The list being drawn in the current clip: (offset, max) for its edge fades.
+    fade: std::cell::Cell<Option<(f32, f32)>>,
 }
 
 /// Button styles.
@@ -964,15 +1031,32 @@ impl Ui<'_> {
     }
 
     fn pop_clip(&mut self) {
+        // Scroll-edge effect (One UI): content dissolves into the notch at an edge with more
+        // beyond it, instead of being cut off.
+        if let (Some((off, max)), Some([x, y, w, h])) = (self.fade.take(), self.clip) {
+            let bg = material(self.a, 1.0, self.a.store.settings.floating).0;
+            let bg = if bg[3] < 0.5 { [0.0, 0.0, 0.0, 0.0] } else { bg };
+            let clear = with_alpha(bg, 0.0);
+            let f = 18.0;
+            if off > 0.5 && bg[3] > 0.0 {
+                self.g.fill_rect_gradient(x, y, w, f, with_alpha(bg, (off / f).min(1.0)), clear);
+            }
+            if off < max - 0.5 && bg[3] > 0.0 {
+                self.g.fill_rect_gradient(x, y + h - f, w, f, clear, with_alpha(bg, ((max - off) / f).min(1.0)));
+            }
+        }
         self.g.unclip();
         self.clip = None;
     }
 
-    /// A list's scroll offset; records how far it can go (for the wheel).
+    /// A list's scroll offset; records how far it can go (for the wheel). Past an end it
+    /// rubber-bands (up to 40 DIP) and springs back.
     fn scroll(&self, p: Page, view_h: f32, content_h: f32) -> f32 {
         let max = (content_h - view_h).max(0.0);
         self.a.scroll_max.borrow_mut().insert(p, max);
-        self.a.scroll(p).min(max)
+        let off = self.a.scroll(p).clamp(-40.0, max + 40.0);
+        self.fade.set(Some((off, max)));
+        off
     }
 
     /// Thin scroll indicator at the right edge of a list.
@@ -992,7 +1076,8 @@ impl Ui<'_> {
         if h + p.max(0.0) > 0.001 {
             g.circle(cx, cy, r, hex(0xFFFFFF, 0.1 * h + 0.08 * p.max(0.0)));
         }
-        scaled(g, 1.0 - 0.14 * p, cx, cy, || draw(g));
+        // Instant feedback: a slight lift on hover (≈1.04), a press sink, a bouncy release.
+        scaled(g, 1.0 + 0.04 * h - 0.14 * p, cx, cy, || draw(g));
         self.hit([cx - r, cy - r, r * 2.0, r * 2.0], act);
     }
 
@@ -1113,22 +1198,22 @@ impl Ui<'_> {
         let (text, cursor, sel) = if a.field == f { (a.edit.string(), a.edit.cursor, a.edit.selection()) } else { (a.text_of(f), 0, None) };
         let shown = if secret { "\u{2022}".repeat(text.chars().count()) } else { text.clone() };
         if shown.is_empty() {
-            g.text(placeholder, tx, fy, avail, fh, 13.5, REGULAR, Align::Left, FAINT);
+            g.text(placeholder, tx, fy, avail, fh, 13.5, MEDIUM, Align::Left, FAINT);
             if focused {
                 g.fill_rect(tx, fy + 10.0, 1.8, fh - 20.0, accent);
             }
         } else {
             let chars: Vec<char> = shown.chars().collect();
             let upto = |i: usize| -> String { chars[..i.min(chars.len())].iter().collect() };
-            let caret = if focused { g.measure(&upto(cursor), 13.5, REGULAR) } else { 0.0 };
+            let caret = if focused { g.measure(&upto(cursor), 13.5, MEDIUM) } else { 0.0 };
             let shift = (caret - avail + 8.0).max(0.0);
             g.clip(tx, fy, avail, fh);
             if let (true, Some((s0, s1))) = (focused, sel) {
-                let x0 = g.measure(&upto(s0), 13.5, REGULAR);
-                let x1 = g.measure(&upto(s1), 13.5, REGULAR);
+                let x0 = g.measure(&upto(s0), 13.5, MEDIUM);
+                let x1 = g.measure(&upto(s1), 13.5, MEDIUM);
                 g.fill_rrect(tx - shift + x0, fy + 8.0, (x1 - x0).max(2.0), fh - 16.0, 4.0, hex(0x0A84FF, 0.45));
             }
-            g.text(&shown, tx - shift, fy, avail + shift + 400.0, fh, 13.5, REGULAR, Align::Left, WHITE);
+            g.text(&shown, tx - shift, fy, avail + shift + 400.0, fh, 13.5, MEDIUM, Align::Left, WHITE);
             if focused {
                 g.fill_rect(tx - shift + caret, fy + 9.0, 1.8, fh - 18.0, accent);
             }
@@ -1148,7 +1233,7 @@ impl Ui<'_> {
         g.text(title, x, cy, w, 22.0, 14.0, SEMIBOLD, Align::Center, DIM);
         cy += 22.0;
         if !sub.is_empty() {
-            g.text(sub, x + 20.0, cy, w - 40.0, 20.0, 12.0, REGULAR, Align::Center, FAINT);
+            g.text(sub, x + 20.0, cy, w - 40.0, 20.0, 12.0, MEDIUM, Align::Center, FAINT);
             cy += 22.0;
         }
         if let Some((label, act)) = action {
@@ -1173,7 +1258,7 @@ impl Ui<'_> {
         let (hv, pr) = self.fb(act);
         let armed = self.a.confirm == Some(act);
         let g = self.g;
-        scaled(g, 1.0 - 0.12 * pr, cx, cy, || {
+        scaled(g, 1.0 + 0.04 * hv - 0.12 * pr, cx, cy, || {
             g.fill_rrect(cx - 13.0, cy - 13.0, 26.0, 26.0, 9.0, if armed { RED } else { hex(0xFFFFFF, 0.06 + 0.1 * hv) });
             g.icon(glyph, cx, cy, 11.5, if armed { WHITE } else { mix(c, WHITE, hv) });
         });
@@ -1264,7 +1349,7 @@ impl Ui<'_> {
             }
             let c = if active { WHITE } else { mix(DIM, WHITE, hv * 0.6) };
             let (cx, cy) = (x + 19.0, 28.0);
-            scaled(g, 1.0 - 0.1 * pr, cx, cy, || g.icon(theme::page_icon(*p), cx, cy, 15.0, c));
+            scaled(g, 1.0 + 0.04 * hv - 0.1 * pr, cx, cy, || g.icon(theme::page_icon(*p), cx, cy, 15.0, c));
             self.hit([x, 12.0, 38.0, 32.0], act);
             if hv > 0.6 {
                 self.tip = Some((p.label().into(), cx, 46.0));
@@ -1280,7 +1365,7 @@ impl Ui<'_> {
         }
         let glyph = if off_tab && a.page != Page::More { theme::page_icon(a.page) } else { ic::MORE };
         let c = if off_tab { WHITE } else { mix(DIM, WHITE, hv * 0.6) };
-        scaled(g, 1.0 - 0.1 * pr, mx + 19.0, 28.0, || g.icon(glyph, mx + 19.0, 28.0, 15.0, c));
+        scaled(g, 1.0 + 0.04 * hv - 0.1 * pr, mx + 19.0, 28.0, || g.icon(glyph, mx + 19.0, 28.0, 15.0, c));
         self.hit([mx, 12.0, 38.0, 32.0], act);
         if hv > 0.6 {
             self.tip = Some((if off_tab { a.page.label() } else { "All modules" }.into(), mx + 19.0, 46.0));
@@ -1375,6 +1460,8 @@ mod tests {
         let (c1, _, r1) = super::bubble(x1, h, 1, 1.0);
         assert!(c0 - r0 >= x1 + super::NECK, "the neck has pinched off once detached");
         assert!(c1 - r1 > c0 + r0, "bubbles don't overlap");
+        let (_, cy, rr) = super::bubble(x1, 200.0, 0, 0.5);
+        assert!(rr <= 17.0 && cy <= 20.0, "stays bubble-sized while the shell grows");
     }
 
     #[test]

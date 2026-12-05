@@ -48,9 +48,9 @@ impl Ui<'_> {
             let due_w = if due_txt.is_some() { 76.0 } else { 0.0 };
             let txw = w - PAD - 36.0 - right - due_w - 8.0;
             let tx = l + PAD + 32.0;
-            g.text(&t.text, tx, ry, txw, 34.0, 14.0, REGULAR, Align::Left, if t.done { FAINT } else { WHITE });
+            g.text(&t.text, tx, ry, txw, 34.0, 14.0, MEDIUM, Align::Left, if t.done { FAINT } else { WHITE });
             if t.done {
-                let sw = g.measure(&t.text, 14.0, REGULAR).min(txw);
+                let sw = g.measure(&t.text, 14.0, MEDIUM).min(txw);
                 g.line(tx, ry + 17.5, tx + sw, ry + 17.5, 1.3, FAINT);
             }
             if let Some(d) = due_txt {
@@ -110,7 +110,7 @@ impl Ui<'_> {
         let (tx, ty, tw) = (ex + 16.0, ey + 14.0, ew - 32.0);
         let th = eh - 14.0 - 42.0;
         if text.is_empty() {
-            g.text(if notes.is_empty() { "Click to write a note. It saves as you type." } else { "Empty note" }, tx, ty, tw, 20.0, 13.5, REGULAR, Align::Left, FAINT);
+            g.text(if notes.is_empty() { "Click to write a note. It saves as you type." } else { "Empty note" }, tx, ty, tw, 20.0, 13.5, MEDIUM, Align::Left, FAINT);
         }
         // Keep the caret in view: scroll the text up when it runs past the bottom.
         let cursor16 = if editing { a.edit.text[..a.edit.cursor].iter().map(|c| c.len_utf16()).sum() } else { 0 };

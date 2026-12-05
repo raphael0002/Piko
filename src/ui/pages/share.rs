@@ -180,7 +180,7 @@ impl Ui<'_> {
             }
             let n = lines.len().min(4);
             for (i, line) in lines.iter().take(4).enumerate() {
-                g.text(line, x + 32.0, TOP + 28.0 + i as f32 * 19.0, cw - 32.0, 19.0, 13.0, REGULAR, Align::Left, DIM);
+                g.text(line, x + 32.0, TOP + 28.0 + i as f32 * 19.0, cw - 32.0, 19.0, 13.0, MEDIUM, Align::Left, DIM);
             }
             g.text(&format!("Code {}  ·  check it matches the phone", q.pin), x + 32.0, TOP + 28.0 + n as f32 * 19.0, cw - 32.0, 19.0, 13.0, SEMIBOLD, Align::Left, BLUE);
             let by = TOP + 42.0 + a.incoming_lines() as f32 * 19.0;
@@ -198,7 +198,7 @@ impl Ui<'_> {
             let Some((_, name)) = &a.kde_pair else { return };
             g.icon(ic::PHONE, x + 12.0, TOP + 12.0, 18.0, BLUE);
             g.text(&format!("Pair with {name}?"), x + 32.0, TOP, cw - 32.0, 24.0, 15.0, SEMIBOLD, Align::Left, WHITE);
-            g.text("Clipboard syncs both ways, notifications, files", x + 32.0, TOP + 28.0, cw - 32.0, 19.0, 13.0, REGULAR, Align::Left, DIM);
+            g.text("Clipboard syncs both ways, notifications, files", x + 32.0, TOP + 28.0, cw - 32.0, 19.0, 13.0, MEDIUM, Align::Left, DIM);
             let by = TOP + 61.0;
             let mut bx = x + cw;
             for (ok, label) in [(true, "Pair"), (false, "Decline")] {
@@ -222,7 +222,7 @@ impl Ui<'_> {
             lines.push(format!("and {} more", files.len() - 3));
         }
         for (i, line) in lines.iter().take(4).enumerate() {
-            g.text(line, x + 32.0, TOP + 28.0 + i as f32 * 19.0, cw - 32.0, 19.0, 13.0, REGULAR, Align::Left, DIM);
+            g.text(line, x + 32.0, TOP + 28.0 + i as f32 * 19.0, cw - 32.0, 19.0, 13.0, MEDIUM, Align::Left, DIM);
         }
         // Decline · Always accept · Accept, right-aligned
         let by = TOP + 42.0 + a.incoming_lines() as f32 * 19.0;
@@ -250,7 +250,7 @@ impl Ui<'_> {
                 g.circle(x + 6.0 + i as f32 * 12.0, TOP + 40.0, 3.4, hex(0xFFFFFF, 0.3 + 0.6 * p));
             }
             g.text("Looking for phones…", x + 46.0, TOP + 30.0, cw - 46.0, 20.0, 13.5, MEDIUM, Align::Left, DIM);
-            g.text("On the phone: Quick Share → Receive (or visible to everyone). Same Wi-Fi, Bluetooth on.", x, TOP + 54.0, cw, h - TOP - 60.0, 11.5, REGULAR, Align::Left, FAINT);
+            g.text("On the phone: Quick Share → Receive (or visible to everyone). Same Wi-Fi, Bluetooth on.", x, TOP + 54.0, cw, h - TOP - 60.0, 11.5, MEDIUM, Align::Left, FAINT);
             return;
         }
         for (i, d) in a.qs_devices.iter().take(4).enumerate() {
@@ -285,7 +285,7 @@ impl Ui<'_> {
         for (i, s) in steps.iter().enumerate() {
             g.text(s, tx, TOP + 36.0 + i as f32 * 22.0, tw, 20.0, 13.0, MEDIUM, Align::Left, DIM);
         }
-        g.text("Already installed? Tap Scan in the app. Same Wi-Fi as this PC.", tx, TOP + 110.0, tw, 34.0, 11.5, REGULAR, Align::Left, FAINT);
+        g.text("Already installed? Tap Scan in the app. Same Wi-Fi as this PC.", tx, TOP + 110.0, tw, 34.0, 11.5, MEDIUM, Align::Left, FAINT);
         self.text_button([tx - 6.0, TOP + side - 26.0, 64.0, 22.0], "Done", Act::Close);
     }
 

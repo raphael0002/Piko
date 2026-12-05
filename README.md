@@ -2,7 +2,7 @@
 
 A native, event-driven Dynamic Island for Windows 10/11, written in Rust with Direct2D and the Windows visual layer. It has no webview. Hover the notch to open it. Move away and it closes. Press **Ctrl + Alt + N** to pin it open.
 
-The tab bar holds your favourite modules (Settings → Modules); every module is one click away under **More**. Running things (a transfer, a timer, music, a download, a command) stay in the closed notch as live activities, side by side, and a volume or brightness change never interrupts them.
+The tab bar holds your favourite modules (Settings → Modules); every module is one click away under **More**. Running things (a transfer, a timer, music, a download, an install) stay in the closed notch as live activities: the main one in the notch, up to two more as bubbles that split off beside it. A volume or brightness change never interrupts them. The attached notch stays black like hardware; the floating style is frosted glass.
 
 ## Features
 
@@ -20,7 +20,7 @@ The tab bar holds your favourite modules (Settings → Modules); every module is
 | **Monitor** | CPU, GPU, memory, disk, network and power with live sparklines, read only while you look; optional high-CPU alert |
 | **Downloads & Screenshots** | Downloads in progress (speed) and finished, screenshots with copy / keep / delete, and a peek when either arrives |
 | **Meetings** | The current or next call with Join and time left, the system microphone switch, and which app uses the camera or mic |
-| **Developer & Automations** | Local dev servers with Open and Stop; your own commands, run without a shell, with their exit code and last line |
+| **Developer** | Local dev servers with Open and Stop |
 | **Workspaces** | Save the apps you have open and launch them together later |
 | **Gaming** | Game mode (automatic in full screen) lets only what matters through, with live CPU/GPU numbers |
 | **Packages** | WinGet updates, search and install, with confirmation |

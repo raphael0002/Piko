@@ -47,7 +47,7 @@ impl Ui<'_> {
             (false, true) => m.artist.clone(),
             (true, _) => m.app.clone(),
         };
-        g.text(&sub, tx, TOP + 28.0, tw - 44.0, 20.0, 14.0, REGULAR, Align::Left, DIM);
+        g.text(&sub, tx, TOP + 28.0, tw - 44.0, 20.0, 14.0, MEDIUM, Align::Left, DIM);
 
         // scrubber
         let py = TOP + 64.0;

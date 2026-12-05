@@ -45,7 +45,7 @@ impl Ui<'_> {
         let content = cols as f32 * TILE_STRIDE - 8.0;
         let max = (content - view[2]).max(0.0);
         a.scroll_max.borrow_mut().insert(Page::Shelf, max);
-        let off = a.shelf_x.value.clamp(0.0, max.max(0.0) + 40.0);
+        let off = a.shelf_x.value.clamp(-40.0, max + 40.0);
         self.push_clip(view);
         for (i, p) in shelf.iter().enumerate() {
             let (col, row) = ((i / rows) as f32, (i % rows) as f32);
@@ -127,7 +127,7 @@ impl Ui<'_> {
         g.fill_rrect(x, y, w, h, 18.0, hex(0xFFFFFF, 0.06));
         let Some(url) = &a.share_url else {
             g.text("Couldn't start sharing", x + 18.0, y + 20.0, w - 36.0, 20.0, 14.0, SEMIBOLD, Align::Left, WHITE);
-            g.text("Another app may be using ports 47800–47809, or there's no network.", x + 18.0, y + 42.0, w - 36.0, 40.0, 12.5, REGULAR, Align::Left, DIM);
+            g.text("Another app may be using ports 47800–47809, or there's no network.", x + 18.0, y + 42.0, w - 36.0, 40.0, 12.5, MEDIUM, Align::Left, DIM);
             return;
         };
         if let Some(qr) = &a.share_qr {
@@ -135,7 +135,7 @@ impl Ui<'_> {
             let tx = qx + full + 16.0;
             let tw = x + w - tx - 12.0;
             g.text("Scan with your phone", tx, y + 10.0, tw, 20.0, 14.0, SEMIBOLD, Align::Left, WHITE);
-            g.text("Opens the shelf and clipboard in the phone's browser. Same Wi-Fi, no app.", tx, y + 32.0, tw, 34.0, 11.5, REGULAR, Align::Left, DIM);
+            g.text("Opens the shelf and clipboard in the phone's browser. Same Wi-Fi, no app.", tx, y + 32.0, tw, 34.0, 11.5, MEDIUM, Align::Left, DIM);
             let host = url.trim_start_matches("http://").split('/').next().unwrap_or("");
             g.text(host, tx, y + 70.0, tw, 16.0, 11.5, MEDIUM, Align::Left, FAINT);
             self.button(tx, y + h - 36.0, "Stop sharing", None, Act::PhoneStop, Style::Danger);
@@ -182,7 +182,7 @@ impl Ui<'_> {
             let link = crate::app::is_link(text);
             g.icon(if link { ic::LINK } else if *pinned { ic::PIN } else { ic::DOC }, x + 20.0, y + 20.0, 13.0, if *pinned { ORANGE } else { DIM });
             let right_room = if hv > 0.01 { 80.0 } else { 20.0 };
-            g.text(&one_line(text, 200), x + 40.0, y, cw - 40.0 - right_room, 40.0, 13.0, REGULAR, Align::Left, if link { CYAN } else { hex(0xFFFFFF, 0.9) });
+            g.text(&one_line(text, 200), x + 40.0, y, cw - 40.0 - right_room, 40.0, 13.0, MEDIUM, Align::Left, if link { CYAN } else { hex(0xFFFFFF, 0.9) });
             if a.copied.is_some_and(|(j, _)| j == i) {
                 g.icon(ic::CHECK, x + cw - 20.0, y + 20.0, 12.0, GREEN);
             } else if hv > 0.01 {

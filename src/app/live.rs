@@ -93,6 +93,20 @@ pub(super) fn peek_page(k: &PeekKind) -> Option<Page> {
 
 const QUEUE_MAX: usize = 8;
 
+/// Scroll by `d`, clamped to 0..=max. Pushing past an end rubber-bands: the content gives a
+/// little in that direction and springs back (no kick with reduced motion, see `Spring::kick`).
+fn rubber(s: &mut Spring, d: f32, max: f32, anim_ok: bool) {
+    let want = s.target + d;
+    let t = want.clamp(0.0, max);
+    s.to(t, anim::spring(0.32, 0.0));
+    if (want - t).abs() > 0.5 && (s.value - t).abs() < 4.0 {
+        s.kick(d.signum() * (d.abs() * 3.0).min(420.0), anim::spring(0.32, 0.0));
+    }
+    if !anim_ok {
+        s.snap(t);
+    }
+}
+
 impl App {
     /// Ongoing activities, most urgent first.
     pub fn live(&self) -> Vec<Live> {
@@ -202,8 +216,13 @@ impl App {
         match k {
             PeekKind::Volume | PeekKind::Brightness | PeekKind::Power { charging: true, .. } => (300.0, 36.0),
             PeekKind::Shot(_) => (360.0, 60.0),
-            PeekKind::Note(_) => ((text + 110.0).clamp(280.0, 540.0), 42.0),
-            PeekKind::Reminder(_) | PeekKind::Focus(_) | PeekKind::Status(..) => ((text + 92.0).clamp(240.0, 520.0), 40.0),
+            PeekKind::Status(..) => ((text + 92.0).clamp(240.0, 520.0), 40.0),
+            _ if crate::ui::alert_lines(self, k).is_some() => {
+                // The alert presentation: two lines, taller, sized to the longer line.
+                let (t, d) = crate::ui::alert_lines(self, k).unwrap_or_default();
+                let wide = g.measure(&t, 14.5, crate::gfx::SEMIBOLD).max(g.measure(&d, 12.5, crate::gfx::MEDIUM));
+                ((wide + 104.0).clamp(280.0, 480.0), 60.0)
+            }
             _ => ((text + 84.0).clamp(220.0, 460.0), 34.0),
         }
     }
@@ -316,11 +335,7 @@ impl App {
         if max <= 0.0 {
             return false;
         }
-        let t = (s.target + dx).clamp(0.0, max);
-        s.to(t, anim::spring(0.32, 0.0));
-        if !anim_ok {
-            s.snap(t);
-        }
+        rubber(s, dx, max, anim_ok);
         self.dirty = true;
         true
     }
@@ -336,18 +351,14 @@ impl App {
         }
         let anim_ok = self.anim_ok;
         let s = self.scrolls.entry(self.page).or_insert_with(|| Spring::new(0.0, 0.1));
-        let t = (s.target + dy).clamp(0.0, max);
-        s.to(t, anim::spring(0.32, 0.0));
-        if !anim_ok {
-            s.snap(t);
-        }
+        rubber(s, dy, max, anim_ok);
         self.dirty = true;
         true
     }
 
-    /// Current list scroll of a page.
+    /// Current list scroll of a page (briefly past an end while it rubber-bands back).
     pub fn scroll(&self, p: Page) -> f32 {
-        self.scrolls.get(&p).map_or(0.0, |s| s.value.max(0.0))
+        self.scrolls.get(&p).map_or(0.0, |s| s.value)
     }
 
     /// Bring a strip back to its start (new item dropped on the shelf, new screenshot).
@@ -360,6 +371,24 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scrolling_past_an_end_rubber_bands_back() {
+        let mut s = Spring::new(100.0, 0.05); // already at the end (max 100)
+        rubber(&mut s, 120.0, 100.0, true);
+        assert_eq!(s.target, 100.0, "never settles past the end");
+        let mut peak: f32 = 100.0;
+        for _ in 0..240 {
+            s.step(1.0 / 240.0);
+            peak = peak.max(s.value);
+        }
+        assert!(peak > 104.0 && peak < 140.0, "gives a little: {peak}");
+        assert!((s.value - 100.0).abs() < 0.5, "and comes back: {}", s.value);
+        // Inside the range it simply scrolls, no kick.
+        let mut s = Spring::new(0.0, 0.05);
+        rubber(&mut s, 50.0, 100.0, true);
+        assert_eq!((s.target, s.vel), (50.0, 0.0));
+    }
 
     #[test]
     fn queue_orders_by_priority_and_dedupes() {

@@ -84,6 +84,12 @@ pub mod ic {
     pub const TRANSFER: char = '\u{E8CB}';
 
     pub const VOLUME: char = '\u{E767}';
+    /// Volume with 1, 2 or 3 waves (variable symbol: the glyph shows the level).
+    pub const VOL_1: char = '\u{E993}';
+    pub const VOL_2: char = '\u{E994}';
+    pub const VOL_3: char = '\u{E995}';
+    /// Smaller sun, for low brightness.
+    pub const SUN_LOW: char = '\u{EC8A}';
     pub const MUTE: char = '\u{E74F}';
     pub const SUN: char = '\u{E706}';
     pub const WIFI: char = '\u{E701}';

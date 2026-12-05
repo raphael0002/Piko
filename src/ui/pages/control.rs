@@ -60,8 +60,7 @@ impl Ui<'_> {
         let sx = x + bw + gap;
         let sw = cw - bw - gap;
         let vol = a.volume_level();
-        let speaker = if a.muted || vol <= 0.001 { ic::MUTE } else { ic::VOLUME };
-        for (k, (glyph, v)) in [(ic::SUN, a.brightness), (speaker, vol)].into_iter().enumerate() {
+        for (k, (glyph, v)) in [(brightness_icon(a.brightness), a.brightness), (volume_icon(vol, a.muted), vol)].into_iter().enumerate() {
             let sy = top + k as f32 * (PANEL_SLIDER_H + gap);
             let act = Act::QSlider(k as u8);
             let (hv, pr) = self.fb(act);

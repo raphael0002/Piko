@@ -139,7 +139,7 @@ impl Ui<'_> {
         let content = a.shots.len() as f32 * stride - 10.0;
         let max = (content - view[2]).max(0.0);
         a.scroll_max.borrow_mut().insert(Page::Screenshots, max);
-        let off = a.shots_x.value.clamp(0.0, max + 40.0);
+        let off = a.shots_x.value.clamp(-40.0, max + 40.0);
         self.push_clip(view);
         for (i, p) in a.shots.iter().enumerate() {
             let tx = view[0] + i as f32 * stride - off;

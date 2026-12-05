@@ -46,7 +46,7 @@ impl Ui<'_> {
             Phase::Long => "Long break",
         };
         g.text(title, tx, TOP + 14.0, 260.0, 28.0, 20.0, SEMIBOLD, Align::Left, WHITE);
-        g.text(&format!("Round {} of {} · {} min focus, {} min break", f.round.min(cfg.rounds), cfg.rounds, cfg.focus_min, cfg.short_min), tx, TOP + 42.0, 360.0, 20.0, 13.0, REGULAR, Align::Left, DIM);
+        g.text(&format!("Round {} of {} · {} min focus, {} min break", f.round.min(cfg.rounds), cfg.rounds, cfg.focus_min, cfg.short_min), tx, TOP + 42.0, 360.0, 20.0, 13.0, MEDIUM, Align::Left, DIM);
         for i in 0..cfg.rounds {
             let done = i + 1 < f.round || (i + 1 == f.round && matches!(f.phase, Phase::Short | Phase::Long));
             let cur = i + 1 == f.round && f.phase == Phase::Focus;
@@ -116,7 +116,7 @@ impl Ui<'_> {
         self.dial(x + 58.0, TOP + 74.0, 56.0, if s.active() { frac.max(0.001) } else { 0.0 }, CYAN, "sw", &stopwatch_text(e), state);
         let tx = x + 140.0;
         g.text("Stopwatch", tx, TOP + 14.0, 260.0, 28.0, 20.0, SEMIBOLD, Align::Left, WHITE);
-        g.text(if s.laps.is_empty() { "Laps appear here" } else { "Laps" }, tx, TOP + 42.0, 200.0, 20.0, 13.0, REGULAR, Align::Left, DIM);
+        g.text(if s.laps.is_empty() { "Laps appear here" } else { "Laps" }, tx, TOP + 42.0, 200.0, 20.0, 13.0, MEDIUM, Align::Left, DIM);
         let label = if s.running() { "Stop" } else if s.active() { "Resume" } else { "Start" };
         self.pill([tx, TOP + 98.0, 124.0, 38.0], label, Act::SwToggle, CYAN, BLACK);
         if s.running() {

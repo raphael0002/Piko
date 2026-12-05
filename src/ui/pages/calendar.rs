@@ -166,7 +166,7 @@ impl Ui<'_> {
             let head = if n.title.is_empty() { n.app.clone() } else { n.title.clone() };
             g.text(&head, x + 44.0, y + 5.0, tw, 19.0, 13.0, SEMIBOLD, Align::Left, WHITE);
             let body = if n.body.is_empty() { n.app.clone() } else { one_line(&n.body, 160) };
-            g.text(&body, x + 44.0, y + 23.0, tw, 18.0, 12.0, REGULAR, Align::Left, DIM);
+            g.text(&body, x + 44.0, y + 23.0, tw, 18.0, 12.0, MEDIUM, Align::Left, DIM);
             let right = if *count > 1 { format!("{} · +{}", ago(n.at_ms, now), count - 1) } else { ago(n.at_ms, now) };
             let dh = a.hov(Act::NoteDismiss(n.id)).max(hv);
             if dh > 0.02 {
