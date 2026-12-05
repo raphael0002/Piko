@@ -146,6 +146,9 @@ pub struct Settings {
     pub tabs: Vec<String>,
     /// Motion profile: 0 snappy, 1 balanced, 2 expressive, 3 reduced.
     pub motion: u8,
+    /// Settings window: light theme (dark by default) and backdrop (0 Mica, 1 Acrylic, 2 Mica Alt).
+    pub settings_light: bool,
+    pub settings_backdrop: u8,
     /// Game mode switches on by itself while a full-screen app runs.
     pub game_auto: bool,
     /// Peek when CPU stays above 90 % for half a minute (samples every 5 s in the background).
@@ -214,6 +217,8 @@ impl Default for Settings {
             floating: false,
             tabs: DEFAULT_TABS.iter().map(|s| s.to_string()).collect(),
             motion: 1,
+            settings_light: false,
+            settings_backdrop: 0,
             game_auto: true,
             cpu_alerts: false,
             download_peek: true,

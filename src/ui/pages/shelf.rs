@@ -153,7 +153,7 @@ impl Ui<'_> {
         let total = a.clips.len() + a.clip_pins.iter().filter(|p| !a.clips.contains(p)).count();
         self.title(x, "Clipboard", &if total == 0 { String::new() } else { format!("{total} items") });
         if !a.store.settings.clipboard_history {
-            return self.empty(l, TOP + 10.0, w, h - TOP - 20.0, ic::CLIPBOARD, "Clipboard history is off", "Kept in memory only, never on disk. Password managers are skipped.", Some(("Turn on in Settings", Act::SettingsAt(crate::settings::SEC_NOTIFY))));
+            return self.empty(l, TOP + 10.0, w, h - TOP - 20.0, ic::CLIPBOARD, "Clipboard history is off", "Kept in memory only, never on disk. Password managers are skipped.", Some(("Turn on in Settings", Act::SettingsAt(crate::settings::SEC_CLIPBOARD))));
         }
         let seg = [("All", Act::ClipFilter(0)), ("Pinned", Act::ClipFilter(1)), ("Links", Act::ClipFilter(2))];
         let sw = g.measure("All", 12.0, SEMIBOLD) + g.measure("Pinned", 12.0, SEMIBOLD) + g.measure("Links", 12.0, SEMIBOLD) + 70.0;

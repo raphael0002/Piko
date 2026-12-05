@@ -11,7 +11,8 @@ fn glass_tile(g: &Gfx, x: f32, y: f32, w: f32, h: f32, r: f32) {
 }
 
 impl Ui<'_> {
-    /// Four toggles, two level controls, and four shortcuts with a shared bottom edge.
+    /// macOS-style Control Center: a connectivity module (toggle + live status per row), titled
+    /// Display and Sound modules with wide sliders, and four small modules along the bottom.
     pub(in crate::ui) fn panel(&mut self, l: f32, w: f32) {
         match self.a.panel_view {
             1 => return self.panel_wifi(l, w),
@@ -24,88 +25,105 @@ impl Ui<'_> {
         let (x, cw) = (l + PAD, w - PAD * 2.0);
         let top = PANEL_TOP;
         let gap = PANEL_GAP;
-        // ---- connectivity block (2x2) ----
-        let bw = 176.0;
-        glass_tile(g, x, top, bw, PANEL_BODY_H, 22.0);
-        let toggles: [(u8, char, &str, Option<bool>, Option<u8>); 4] = [
-            (0, ic::WIFI, "Wi-Fi", a.radios.wifi, Some(1)),
-            (1, ic::BLUETOOTH, "Bluetooth", a.radios.bluetooth, Some(2)),
-            (2, if a.mic_muted == Some(true) { ic::MIC_OFF } else { ic::MIC }, "Microphone", a.mic_muted.map(|m| !m), None),
-            (3, ic::SUN, "Stay awake", Some(a.awake), None),
+        let body = PANEL_BODY_H;
+        // ---- connectivity module: four rows ----
+        let bw = 212.0;
+        glass_tile(g, x, top, bw, body, 20.0);
+        let on_off = |v: Option<bool>| match v {
+            Some(true) => "On".to_string(),
+            Some(false) => "Off".to_string(),
+            None => "Unavailable".to_string(),
+        };
+        let ssid = a.wifi.as_ref().and_then(|r| r.as_ref().ok()).and_then(|l| l.iter().find(|n| n.connected)).map(|n| n.ssid.clone());
+        let bt_dev = a.bt.iter().find(|d| d.connected).map(|d| d.name.clone());
+        let mic = match a.mic_muted {
+            Some(true) => "Muted".to_string(),
+            Some(false) => "On".to_string(),
+            None => "Unavailable".to_string(),
+        };
+        let rows: [(u8, char, &str, Option<bool>, String, Option<u8>); 4] = [
+            (0, ic::WIFI, "Wi-Fi", a.radios.wifi, if a.radios.wifi == Some(true) { ssid.unwrap_or_else(|| "On".into()) } else { on_off(a.radios.wifi) }, Some(1)),
+            (1, ic::BLUETOOTH, "Bluetooth", a.radios.bluetooth, if a.radios.bluetooth == Some(true) { bt_dev.unwrap_or_else(|| "On".into()) } else { on_off(a.radios.bluetooth) }, Some(2)),
+            (2, if a.mic_muted == Some(true) { ic::MIC_OFF } else { ic::MIC }, "Microphone", a.mic_muted.map(|m| !m), mic, None),
+            (3, ic::SUN, "Stay awake", Some(a.awake), if a.awake { "Screen stays on".into() } else { "Off".into() }, None),
         ];
-        for (i, (n, glyph, label, on, list)) in toggles.iter().enumerate() {
-            let cx = x + bw / 4.0 + (i % 2) as f32 * bw / 2.0;
-            let cy = top + 30.0 + (i / 2) as f32 * PANEL_BODY_H / 2.0;
+        let rh = body / 4.0;
+        for (i, (n, glyph, title, on, status, list)) in rows.iter().enumerate() {
+            let ry = top + i as f32 * rh;
+            let (cx, cy) = (x + 26.0, ry + rh / 2.0);
             let act = Act::Quick(*n);
             let (hv, pr) = self.fb(act);
             let active = on.unwrap_or(false);
-            let fill = if on.is_none() { hex(0xFFFFFF, 0.06) } else if active { BLUE } else { hex(0xFFFFFF, 0.14 + 0.06 * hv) };
+            let fill = if on.is_none() { hex(0xFFFFFF, 0.06) } else if active { BLUE } else { hex(0xFFFFFF, 0.13 + 0.07 * hv) };
             scaled(g, 1.0 - 0.1 * pr, cx, cy, || {
-                g.circle(cx, cy, 20.0, fill);
-                g.icon(*glyph, cx, cy, 17.0, if on.is_none() { FAINT } else { WHITE });
+                g.circle(cx, cy, 14.0, fill);
+                g.icon(*glyph, cx, cy, 13.0, if on.is_none() { FAINT } else { WHITE });
             });
             if on.is_some() {
-                self.hit([cx - 22.0, cy - 22.0, 44.0, 44.0], act);
+                self.hit([cx - 17.0, cy - 17.0, 34.0, 34.0], act);
             }
-            // The label opens the list (iOS: long-press; here a click on the name).
-            let lact = list.map(Act::PanelView);
-            let lh = lact.map_or(0.0, |la| a.hov(la));
-            let text = if list.is_some() { format!("{label}  \u{203A}") } else { label.to_string() };
-            g.text(&text, cx - bw / 4.0, cy + 22.0, bw / 2.0, 18.0, 11.0, SEMIBOLD, Align::Center, mix(if on.is_none() { FAINT } else { DIM }, WHITE, lh));
-            if let Some(la) = lact {
-                self.hit([cx - bw / 4.0, cy + 22.0, bw / 2.0, 20.0], la);
+            // The name opens the list where there is one (macOS: the chevron), else toggles.
+            let tx = x + 48.0;
+            let tw = bw - 48.0 - 12.0;
+            let tact = list.map(Act::PanelView).unwrap_or(act);
+            let th = a.hov(tact);
+            g.text(title, tx, cy - 16.0, tw, 17.0, 12.5, SEMIBOLD, Align::Left, if on.is_none() { FAINT } else { WHITE });
+            g.text(status, tx, cy + 1.0, tw - 14.0, 15.0, 11.0, MEDIUM, Align::Left, if active { DIM } else { FAINT });
+            if list.is_some() {
+                g.icon(ic::FORWARD, x + bw - 16.0, cy, 9.0, mix(FAINT, WHITE, th));
+            }
+            if on.is_some() || list.is_some() {
+                self.hit([tx, ry + 2.0, bw - 48.0 - 4.0, rh - 4.0], tact);
             }
         }
-        // ---- sliders ----
+        // ---- Display and Sound modules ----
         let sx = x + bw + gap;
         let sw = cw - bw - gap;
+        let mh = (body - 34.0 - gap * 2.0) / 2.0;
         let vol = a.volume_level();
-        for (k, (glyph, v)) in [(brightness_icon(a.brightness), a.brightness), (volume_icon(vol, a.muted), vol)].into_iter().enumerate() {
-            let sy = top + k as f32 * (PANEL_SLIDER_H + gap);
+        for (k, (title, glyph, v)) in [("Display", brightness_icon(a.brightness), a.brightness), ("Sound", volume_icon(vol, a.muted), vol)].into_iter().enumerate() {
+            let my = top + k as f32 * (mh + gap);
+            glass_tile(g, sx, my, sw, mh, 16.0);
+            g.text(title, sx + 14.0, my + 5.0, sw - 80.0, 18.0, 11.5, SEMIBOLD, Align::Left, DIM);
+            g.text(&format!("{}%", (v * 100.0).round() as i32), sx + sw - 70.0, my + 5.0, 56.0, 18.0, 11.5, SEMIBOLD, Align::Right, FAINT);
             let act = Act::QSlider(k as u8);
             let (hv, pr) = self.fb(act);
-            let sh = PANEL_SLIDER_H + 2.0 * pr;
-            let y0 = sy + (PANEL_SLIDER_H - sh) / 2.0;
-            let filled = sw * v.clamp(0.0, 1.0);
-            glass_tile(g, sx, y0, sw, sh, sh / 2.0);
-            if filled > 0.0 {
-                g.fill_rrect(sx, y0, filled, sh, filled.min(sh) / 2.0, hex(0xF5F5FA, 0.92 + 0.04 * hv));
-            }
-            let label = format!("{}%", (v * 100.0).round() as i32);
-            let ink = hex(0x15151D, 0.86);
-            g.icon(glyph, sx + 23.0, y0 + sh / 2.0, 17.0, if filled > 32.0 { ink } else { WHITE });
-            g.text(&label, sx + sw - 56.0, y0, 40.0, sh, 12.5, SEMIBOLD, Align::Right, if filled > sw - 16.0 { ink } else { WHITE });
-            self.hit([sx, sy, sw, PANEL_SLIDER_H], act);
+            let (tx, tw) = (sx + 12.0, sw - 24.0);
+            let th = 18.0 + 2.0 * pr;
+            let ty = my + mh - 8.0 - 18.0 - pr;
+            g.fill_rrect(tx, ty, tw, th, th / 2.0, hex(0xFFFFFF, 0.12 + 0.03 * hv));
+            // Fill never narrower than its round cap, with the glyph riding inside it.
+            let filled = (tw * v.clamp(0.0, 1.0)).max(th);
+            g.fill_rrect(tx, ty, filled, th, th / 2.0, hex(0xF5F5FA, 0.94));
+            g.icon(glyph, tx + 12.0, ty + th / 2.0, 11.0, hex(0x15151D, 0.8));
+            self.hit([tx, my + 18.0, tw, mh - 18.0], act);
         }
-        // ---- tiles ----
-        let ty = top + 2.0 * (PANEL_SLIDER_H + gap);
-        let th = PANEL_ACTION_H;
+        // ---- small modules ----
+        let ty = top + body - 34.0;
+        let th = 34.0;
         let tiles = [
             (Act::Quick(4), ic::DARK, "Dark mode", a.dark),
             (Act::PanelView(4), ic::SPEAKER, "Sound", false),
             (Act::Quick(5), ic::SCISSORS, "Snip", false),
-            (Act::PanelView(3), ic::TRAY, "Hidden icons", false),
+            (Act::PanelView(3), ic::TRAY, "Tray", false),
         ];
         let n = tiles.len() as f32;
         let tw = (sw - gap * (n - 1.0)) / n;
         for (i, (act, glyph, label, on)) in tiles.iter().enumerate() {
             let tx = sx + i as f32 * (tw + gap);
             let (hv, pr) = self.fb(*act);
-            let cx = tx + tw / 2.0;
-            scaled(g, 1.0 - 0.08 * pr, cx, ty + th / 2.0, || {
-                if *on {
-                    g.fill_rrect(tx, ty, tw, th, 15.0, hex(0xF5F5FA, 0.92));
-                } else {
-                    glass_tile(g, tx, ty, tw, th, 15.0);
-                    if hv > 0.01 {
-                        g.fill_rrect(tx, ty, tw, th, 15.0, hex(0xFFFFFF, 0.06 * hv));
-                    }
+            scaled(g, 1.0 - 0.06 * pr, tx + tw / 2.0, ty + th / 2.0, || {
+                glass_tile(g, tx, ty, tw, th, 12.0);
+                if hv > 0.01 {
+                    g.fill_rrect(tx, ty, tw, th, 12.0, hex(0xFFFFFF, 0.06 * hv));
                 }
-                let ic_c = if *on { hex(0x000000, 0.8) } else { WHITE };
-                g.icon(*glyph, cx, ty + th / 2.0 - 9.0, 17.0, ic_c);
-                g.text(label, tx, ty + th / 2.0 + 4.0, tw, 16.0, 11.0, SEMIBOLD, Align::Center, if *on { hex(0x000000, 0.75) } else { DIM });
+                let icx = tx + 18.0;
+                g.circle(icx, ty + th / 2.0, 11.0, if *on { BLUE } else { hex(0xFFFFFF, 0.12) });
+                g.icon(*glyph, icx, ty + th / 2.0, 11.0, WHITE);
+                g.text(label, tx + 34.0, ty, tw - 38.0, th, 11.0, SEMIBOLD, Align::Left, WHITE);
             });
-            self.hit([tx, ty, tw, th], *act);
+            // Hit area reaches into the gap above and the margin below (44 tall), not the visual.
+            self.hit([tx, ty - 4.0, tw, th + 10.0], *act);
         }
     }
 

@@ -135,11 +135,16 @@ pub fn show_app_menu(name: String, exe: String, anchor: POINT) {
     }
     std::thread::spawn(move || {
         crate::sys::com_mta();
-        if let Some(ClickResult::Menu { hwnd, placement: Ok(()) }) = uia_click(&name, &exe, Some(anchor)) {
-            // Keep the notch expanded while the pointer is over the app's menu.
-            while unsafe { IsWindowVisible(hwnd).as_bool() } {
-                std::thread::sleep(Duration::from_millis(50));
+        match uia_click(&name, &exe, Some(anchor)) {
+            Some(ClickResult::Menu { hwnd, placement: Ok(()) }) => {
+                // Keep the notch expanded (and below the menu) while the app's menu is open.
+                while unsafe { IsWindowVisible(hwnd).as_bool() } {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
             }
+            // The icon isn't in the tray any more: open the program instead of doing nothing.
+            None => crate::sys::open_path(&resolve(&exe)),
+            _ => {}
         }
         MENU_ACTIVE.store(false, Ordering::Release);
         crate::sys::post_raw(crate::sys::WM_APP_TRAY_MENU_END, 0, 0);
@@ -185,34 +190,10 @@ enum ClickResult {
 fn uia_click(name: &str, exe: &str, anchor: Option<POINT>) -> Option<ClickResult> {
     unsafe {
         let ua: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).ok()?;
-        // 1. Open Windows' hidden-icons flyout with the taskbar's chevron.
         let bar = taskbar_root(&ua)?;
         let buttons = bar.FindAll(TreeScope_Descendants, &ua.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_ButtonControlTypeId.0)).ok()?).ok()?;
-        let mut chevron = None;
-        for k in 0..buttons.Length().ok()? {
-            let b = buttons.GetElement(k).ok()?;
-            let nm = b.CurrentName().unwrap_or_default().to_string();
-            if is_chevron(&nm) {
-                chevron = Some(b);
-                break;
-            }
-        }
-        let chevron = chevron?;
-        let flyout = || FindWindowW(windows::core::w!("TopLevelWindowForOverflowXamlIsland"), None).ok().filter(|h| IsWindowVisible(*h).as_bool());
-        let opened_flyout = flyout().is_none();
-        if opened_flyout {
-            chevron.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId).ok()?.Invoke().ok()?;
-        }
-        let mut fly = None;
-        for _ in 0..20 {
-            std::thread::sleep(Duration::from_millis(50));
-            if let Some(h) = flyout() {
-                fly = Some(h);
-                break;
-            }
-        }
-        // 2. Find the icon by its tooltip (or program name): in the flyout, else on the taskbar
-        //    (Windows' "shown on taskbar" flag in the registry isn't always current).
+        // Find the icon by its tooltip (or program name): on the taskbar first (no flyout, fast),
+        // else in the hidden-icons flyout.
         let want = name.trim().to_lowercase();
         let stem = exe_name(exe).trim_end_matches(".exe").to_string();
         let pick = |list: &IUIAutomationElementArray| -> Option<IUIAutomationElement> {
@@ -228,12 +209,38 @@ fn uia_click(name: &str, exe: &str, anchor: Option<POINT>) -> Option<ClickResult
             }
             None
         };
+        let flyout = || FindWindowW(windows::core::w!("TopLevelWindowForOverflowXamlIsland"), None).ok().filter(|h| IsWindowVisible(*h).as_bool());
+        let direct = pick(&buttons);
+        let opened_flyout = direct.is_none() && flyout().is_none();
+        if opened_flyout {
+            // Open Windows' hidden-icons flyout with the taskbar's chevron.
+            let mut chevron = None;
+            for k in 0..buttons.Length().ok()? {
+                let b = buttons.GetElement(k).ok()?;
+                if is_chevron(&b.CurrentName().unwrap_or_default().to_string()) {
+                    chevron = Some(b);
+                    break;
+                }
+            }
+            chevron?.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId).ok()?.Invoke().ok()?;
+        }
+        let mut fly = None;
+        if direct.is_none() {
+            // Poll briefly: the flyout usually appears within one or two compositor frames.
+            for _ in 0..70 {
+                if let Some(h) = flyout() {
+                    fly = Some(h);
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(12));
+            }
+        }
         let cond = ua.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_ButtonControlTypeId.0)).ok()?;
-        let target = fly
-            .and_then(|h| ua.ElementFromHandle(h).ok())
-            .and_then(|f| f.FindAll(TreeScope_Descendants, &cond).ok())
-            .and_then(|l| pick(&l))
-            .or_else(|| pick(&buttons));
+        let target = direct.or_else(|| {
+            fly.and_then(|h| ua.ElementFromHandle(h).ok())
+                .and_then(|f| f.FindAll(TreeScope_Descendants, &cond).ok())
+                .and_then(|l| pick(&l))
+        });
         let close_flyout = || {
             if let Some(h) = fly.filter(|_| opened_flyout) {
                 let _ = ShowWindowAsync(h, SW_HIDE);
@@ -259,7 +266,7 @@ fn uia_click(name: &str, exe: &str, anchor: Option<POINT>) -> Option<ClickResult
             if sent == 1 {
                 SendInput(&[click(MOUSEEVENTF_RIGHTUP)], size);
             }
-            std::thread::sleep(Duration::from_millis(60));
+            std::thread::sleep(Duration::from_millis(30));
             let mut current = POINT::default();
             if GetCursorPos(&mut current).is_ok() && current == source {
                 let _ = SetCursorPos(back.x, back.y);
@@ -285,7 +292,7 @@ fn uia_click(name: &str, exe: &str, anchor: Option<POINT>) -> Option<ClickResult
                     }
                     return Some(ClickResult::Menu { hwnd: menu.hwnd, placement });
                 }
-                std::thread::sleep(Duration::from_millis(16));
+                std::thread::sleep(Duration::from_millis(8));
             }
             #[cfg(test)]
             println!("tray menu lookup at {source:?}, expected PID(s) {pids:?}, before {before:?}, after {:?}", native_menus());

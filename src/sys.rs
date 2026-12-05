@@ -323,6 +323,8 @@ impl IMMNotificationClient_Impl for DeviceCb_Impl {
 pub struct Audio {
     devices: IMMDeviceEnumerator,
     endpoint: Option<IAudioEndpointVolume>,
+    /// The output's peak meter (what's playing, as a level; no audio is captured).
+    meter: Option<IAudioMeterInformation>,
     volume_cb: IAudioEndpointVolumeCallback,
     device_cb: IMMNotificationClient,
 }
@@ -333,7 +335,7 @@ impl Audio {
             let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
             let device_cb: IMMNotificationClient = DeviceCb.into();
             let _ = devices.RegisterEndpointNotificationCallback(&device_cb);
-            let mut a = Self { devices, endpoint: None, volume_cb: VolumeCb.into(), device_cb };
+            let mut a = Self { devices, endpoint: None, meter: None, volume_cb: VolumeCb.into(), device_cb };
             a.rebind();
             Some(a)
         }
@@ -350,6 +352,7 @@ impl Audio {
                 let _ = ep.RegisterControlChangeNotify(&self.volume_cb);
                 self.endpoint = Some(ep);
             }
+            self.meter = dev.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None).ok();
             let store = dev.OpenPropertyStore(STGM_READ).ok()?;
             let pv = store.GetValue(&PKEY_Device_FriendlyName).ok()?;
             let s = PropVariantToStringAlloc(&pv).ok()?;
@@ -374,6 +377,11 @@ impl Audio {
             CoTaskMemFree(Some(s.0 as _));
             name.filter(|n| !is_virtual_audio(n))
         }
+    }
+
+    /// Peak level of the sound going to the speakers right now (0..1).
+    pub fn peak(&self) -> f32 {
+        self.meter.as_ref().and_then(|m| unsafe { m.GetPeakValue().ok() }).unwrap_or(0.0)
     }
 
     pub fn level(&self) -> (f32, bool) {

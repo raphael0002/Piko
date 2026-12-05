@@ -167,22 +167,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     match msg {
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         WM_RBUTTONUP => {
-            // Keep the first menu in the notch. The app's own menu is a separate action:
-            // Windows prevents us from moving some apps' native popups.
+            // A tray icon in the notch: its app's own menu, like right-clicking it in the tray,
+            // opened just below the notch (left click opens the app).
             if let Some(Some((name, exe, mut anchor))) = with_app(|a| a.tray_at(lp)) {
                 if windows::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut anchor).as_bool() {
-                    use menu::Entry;
-                    let entries = vec![
-                        Entry::note(name.clone()),
-                        Entry::item(1, "Open app"),
-                        Entry::item(2, "App’s own menu…"),
-                    ];
-                    match menu::show_at(hwnd, entries, anchor) {
-                        1 => tray::click(name, exe),
-                        2 => tray::show_app_menu(name, exe, anchor),
-                        _ => {}
-                    }
-                    with_app(|a| a.maybe_collapse());
+                    tray::show_app_menu(name, exe, anchor);
                 }
                 return LRESULT(0);
             }
@@ -381,5 +370,9 @@ fn main() {
         with_app(|a| a.send_files(files)); // started by "Send to": open the picker once running
     }
     run();
-    APP.with(|c| c.borrow_mut().take());
+    // State was saved in WM_DESTROY. Leave without tearing down COM, D3D and the worker threads
+    // (as WM_ENDSESSION does): dropping them on the way out faulted (0x87A) and made Windows
+    // restart Islet through RegisterApplicationRestart.
+    APP.with(|c| std::mem::forget(c.borrow_mut().take()));
+    std::process::exit(0);
 }

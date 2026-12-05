@@ -292,67 +292,26 @@ fn material(a: &App, rev: f32, floating: bool) -> (Rgba, f32) {
     }
 }
 
-/// Bubble `i` of the minimal presentation, for a notch whose right edge is `x1`:
-/// (centre x, centre y, radius). `s` is how far it has split: 0 tucked inside the notch,
-/// 1 detached beside it.
-pub fn bubble(x1: f32, h: f32, i: usize, s: f32) -> (f32, f32, f32) {
-    // Sized from the closed notch, never from a shell growing into a peek or page.
-    let h = h.min(40.0);
-    let full = ((h - 6.0) / 2.0).max(6.0);
-    let gap = 9.0;
-    let home = x1 - full - 2.0;
-    let out = x1 + gap + full + i as f32 * (2.0 * full + gap);
-    // It grows as it leaves and shrinks as it's absorbed, like a drop.
-    let r = full * (0.45 + 0.55 * s.clamp(0.0, 1.0));
-    (home + (out - home) * s, h / 2.0, r)
+/// Secondary activities sit inside the closed notch, after the primary one: a hairline, then
+/// one small round icon each (at most two). Simpler and crisper than detached bubbles, and the
+/// whole pill stays one shape with one click target.
+pub const CHIP_STEP: f32 = 28.0;
+const CHIP_LEAD: f32 = 8.0;
+const CHIP_PAD: f32 = 6.0;
+
+/// Width the chips take at the pill's right end, for their appear springs `s` (0..1 each).
+pub fn chip_room(s: [f32; 2]) -> f32 {
+    let s = s.map(|v| v.clamp(0.0, 1.0));
+    let any = s[0].max(s[1]);
+    if any <= 0.0 {
+        return 0.0;
+    }
+    (CHIP_LEAD + CHIP_PAD) * any + (s[0] + s[1]) * CHIP_STEP
 }
 
-/// A neck joins a bubble to what it split from while they're closer than this (DIPs). Less
-/// than the detached gap, so the neck pinches off just before the bubble settles.
-const NECK: f32 = 8.0;
-
-/// The notch outline plus the bubbles splitting off it, joined by thinning necks while they're
-/// close (the Dynamic Island's gooey split), in pixels for the composition layer.
-#[allow(clippy::too_many_arguments)]
-fn notch_shape(g: &Gfx, s: f32, x0: f32, w: f32, h: f32, r: f32, floating: bool, splits: [f32; 2]) -> Option<ID2D1Geometry> {
-    let mut geo: ID2D1Geometry = outline(g, s, x0, w, h, r, floating)?.cast().ok()?;
-    let p = |x: f32, y: f32| v2(x * s, y * s);
-    let x1 = x0 + w;
-    let mut edge = x1;
-    for (i, sp) in splits.into_iter().enumerate() {
-        if sp < 0.01 {
-            continue;
-        }
-        let (cx, cy, br) = bubble(x1, h, i, sp);
-        let circle = g.geometry(|k| unsafe {
-            k.BeginFigure(p(cx - br, cy), D2D1_FIGURE_BEGIN_FILLED);
-            let arc = |to: windows_numerics::Vector2| D2D1_ARC_SEGMENT { point: to, size: D2D_SIZE_F { width: br * s, height: br * s }, rotationAngle: 0.0, sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE, arcSize: D2D1_ARC_SIZE_SMALL };
-            k.AddArc(&arc(p(cx + br, cy)));
-            k.AddArc(&arc(p(cx - br, cy)));
-            k.EndFigure(D2D1_FIGURE_END_CLOSED);
-        })?;
-        geo = g.union(&geo, &circle.cast().ok()?)?;
-        let (xa, xb) = (edge - 2.0, cx - br + 2.0);
-        let dist = (cx - br) - edge;
-        if dist < NECK && xb > xa {
-            // Thickness falls off as the bubble pulls away; the middle pinches like a liquid.
-            let t = 2.0 * br * 0.8 * (1.0 - dist.max(0.0) / NECK).powi(2);
-            if t > 0.6 {
-                let mid = (xa + xb) / 2.0;
-                if let Some(neck) = g.geometry(|k| unsafe {
-                    k.BeginFigure(p(xa, cy - t / 2.0), D2D1_FIGURE_BEGIN_FILLED);
-                    k.AddQuadraticBezier(&D2D1_QUADRATIC_BEZIER_SEGMENT { point1: p(mid, cy - t * 0.12), point2: p(xb, cy - t / 2.0) });
-                    k.AddLine(p(xb, cy + t / 2.0));
-                    k.AddQuadraticBezier(&D2D1_QUADRATIC_BEZIER_SEGMENT { point1: p(mid, cy + t * 0.12), point2: p(xa, cy + t / 2.0) });
-                    k.EndFigure(D2D1_FIGURE_END_CLOSED);
-                }) {
-                    geo = g.union(&geo, &neck.cast().ok()?)?;
-                }
-            }
-        }
-        edge = cx + br;
-    }
-    Some(geo)
+/// Centre x of chip `i` in a pill whose right edge is `x_end`.
+pub fn chip_center(x_end: f32, room: f32, i: usize) -> f32 {
+    x_end - room + CHIP_LEAD + CHIP_STEP * (i as f32 + 0.5)
 }
 
 /// The activity's colour for the closed notch's key line (None: no line).
@@ -449,10 +408,9 @@ pub fn draw(app: &mut App) -> bool {
             let h = h * (1.0 - squash);
             let floating = a.store.settings.floating;
             let (tint, glass) = material(a, rev, floating);
-            let splits = [a.split[0].value.clamp(0.0, 1.3), a.split[1].value.clamp(0.0, 1.3)];
             // (the sign of the scale slot keys the shape cache on the style too)
-            if let Some(key) = g.shape_changed([x0, w, h, a.r.value, if floating { -a.scale } else { a.scale }, splits[0], splits[1]], tint) {
-                if let Some(geo) = notch_shape(g, a.scale, x0, w, h, a.r.value, floating, splits) {
+            if let Some(key) = g.shape_changed([x0, w, h, a.r.value, if floating { -a.scale } else { a.scale }, 0.0, 0.0], tint) {
+                if let Some(geo) = outline(g, a.scale, x0, w, h, a.r.value, floating).and_then(|p| p.cast::<ID2D1Geometry>().ok()) {
                     if g.set_shape(&geo, tint, glass).is_ok() {
                         g.shape_applied(key);
                     }
@@ -629,8 +587,9 @@ fn line_swap(a: &App, g: &Gfx, key: &'static str, s: &str, x: f32, y: f32, w: f3
     faded(g, p, || g.text(&to, x, y + d * (1.0 - p), w, h, size, weight, Align::Center, c));
 }
 
-/// Five-bar equaliser in the album accent colour, animated by the compositor (zero CPU here);
-/// static while the live waveform is off, motion is reduced, or battery saver is on.
+/// Five rounded bars in the album accent colour that follow what's playing (the output level,
+/// eased by the compositor); static while the live waveform is off, motion is reduced, or
+/// battery saver is on.
 fn waveform(a: &App, g: &Gfx, x: f32, cy: f32, scale: f32) {
     if a.store.settings.live_waveform && a.anim_ok && !a.saver {
         g.bars_at.set(Some(([x, cy, 16.0 * scale, g.alpha.get()], a.accent)));
@@ -662,17 +621,24 @@ fn compact(a: &App, g: &Gfx, x0: f32, w: f32, h: f32) {
     if let Some(p) = &a.peek {
         return peek(a, g, &p.kind, x0, w, h);
     }
-    // Secondary activities live in the bubbles split off to the right (minimal presentation);
-    // their content fades in as they detach and out as they merge back.
-    let x1 = x0 + w;
-    for i in 0..2 {
-        let s = a.split[i].value;
-        if let (true, Some(l)) = (s > 0.05, a.bubble_live[i]) {
-            let (bx, by, br) = bubble(x1, h, i, s.min(1.0));
-            faded(g, ((s - 0.5) / 0.5).clamp(0.0, 1.0), || chip(a, g, l, bx, by, br));
+    // Secondary activities: small icons at the right end, after a hairline. They grow in with
+    // the pill (their own springs) and the primary activity keeps the rest.
+    let sp = [a.split[0].value, a.split[1].value];
+    let room = chip_room(sp);
+    if room > 0.0 {
+        let x_end = x0 + w;
+        faded(g, sp[0].max(sp[1]).clamp(0.0, 1.0), || g.fill_rect(x_end - room + 2.0, cy - 7.0, 1.0, 14.0, hex(0xFFFFFF, 0.14)));
+        for i in 0..2 {
+            let s = sp[i].clamp(0.0, 1.0);
+            if let (true, Some(l)) = (s > 0.02, a.bubble_live[i]) {
+                let cx = chip_center(x_end, room, i);
+                faded(g, s, || scaled(g, 0.6 + 0.4 * s, cx, cy, || chip(a, g, l, cx, cy, 12.5)));
+            }
         }
     }
-    privacy_dots(a, g, x0 + w, cy);
+    let w = w - room;
+    let x1 = x0 + w;
+    privacy_dots(a, g, x1, cy);
     if a.previewing() {
         return scaled(g, pop, x0 + w / 2.0, cy, || face::eyes(a, g, x0 + w / 2.0, cy));
     }
@@ -1477,18 +1443,17 @@ mod tests {
     }
 
     #[test]
-    fn bubbles_split_off_the_notch() {
-        let (x1, h) = (500.0, 30.0);
-        let (cx, cy, r) = super::bubble(x1, h, 0, 0.0);
-        assert!(cx + r <= x1, "tucked inside the notch before it splits");
-        assert_eq!(cy, h / 2.0);
-        assert!(r * 2.0 < h, "smaller than the notch, so it reads as detached");
-        let (c0, _, r0) = super::bubble(x1, h, 0, 1.0);
-        let (c1, _, r1) = super::bubble(x1, h, 1, 1.0);
-        assert!(c0 - r0 >= x1 + super::NECK, "the neck has pinched off once detached");
-        assert!(c1 - r1 > c0 + r0, "bubbles don't overlap");
-        let (_, cy, rr) = super::bubble(x1, 200.0, 0, 0.5);
-        assert!(rr <= 17.0 && cy <= 20.0, "stays bubble-sized while the shell grows");
+    fn chips_fit_inside_the_pill() {
+        assert_eq!(super::chip_room([0.0, 0.0]), 0.0, "no chips, no room");
+        let one = super::chip_room([1.0, 0.0]);
+        let two = super::chip_room([1.0, 1.0]);
+        assert!((two - one - super::CHIP_STEP).abs() < 0.01, "each chip adds one step");
+        let x_end = 400.0;
+        for i in 0..2 {
+            let cx = super::chip_center(x_end, two, i);
+            assert!(cx - 12.5 >= x_end - two && cx + 12.5 <= x_end - 4.0, "chip {i} inside its room: {cx}");
+        }
+        assert!(super::chip_room([0.5, 0.0]) < one, "grows with its spring");
     }
 
     #[test]

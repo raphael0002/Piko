@@ -79,9 +79,7 @@ impl IGeometrySource2DInterop_Impl for GeometrySource_Impl {
 struct Scene {
     _queue: Option<DispatcherQueueController>,
     _compositor: Compositor,
-    /// Equaliser bars animated by the compositor (DWM) — no CPU in our process.
-    bars: Vec<SpriteVisual>,
-    bar_brush: CompositionColorBrush,
+    root: ContainerVisual,
     _target: DesktopWindowTarget,
     visuals: [SpriteVisual; 2], // glass, content
     fill_visual: ShapeVisual,
@@ -89,6 +87,18 @@ struct Scene {
     paths: [CompositionPathGeometry; 3], // glass clip, fill shape, content clip
     _surface: CompositionDrawingSurface,
     interop: ICompositionDrawingSurfaceInterop,
+}
+
+/// Equaliser: rounded bars drawn and animated by the compositor. Heights are set a few dozen
+/// times a second from the audio level; DWM eases between them, so nothing here redraws.
+struct Bars {
+    visual: ShapeVisual,
+    geos: Vec<CompositionRoundedRectangleGeometry>,
+    shapes: Vec<CompositionSpriteShape>,
+    brush: CompositionColorBrush,
+    ease: CompositionEasingFunction,
+    /// Bar width and full height (px) of the current layout.
+    dims: Cell<(f32, f32)>,
 }
 
 pub struct Gfx {
@@ -112,6 +122,10 @@ pub struct Gfx {
     layouts: RefCell<HashMap<(String, u32, i32, u8, bool, u32, u32), IDWriteTextLayout>>,
     /// Where the compositor bars should be this frame (set during drawing).
     pub bars_at: Cell<Option<([f32; 4], Rgba)>>,
+    /// The equaliser, made on first use (only the notch ever shows one).
+    bars: RefCell<Option<Bars>>,
+    /// The equaliser is on screen (its level meter should run).
+    pub bars_on: Cell<bool>,
     /// The Gaussian blur effect, made once and reused by every blurred transition.
     blur: RefCell<Option<ID2D1Effect>>,
 }
@@ -254,23 +268,6 @@ impl Gfx {
             kids.InsertAtTop(&glass)?;
             kids.InsertAtTop(&fill_visual)?;
             kids.InsertAtTop(&content)?;
-            let bar_brush = compositor.CreateColorBrushWithColor(Color { A: 255, R: 255, G: 255, B: 255 })?;
-            let mut bars = Vec::new();
-            for (i, (period, lo, hi)) in [(0.62f32, 0.30f32, 1.0f32), (0.81, 0.45, 0.95), (0.55, 0.25, 0.85), (0.74, 0.4, 1.0), (0.68, 0.3, 0.8)].iter().enumerate() {
-                let v = compositor.CreateSpriteVisual()?;
-                v.SetBrush(&bar_brush)?;
-                v.SetIsVisible(false)?;
-                let a = compositor.CreateScalarKeyFrameAnimation()?;
-                a.InsertKeyFrame(0.0, *lo)?;
-                a.InsertKeyFrame(0.5, *hi)?;
-                a.InsertKeyFrame(1.0, *lo)?;
-                a.SetDuration(windows::Foundation::TimeSpan { Duration: (*period as f64 * 1e7) as i64 })?;
-                a.SetDelayTime(windows::Foundation::TimeSpan { Duration: (i as i64) * 1_300_000 })?;
-                a.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
-                v.StartAnimation(&windows::core::HSTRING::from("Scale.Y"), &a)?;
-                kids.InsertAtTop(&v)?;
-                bars.push(v);
-            }
             target.SetRoot(&root)?;
 
             let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
@@ -285,7 +282,7 @@ impl Gfx {
                 dwrite,
                 res,
                 dc: RefCell::new(None),
-                scene: Scene { _queue: queue, _compositor: compositor, bars, bar_brush, _target: target, visuals: [glass, content], fill_visual, fill, paths, _surface: surface, interop },
+                scene: Scene { _queue: queue, _compositor: compositor, root, _target: target, visuals: [glass, content], fill_visual, fill, paths, _surface: surface, interop },
                 brush,
                 cap,
                 formats: RefCell::new(HashMap::new()),
@@ -298,6 +295,8 @@ impl Gfx {
                 shape_key: Cell::new([f32::NAN; 11]),
                 layouts: RefCell::new(HashMap::new()),
                 bars_at: Cell::new(None),
+                bars: RefCell::new(None),
+                bars_on: Cell::new(false),
                 blur: RefCell::new(None),
             })
         }
@@ -314,6 +313,9 @@ impl Gfx {
             v.SetSize(size)?;
         }
         self.scene.fill_visual.SetSize(size)?;
+        if let Some(b) = self.bars.borrow().as_ref() {
+            b.visual.SetSize(size)?;
+        }
         Ok(())
     }
 
@@ -668,23 +670,81 @@ impl Gfx {
         Some(l)
     }
 
-    /// Show/position the compositor-animated bars (DIP rect: x, centre y, height, opacity) or hide them.
+    /// Show/position the equaliser (DIP rect: x, centre y, height, opacity) or hide it.
     pub fn apply_bars(&self, scale: f32) {
         let want = self.bars_at.take();
-        for (i, v) in self.scene.bars.iter().enumerate() {
-            let _ = match want {
-                Some(([x, cy, h, op], c)) => (|| -> Result<()> {
-                    let (bw, bh) = (3.2 * scale, h * scale);
-                    v.SetSize(WVec2 { X: bw, Y: bh })?;
-                    v.SetCenterPoint(windows_numerics::Vector3 { X: bw / 2.0, Y: bh / 2.0, Z: 0.0 })?;
-                    v.SetOffset(windows_numerics::Vector3 { X: (x + i as f32 * 6.0) * scale, Y: cy * scale - bh / 2.0, Z: 0.0 })?;
-                    v.SetOpacity(op)?;
-                    v.SetIsVisible(op > 0.01)?;
-                    self.scene.bar_brush.SetColor(color(c))
-                })(),
-                None => v.SetIsVisible(false),
-            };
+        let mut slot = self.bars.borrow_mut();
+        let Some(([x, cy, h, op], c)) = want else {
+            if let Some(b) = slot.as_ref() {
+                let _ = b.visual.SetIsVisible(false);
+            }
+            self.bars_on.set(false);
+            return;
+        };
+        if slot.is_none() {
+            *slot = self.make_bars().ok();
         }
+        let Some(b) = slot.as_ref() else { return };
+        let _ = (|| -> Result<()> {
+            // Whole device pixels: crisp edges at any scale.
+            let bw = (3.0 * scale).round().max(2.0);
+            let step = (6.0 * scale).round();
+            let full = (h * scale).round();
+            let (x0, cyp) = ((x * scale).round(), (cy * scale).round());
+            let fresh = b.dims.get() != (bw, full);
+            for (i, (g, sh)) in b.geos.iter().zip(&b.shapes).enumerate() {
+                sh.SetOffset(WVec2 { X: x0 + i as f32 * step, Y: cyp })?;
+                if fresh {
+                    g.SetCornerRadius(WVec2 { X: bw / 2.0, Y: bw / 2.0 })?;
+                    g.SetSize(WVec2 { X: bw, Y: bw })?;
+                }
+            }
+            b.dims.set((bw, full));
+            b.visual.SetOpacity(op)?;
+            b.visual.SetIsVisible(op > 0.01)?;
+            b.brush.SetColor(color(c))
+        })();
+        self.bars_on.set(op > 0.01);
+    }
+
+    /// Bar heights (0 = a dot, 1 = full), eased by the compositor over `ms`.
+    pub fn bar_levels(&self, levels: &[f32; 5], ms: u32) {
+        let slot = self.bars.borrow();
+        let Some(b) = slot.as_ref() else { return };
+        let (bw, full) = b.dims.get();
+        let _ = (|| -> Result<()> {
+            for (g, l) in b.geos.iter().zip(levels) {
+                let a = self.scene._compositor.CreateVector2KeyFrameAnimation()?;
+                a.InsertKeyFrameWithEasingFunction(1.0, WVec2 { X: bw, Y: bw + (full - bw).max(0.0) * l.clamp(0.0, 1.0) }, &b.ease)?;
+                a.SetDuration(windows::Foundation::TimeSpan { Duration: ms as i64 * 10_000 })?;
+                g.StartAnimation(&HSTRING::from("Size"), &a)?;
+            }
+            Ok(())
+        })();
+    }
+
+    fn make_bars(&self) -> Result<Bars> {
+        let comp = &self.scene._compositor;
+        let visual = comp.CreateShapeVisual()?;
+        let (w, h) = self.px.get();
+        visual.SetSize(WVec2 { X: w as f32, Y: h as f32 })?;
+        let brush = comp.CreateColorBrushWithColor(Color { A: 255, R: 255, G: 255, B: 255 })?;
+        // Each bar stays centred on its line as it grows: offset = -height / 2, kept by DWM.
+        let centre = comp.CreateExpressionAnimationWithExpression(&HSTRING::from("Vector2(0, -this.Target.Size.Y * 0.5)"))?;
+        let (mut geos, mut shapes) = (Vec::new(), Vec::new());
+        for _ in 0..5 {
+            let g = comp.CreateRoundedRectangleGeometry()?;
+            g.StartAnimation(&HSTRING::from("Offset"), &centre)?;
+            let sh = comp.CreateSpriteShapeWithGeometry(&g)?;
+            sh.SetFillBrush(&brush)?;
+            visual.Shapes()?.Append(&sh)?;
+            geos.push(g);
+            shapes.push(sh);
+        }
+        visual.SetIsVisible(false)?;
+        self.scene.root.Children()?.InsertAtTop(&visual)?;
+        let ease: CompositionEasingFunction = comp.CreateLinearEasingFunction()?.cast()?;
+        Ok(Bars { visual, geos, shapes, brush, ease, dims: Cell::new((0.0, 0.0)) })
     }
 
     #[allow(clippy::too_many_arguments)]

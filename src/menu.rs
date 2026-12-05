@@ -52,10 +52,15 @@ struct Menu {
     done: Option<u32>, // Some(id) once chosen (0 = dismissed)
     active: bool,      // has had focus (then losing it dismisses)
     last: Instant,
+    /// The corner at the cursor (DIPs): the menu grows out of it.
+    origin: (f32, f32),
 }
 
 thread_local! {
     static MENU: RefCell<Option<Menu>> = const { RefCell::new(None) };
+    /// The last menu's window and graphics, hidden and reused: opening is then just a move and
+    /// a redraw (no window, composition target or text setup on the click path).
+    static SPARE: RefCell<Option<(HWND, HWND, Gfx, f32)>> = const { RefCell::new(None) };
 }
 
 /// The open menu's window, for the low-level hooks (they run on this same thread).
@@ -144,43 +149,66 @@ pub fn show_at(owner: HWND, entries: Vec<Entry>, pt: POINT) -> u32 {
         let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
         let _ = GetMonitorInfoW(mon, &mut mi);
         let wa = mi.rcWork;
-        let x = if pt.x + pw > wa.right { (pt.x - pw).max(wa.left) } else { pt.x };
-        let y = if pt.y + ph > wa.bottom { (pt.y - ph).max(wa.top) } else { pt.y };
-        let Ok(hwnd) = CreateWindowExW(
-            WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP,
-            class,
-            w!("Islet menu"),
-            WS_POPUP,
-            x,
-            y,
-            pw,
-            ph,
-            Some(owner),
-            None,
-            Some(inst.into()),
-            None,
-        ) else {
-            return 0;
-        };
-        // Real acrylic + Windows 11's rounded corners and soft shadow.
-        let dark = windows::core::BOOL(1);
-        let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);
-        let backdrop = DWMSBT_TRANSIENTWINDOW;
-        let _ = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop as *const _ as _, 4);
-        let round = DWMWCP_ROUND;
-        let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as _, 4);
-        let _ = DwmExtendFrameIntoClientArea(hwnd, &MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 });
-        let Ok(gfx) = Gfx::new(hwnd, pw as u32, ph as u32) else {
-            let _ = DestroyWindow(hwnd);
-            return 0;
+        let left = pt.x + pw > wa.right;
+        let up = pt.y + ph > wa.bottom;
+        let x = if left { (pt.x - pw).max(wa.left) } else { pt.x };
+        let y = if up { (pt.y - ph).max(wa.top) } else { pt.y };
+        let origin = (if left { W } else { 0.0 }, if up { h } else { 0.0 });
+        let spare = SPARE.with(|s| s.borrow_mut().take()).filter(|(_, o, _, sc)| *o == owner && *sc == scale);
+        let (hwnd, gfx) = match spare {
+            Some((hwnd, _, gfx, _)) => {
+                let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, pw, ph, SWP_NOACTIVATE);
+                if gfx.resize(pw as u32, ph as u32).is_err() {
+                    let _ = DestroyWindow(hwnd);
+                    return 0;
+                }
+                (hwnd, gfx)
+            }
+            None => {
+                let Ok(hwnd) = CreateWindowExW(
+                    WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP,
+                    class,
+                    w!("Islet menu"),
+                    WS_POPUP,
+                    x,
+                    y,
+                    pw,
+                    ph,
+                    Some(owner),
+                    None,
+                    Some(inst.into()),
+                    None,
+                ) else {
+                    return 0;
+                };
+                // Real acrylic + Windows 11's rounded corners and soft shadow.
+                let dark = windows::core::BOOL(1);
+                let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);
+                let backdrop = DWMSBT_TRANSIENTWINDOW;
+                let _ = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop as *const _ as _, 4);
+                let round = DWMWCP_ROUND;
+                let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as _, 4);
+                let _ = DwmExtendFrameIntoClientArea(hwnd, &MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 });
+                let Ok(gfx) = Gfx::new(hwnd, pw as u32, ph as u32) else {
+                    let _ = DestroyWindow(hwnd);
+                    return 0;
+                };
+                (hwnd, gfx)
+            }
         };
         let first = entries.iter().position(|e| matches!(e, Entry::Item { enabled: true, .. }));
         let mut appear = Spring::new(0.0, 0.002);
-        appear.to(1.0, anim::spring(0.16, 0.12));
+        appear.to(1.0, anim::spring(0.14, 0.1));
         MENU.with(|m| {
-            *m.borrow_mut() = Some(Menu { hwnd, gfx, scale, entries, hot: None, glow: Spring::new(first.unwrap_or(0) as f32, 0.002), appear, done: None, active: false, last: Instant::now() })
+            *m.borrow_mut() = Some(Menu { hwnd, gfx, scale, entries, hot: None, glow: Spring::new(first.unwrap_or(0) as f32, 0.002), appear, done: None, active: false, last: Instant::now(), origin })
         });
-        let _ = ShowWindow(hwnd, SW_SHOW);
+        // First frame drawn before the window shows: no empty acrylic flash.
+        MENU.with(|m| {
+            if let Some(m) = m.borrow_mut().as_mut() {
+                frame(m);
+            }
+        });
+        let _ = ShowWindow(hwnd, SW_SHOWNA);
         let _ = SetForegroundWindow(hwnd);
         let _ = SetFocus(Some(hwnd));
         SetCapture(hwnd); // clicks anywhere come here first: outside = dismiss
@@ -214,8 +242,11 @@ pub fn show_at(owner: HWND, entries: Vec<Entry>, pt: POINT) -> u32 {
                     }
                     crate::gfx::wait_vblank();
                 }
-                MENU.with(|m| m.borrow_mut().take());
-                let _ = DestroyWindow(hwnd);
+                // Hide and keep the window for next time (destroyed with the app).
+                let _ = ShowWindow(hwnd, SW_HIDE);
+                if let Some(m) = MENU.with(|m| m.borrow_mut().take()) {
+                    SPARE.with(|s| *s.borrow_mut() = Some((hwnd, owner, m.gfx, m.scale)));
+                }
                 return id;
             }
             if MENU.with(|m| m.borrow_mut().as_mut().is_some_and(frame)) {
@@ -270,8 +301,8 @@ fn draw(m: &Menu) {
     let (ys, h) = layout(&m.entries);
     let a = m.appear.value.clamp(0.0, 1.0);
     g.alpha.set(a);
-    // Spring in from the corner nearest the cursor: a slight grow, like iOS context menus.
-    let base = g.push_xf(0.94 + 0.06 * a, 0.0, 0.0, 0.0, 0.0);
+    // Grow out of the corner at the cursor, like iOS and macOS context menus.
+    let base = g.push_xf(0.92 + 0.08 * a, m.origin.0, m.origin.1, 0.0, 0.0);
     if let Some(geo) = g
         .geometry(|k| unsafe {
             use windows::Win32::Graphics::Direct2D::Common::*;

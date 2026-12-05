@@ -167,7 +167,7 @@ impl App {
 
     /// Secondary activities shown as chips beside the primary one (at most two).
     pub fn chips(&self) -> Vec<Live> {
-        // Open, peeking or closing: the bubbles merge back into the notch.
+        // Open, peeking or closing: only the primary activity.
         if self.expanded || self.peek.is_some() || self.preview_step > 0 || self.hold_shell.is_some() {
             return Vec::new();
         }
@@ -181,8 +181,10 @@ impl App {
         if self.preview_step > 0 {
             return if self.companion_state().1 { (176.0, BAR_H) } else { (150.0, BAR_H - 2.0) };
         }
-        // Secondary activities split off as bubbles beside the notch: they don't widen it.
+        // Secondary activities sit inside the notch at its right end: they widen it.
         if let Some(l) = self.live().first() {
+            let n = self.chips().len();
+            let room = crate::ui::chip_room([(n > 0) as u8 as f32, (n > 1) as u8 as f32]);
             let (w, h) = match l {
                 Live::Transfer => (380.0, 36.0),
                 Live::Run | Live::Download => (320.0, BAR_H + 2.0),
@@ -191,7 +193,7 @@ impl App {
                 Live::Lyric => (460.0, BAR_H + 4.0), // split: art | sung line | waveform
                 Live::Game => (204.0, BAR_H),
             };
-            return (w, h);
+            return (w + room, h);
         }
         if self.waving {
             return (176.0, BAR_H);

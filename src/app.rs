@@ -67,6 +67,9 @@ const T_NOTE_SAVE: usize = 22;
 const T_CONFIRM: usize = 23;
 /// Developer page: refresh the listening servers while it's open.
 const T_SERVERS: usize = 24;
+/// Equaliser: read the output level while the bars are on screen.
+const T_METER: usize = 25;
+const METER_MS: u32 = 40;
 /// Collapse: how long content gets to leave before the shell follows (reference: ~90–120 ms).
 const SHELL_DELAY: std::time::Duration = std::time::Duration::from_millis(45);
 /// Media key reserved for the lyrics preview (never produced by a real session).
@@ -718,6 +721,10 @@ pub struct App {
     pub lyrics_on: bool,
     lyrics_key: u64,
     audio: Option<sys::Audio>,
+    /// Equaliser bar levels (0..1), their noise seed, and whether the level meter runs.
+    eq: [f32; 5],
+    eq_seed: u32,
+    meter_on: bool,
     pub volume: f32,
     pub muted: bool,
     pub brightness: f32,
@@ -977,6 +984,9 @@ impl App {
             lyrics_on: false,
             lyrics_key: 0,
             audio: None,
+            eq: [0.0; 5],
+            eq_seed: 0x9E37_79B9,
+            meter_on: false,
             volume: 0.0,
             muted: false,
             brightness: 0.0,
@@ -1558,7 +1568,7 @@ impl App {
         } else {
             (anim::COLLAPSE, anim::COLLAPSE)
         };
-        // Bubbles: secondary activities split off with the alert spring, merge back without bounce.
+        // Chips: secondary activities grow in with the alert spring, leave without bounce.
         let chips = self.chips();
         for i in 0..2 {
             match chips.get(i) {
@@ -1612,10 +1622,8 @@ impl App {
         };
         let w = (w + FLARE * 2.0 + 2.0).min(MAX_W);
         let h = (h + 1.0).min(MAX_H);
-        // Bubbles extend the region to the right only (never a dead strip on the left).
-        let ext = self.bubble_extent(exact);
         let s = self.scale;
-        let rect = (((CX - w / 2.0) * s).floor() as i32, 0, ((CX + w / 2.0 + ext).min(MAX_W) * s).ceil() as i32, (h * s).ceil() as i32);
+        let rect = (((CX - w / 2.0) * s).floor() as i32, 0, ((CX + w / 2.0) * s).ceil() as i32, (h * s).ceil() as i32);
         if rect == self.region {
             return;
         }
@@ -1632,34 +1640,14 @@ impl App {
 
     pub fn shape_rect(&self) -> [f32; 4] {
         let w = self.w.value;
-        [CX - w / 2.0 - FLARE + self.wobble.value, 0.0, w + FLARE * 2.0 + self.bubble_extent(false), self.h.value]
+        [CX - w / 2.0 - FLARE + self.wobble.value, 0.0, w + FLARE * 2.0, self.h.value]
     }
 
-    /// How far the bubbles reach right of the notch: where they're going (`settled`) or the
-    /// larger of that and where they are now.
-    pub fn bubble_extent(&self, settled: bool) -> f32 {
-        let h = if settled { self.h.target } else { self.h.value.max(self.h.target) };
-        let x1 = 0.0;
-        (0..2)
-            .map(|i| {
-                let s = if settled { self.split[i].target } else { self.split[i].value.max(self.split[i].target) };
-                if s < 0.01 {
-                    return 0.0;
-                }
-                let (cx, _, r) = crate::ui::bubble(x1, h, i, s.max(0.0));
-                (cx + r + 2.0).max(0.0)
-            })
-            .fold(0.0, f32::max)
-    }
-
-    /// Which bubble (if any) is at x (DIPs in the window), for a click on the closed notch.
-    fn bubble_at(&self, x: f32) -> Option<usize> {
-        let x1 = CX + self.w.value / 2.0 + self.wobble.value;
-        (0..2).find(|&i| {
-            let s = self.split[i].value;
-            let (cx, _, r) = crate::ui::bubble(x1, self.h.value, i, s);
-            s > 0.6 && (x - cx).abs() <= r + 3.0
-        })
+    /// Which activity chip (if any) is at x (DIPs in the window), for a click on the closed notch.
+    fn chip_at(&self, x: f32) -> Option<usize> {
+        let x_end = CX + self.w.value / 2.0 + self.wobble.value;
+        let room = crate::ui::chip_room([self.split[0].value, self.split[1].value]);
+        (0..2).find(|&i| self.split[i].value > 0.6 && (x - crate::ui::chip_center(x_end, room, i)).abs() <= crate::ui::CHIP_STEP / 2.0)
     }
 
     // ---------------- frame loop ----------------
@@ -1783,6 +1771,19 @@ impl App {
         let t0 = Instant::now();
         if !self.hidden && crate::ui::draw(self) && self.gfx.end().is_err() {
             self.recover_device();
+        }
+        // The level meter runs only while the equaliser is visible.
+        let bars = self.gfx.bars_on.get() && !self.hidden;
+        if bars != self.meter_on {
+            self.meter_on = bars;
+            unsafe {
+                if bars {
+                    SetTimer(Some(self.hwnd), T_METER, METER_MS, None);
+                } else {
+                    let _ = KillTimer(Some(self.hwnd), T_METER);
+                    self.eq = [0.0; 5];
+                }
+            }
         }
         trace_frame(dt, t0.elapsed().as_secs_f32(), self.h.value, moving);
         trace_slow(0xFFFF, (self.hidden as usize) * 2 + moving as usize, 0.0); // frames, by (hidden, moving)
@@ -2593,7 +2594,8 @@ impl App {
             self.on_fullscreen(fs);
             self.retarget();
         }
-        if !fs {
+        // Not while a menu is open: the notch would jump above it (owned or another app's).
+        if !fs && !crate::menu::is_open() && !crate::tray::menu_active() {
             // Re-assert topmost (another topmost window may have come above us). No-op moves
             // still make Windows synthesize mouse moves under the cursor, so skip when unneeded.
             unsafe {
@@ -2757,8 +2759,9 @@ impl App {
         let y = ((lp.0 >> 16) & 0xffff) as i16 as f32 / self.scale;
         let act @ Act::Tray(i) = self.hit(x, y)? else { return None };
         let (name, exe, _) = self.tray.get(i as usize)?;
-        let [left, top, _, height] = self.hit_rect(act)?;
-        let anchor = POINT { x: (left * self.scale).round() as i32, y: ((top + height + 4.0) * self.scale).round() as i32 };
+        let [left, ..] = self.hit_rect(act)?;
+        // Just below the notch, never over it: the menu belongs to another app's window.
+        let anchor = POINT { x: (left * self.scale).round() as i32, y: ((self.h.target + 6.0) * self.scale).round() as i32 };
         Some((name.clone(), exe.clone(), anchor))
     }
 
@@ -3249,8 +3252,8 @@ impl App {
             }
             WM_LBUTTONDOWN => {
                 if !self.expanded {
-                    // A bubble opens its own activity's page.
-                    if let Some(p) = self.bubble_at(x).and_then(|i| self.bubble_live[i]).map(|l| l.page().unwrap_or(self.run_page())) {
+                    // A chip opens its own activity's page.
+                    if let Some(p) = self.chip_at(x).and_then(|i| self.bubble_live[i]).map(|l| l.page().unwrap_or(self.run_page())) {
                         self.peek = None;
                         self.page = p;
                         self.expand_to = Some(p);
@@ -4038,6 +4041,11 @@ impl App {
 
     fn on_timer(&mut self, id: usize) {
         match id {
+            T_METER => {
+                let peak = self.audio.as_ref().map_or(0.0, |a| a.peak());
+                self.eq = eq_step(self.eq, peak, &mut self.eq_seed);
+                self.gfx.bar_levels(&self.eq, METER_MS + 15);
+            }
             T_HOVER => {
                 unsafe {
                     let _ = KillTimer(Some(self.hwnd), T_HOVER);
@@ -4316,6 +4324,24 @@ impl App {
     }
 }
 
+/// One equaliser step from the output's peak level: a centre-weighted spread with a little
+/// noise per bar, fast to rise and slower to fall (like a VU meter), resting as dots in silence.
+fn eq_step(prev: [f32; 5], peak: f32, seed: &mut u32) -> [f32; 5] {
+    const SHAPE: [f32; 5] = [0.62, 0.9, 1.0, 0.84, 0.58];
+    // Perceptual: quiet music still moves the bars; 0.02 and below is silence.
+    let v = ((peak - 0.02).max(0.0) / 0.98).powf(0.55);
+    let mut out = prev;
+    for (i, o) in out.iter_mut().enumerate() {
+        *seed ^= *seed << 13;
+        *seed ^= *seed >> 17;
+        *seed ^= *seed << 5;
+        let noise = 0.7 + 0.6 * (*seed % 1000) as f32 / 1000.0;
+        let t = (v * SHAPE[i] * noise).min(1.0);
+        *o += (t - *o) * if t > *o { 0.75 } else { 0.3 };
+    }
+    out
+}
+
 /// Crop an icon to its visible pixels (plus a 1 px margin): app logos often sit small inside a
 /// large transparent canvas, and would draw as a tiny dot. Premultiplied BGRA, row-major.
 fn trim_alpha(w: u32, h: u32, px: &[u8]) -> (u32, u32, Vec<u8>) {
@@ -4352,6 +4378,24 @@ fn monitor_scale(mon: HMONITOR) -> f32 {
 /// user's data by pointing %APPDATA% at a temp folder.
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn equaliser_follows_the_level() {
+        let mut seed = 7;
+        let mut eq = [0.0; 5];
+        for _ in 0..10 {
+            eq = super::eq_step(eq, 0.8, &mut seed);
+        }
+        assert!(eq.iter().all(|v| *v > 0.3 && *v <= 1.0), "loud music lifts every bar: {eq:?}");
+        assert!(eq[2] > eq[0] * 0.8, "centre-weighted: {eq:?}");
+        let loud = eq;
+        eq = super::eq_step(eq, 0.0, &mut seed);
+        assert!(eq.iter().zip(loud).all(|(a, b)| *a < b && *a > b * 0.5), "falls, but not at once: {eq:?}");
+        for _ in 0..40 {
+            eq = super::eq_step(eq, 0.0, &mut seed);
+        }
+        assert!(eq.iter().all(|v| *v < 0.01), "silence rests as dots: {eq:?}");
+    }
+
     #[test]
     fn icons_lose_their_empty_margins() {
         // 16x16 canvas with a 4x4 opaque square at (6..10, 6..10).
@@ -4634,30 +4678,30 @@ mod tests {
         assert_eq!(a.shelf_x.target, 0.0);
         a.store.shelf.clear();
 
-        // Minimal presentation: a second activity splits off as a bubble beside the closed
-        // notch, the click region grows to the right to cover it (never to the left), a click
-        // on it opens its page, and it merges back when the notch opens.
+        // A second activity sits inside the closed notch as a chip: the pill (and its click
+        // region) widens, a click on the chip opens its page, and it leaves when the notch opens.
         a.collapse();
         a.runs.clear(); // the Packages page started a real WinGet check above
         settle(&mut a);
-        let before = a.region;
         a.focus.toggle(&a.store.focus.clone(), now_ms());
+        a.retarget();
+        settle(&mut a);
+        let alone = a.w.target;
         a.stopwatch.toggle(Instant::now());
         a.retarget();
         settle(&mut a);
         assert_eq!(a.chips(), vec![Live::Stopwatch]);
-        assert!(a.split[0].value > 0.99, "bubble detached");
-        assert!(a.region.2 > before.2 + (a.h.value * a.scale) as i32, "region covers the bubble: {:?} vs {before:?}", a.region);
-        let pill_left = ((CX - a.w.target / 2.0 - FLARE - 1.0) * a.scale).floor() as i32;
-        assert!(a.region.0 >= pill_left - 1, "no dead strip left of the notch: {:?} vs {pill_left}", a.region);
-        let x1 = CX + a.w.value / 2.0;
-        let (bx, _, _) = crate::ui::bubble(x1, a.h.value, 0, 1.0);
-        assert_eq!(a.bubble_at(bx), Some(0));
-        assert_eq!(a.bubble_at(CX), None);
+        assert!(a.split[0].value > 0.99, "chip shown");
+        assert!((a.w.target - alone - crate::ui::chip_room([1.0, 0.0])).abs() < 0.5, "the pill makes room: {} vs {alone}", a.w.target);
+        let x_end = CX + a.w.value / 2.0;
+        let cx = crate::ui::chip_center(x_end, crate::ui::chip_room([1.0, 0.0]), 0);
+        assert!(((cx * a.scale) as i32) < a.region.2, "the chip is inside the click region");
+        assert_eq!(a.chip_at(cx), Some(0));
+        assert_eq!(a.chip_at(CX), None);
         a.expand_to = Some(Page::Focus);
         a.expand();
         assert_eq!(a.page, Page::Focus);
-        assert!(a.chips().is_empty() && a.split[0].target == 0.0, "bubbles merge back when open");
+        assert!(a.chips().is_empty() && a.split[0].target == 0.0, "chips leave when open");
         a.collapse();
         a.focus.reset();
         a.stopwatch.reset();
