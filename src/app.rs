@@ -221,7 +221,7 @@ pub struct QsAsk {
     pub texts: Vec<String>,
 }
 
-/// WM_COPYDATA tag: a second `islet.exe --send <files>` (Explorer's Send to) hands over its files.
+/// WM_COPYDATA tag: a second `perch.exe --send <files>` (Explorer's Send to) hands over its files.
 pub const COPYDATA_SEND: usize = 0x51534E44; // "QSND"
 
 /// LocalSend's (single) outgoing transfer in `xfers`; Quick Share ids count up from 1.
@@ -2993,8 +2993,7 @@ impl App {
             12 => s.companion = !s.companion,
             13 => s.minimal = !s.minimal,
             5 => {
-                if let Some(d) = std::env::var_os("APPDATA") {
-                    let dir = std::path::PathBuf::from(d).join("Islet");
+                if let Some(dir) = crate::store::data_dir() {
                     let _ = std::fs::create_dir_all(&dir);
                     sys::open_path(&dir.to_string_lossy());
                 }

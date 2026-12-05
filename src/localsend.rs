@@ -61,7 +61,7 @@ pub struct Identity {
 /// Load the saved certificate (key DPAPI-encrypted) or create one.
 fn identity(alias: &str) -> Option<Identity> {
     #[cfg(not(test))]
-    let path = std::path::PathBuf::from(std::env::var_os("APPDATA")?).join("Islet").join("localsend.json");
+    let path = crate::store::data_dir()?.join("localsend.json");
     #[cfg(test)]
     let path = std::env::temp_dir().join("islet-localsend-test").join("localsend.json");
     let saved = std::fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());

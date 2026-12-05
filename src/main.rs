@@ -334,10 +334,11 @@ fn main() {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = OleInitialize(None); // STA: COM + OLE drag & drop
     }
-    // A crash leaves one line in %APPDATA%\\Islet\\crash.log (never sent anywhere).
+    sys::migrate_from_islet();
+    // A crash leaves one line in %APPDATA%\\Perch\\crash.log (never sent anywhere).
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        if let Some(dir) = std::env::var_os("APPDATA").map(|d| std::path::PathBuf::from(d).join("Islet")) {
+        if let Some(dir) = store::data_dir() {
             use std::io::Write;
             let _ = std::fs::create_dir_all(&dir);
             let path = dir.join("crash.log");

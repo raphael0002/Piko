@@ -431,7 +431,22 @@ pub struct Store {
 }
 
 fn path() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("APPDATA")?).join("Islet").join("state.json"))
+    Some(data_dir()?.join("state.json"))
+}
+
+/// `%APPDATA%\Perch`. The first call moves an older `%APPDATA%\Islet` there (the app's
+/// former name); if that move fails (a file still open) the old folder keeps being used.
+pub fn data_dir() -> Option<PathBuf> {
+    static DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let base = PathBuf::from(std::env::var_os("APPDATA")?);
+        let (new, old) = (base.join("Perch"), base.join("Islet"));
+        if !new.exists() && old.is_dir() && std::fs::rename(&old, &new).is_err() {
+            return Some(old);
+        }
+        Some(new)
+    })
+    .clone()
 }
 
 impl Store {

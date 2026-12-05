@@ -67,7 +67,7 @@ Install Rust with the MSVC toolchain and Visual Studio Build Tools with the Desk
 
 ```powershell
 cargo build --release --locked
-.\target\release\islet.exe
+.\target\release\perch.exe
 ```
 
 ### Android companion

@@ -135,7 +135,7 @@ pub fn open_apps() -> Vec<String> {
             if visible && !tool && !owned {
                 if let Some(p) = sys::window_exe(h) {
                     let l = p.to_lowercase();
-                    let shell = ["\\explorer.exe", "\\islet.exe", "applicationframehost.exe", "\\textinputhost.exe", "\\shellexperiencehost.exe", "\\searchhost.exe", "\\startmenuexperiencehost.exe"].iter().any(|s| l.ends_with(s));
+                    let shell = ["\\explorer.exe", "\\perch.exe", "\\islet.exe", "applicationframehost.exe", "\\textinputhost.exe", "\\shellexperiencehost.exe", "\\searchhost.exe", "\\startmenuexperiencehost.exe"].iter().any(|s| l.ends_with(s));
                     if !shell && !out.iter().any(|x| x.eq_ignore_ascii_case(&p)) {
                         out.push(p);
                     }

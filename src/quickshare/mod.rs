@@ -73,7 +73,7 @@ pub fn trace(what: &str) {
     if std::env::var_os("ISLET_QS_TRACE").is_none() {
         return;
     }
-    let Some(dir) = std::env::var_os("APPDATA").map(|d| std::path::PathBuf::from(d).join("Islet")) else { return };
+    let Some(dir) = crate::store::data_dir() else { return };
     use std::io::Write;
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("qs.log")) {
         let _ = writeln!(f, "{} {what}", crate::store::now_ms());

@@ -494,7 +494,7 @@ pub fn watch_screenshots() {
     watch_folder(dir, WM_APP_SHOT, is_image, false);
 }
 
-/// Explorer's right-click → Send to → "Quick Share (Islet)": a shortcut to `islet.exe --send`
+/// Explorer's right-click → Send to → "Quick Share (Perch)": a shortcut to `perch.exe --send`
 /// (Explorer appends the selected files). Toggles: returns whether it exists afterwards.
 pub fn toggle_send_to() -> bool {
     use windows::core::{Interface, HSTRING};
@@ -504,7 +504,7 @@ pub fn toggle_send_to() -> bool {
         SHGetKnownFolderPath(&FOLDERID_SendTo, KNOWN_FOLDER_FLAG(0), None).ok().map(|p| {
             let d = p.to_string().unwrap_or_default();
             windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as _));
-            std::path::PathBuf::from(d).join("Quick Share (Islet).lnk")
+            std::path::PathBuf::from(d).join(SEND_TO_LNK)
         })
     }) else {
         return false;
@@ -532,7 +532,7 @@ pub fn send_to_installed() -> bool {
         SHGetKnownFolderPath(&FOLDERID_SendTo, KNOWN_FOLDER_FLAG(0), None).ok().is_some_and(|p| {
             let d = p.to_string().unwrap_or_default();
             windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as _));
-            std::path::Path::new(&d).join("Quick Share (Islet).lnk").exists()
+            std::path::Path::new(&d).join(SEND_TO_LNK).exists()
         })
     }
 }
@@ -1010,9 +1010,37 @@ pub fn open_path(path: &str) {
 // ---------------- misc ----------------
 
 const RUN_KEY: PCWSTR = windows::core::w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+const RUN_VALUE: PCWSTR = windows::core::w!("Perch");
+const SEND_TO_LNK: &str = "Quick Share (Perch).lnk";
+
+/// One-time move from the app's former name (Islet): the start-with-Windows entry and the
+/// Send to shortcut are recreated for this exe; the data folder moves in `store::data_dir`.
+pub fn migrate_from_islet() {
+    let old_run = windows::core::w!("Islet");
+    unsafe {
+        if RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, old_run, RRF_RT_REG_SZ, None, None, None) == ERROR_SUCCESS {
+            let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, old_run);
+            set_autostart(true);
+        }
+    }
+    use windows::Win32::UI::Shell::{FOLDERID_SendTo, SHGetKnownFolderPath, KNOWN_FOLDER_FLAG};
+    let old_lnk = unsafe {
+        SHGetKnownFolderPath(&FOLDERID_SendTo, KNOWN_FOLDER_FLAG(0), None).ok().map(|p| {
+            let d = p.to_string().unwrap_or_default();
+            windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as _));
+            std::path::PathBuf::from(d).join("Quick Share (Islet).lnk")
+        })
+    };
+    if let Some(old) = old_lnk.filter(|p| p.exists()) {
+        let _ = std::fs::remove_file(&old);
+        if !send_to_installed() {
+            toggle_send_to();
+        }
+    }
+}
 
 pub fn autostart() -> bool {
-    unsafe { RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, windows::core::w!("Islet"), RRF_RT_REG_SZ, None, None, None) == ERROR_SUCCESS }
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, RUN_VALUE, RRF_RT_REG_SZ, None, None, None) == ERROR_SUCCESS }
 }
 
 pub fn set_autostart(on: bool) {
@@ -1020,9 +1048,9 @@ pub fn set_autostart(on: bool) {
         if on {
             let Ok(exe) = std::env::current_exe() else { return };
             let v: Vec<u16> = format!("\"{}\"", exe.display()).encode_utf16().chain(std::iter::once(0)).collect();
-            let _ = RegSetKeyValueW(HKEY_CURRENT_USER, RUN_KEY, windows::core::w!("Islet"), REG_SZ.0, Some(v.as_ptr().cast()), (v.len() * 2) as u32);
+            let _ = RegSetKeyValueW(HKEY_CURRENT_USER, RUN_KEY, RUN_VALUE, REG_SZ.0, Some(v.as_ptr().cast()), (v.len() * 2) as u32);
         } else {
-            let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, windows::core::w!("Islet"));
+            let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, RUN_VALUE);
         }
     }
 }

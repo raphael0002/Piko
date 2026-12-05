@@ -269,26 +269,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "islet"
-version = "0.1.0"
-dependencies = [
- "aes",
- "cbc",
- "embed-resource",
- "prost",
- "qrcodegen",
- "rcgen",
- "ring",
- "rustls",
- "serde",
- "serde_json",
- "windows",
- "windows-collections",
- "windows-core",
- "windows-numerics",
-]
-
-[[package]]
 name = "itertools"
 version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -394,6 +374,26 @@ checksum = "d354a98a3d1251555de99e8fdd8afda05573c31b82f59063a7b0a29b5527f120"
 dependencies = [
  "base64",
  "serde_core",
+]
+
+[[package]]
+name = "perch"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "cbc",
+ "embed-resource",
+ "prost",
+ "qrcodegen",
+ "rcgen",
+ "ring",
+ "rustls",
+ "serde",
+ "serde_json",
+ "windows",
+ "windows-collections",
+ "windows-core",
+ "windows-numerics",
 ]
 
 [[package]]

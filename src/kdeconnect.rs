@@ -75,7 +75,7 @@ fn post(e: Event) {
 /// Load (or create) this PC's device id and certificate; the key is DPAPI-encrypted.
 fn identity(name: &str) -> Option<(String, Identity)> {
     #[cfg(not(test))]
-    let path = std::path::PathBuf::from(std::env::var_os("APPDATA")?).join("Islet").join("kdeconnect.json");
+    let path = crate::store::data_dir()?.join("kdeconnect.json");
     #[cfg(test)]
     let path = std::env::temp_dir().join("islet-kde-test").join("kdeconnect.json");
     let saved = std::fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok());
