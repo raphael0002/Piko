@@ -298,10 +298,12 @@ fn material(a: &App, rev: f32, floating: bool) -> (Rgba, f32) {
 pub fn bubble(x1: f32, h: f32, i: usize, s: f32) -> (f32, f32, f32) {
     // Sized from the closed notch, never from a shell growing into a peek or page.
     let h = h.min(40.0);
-    let r = ((h - 6.0) / 2.0).max(6.0);
+    let full = ((h - 6.0) / 2.0).max(6.0);
     let gap = 9.0;
-    let home = x1 - r - 2.0;
-    let out = x1 + gap + r + i as f32 * (2.0 * r + gap);
+    let home = x1 - full - 2.0;
+    let out = x1 + gap + full + i as f32 * (2.0 * full + gap);
+    // It grows as it leaves and shrinks as it's absorbed, like a drop.
+    let r = full * (0.45 + 0.55 * s.clamp(0.0, 1.0));
     (home + (out - home) * s, h / 2.0, r)
 }
 
@@ -387,33 +389,45 @@ fn key_color(a: &App) -> Option<Rgba> {
 fn edges(a: &App, g: &Gfx, x0: f32, w: f32, h: f32, rev: f32, floating: bool, glass: f32) {
     let r = a.r.value;
     if a.high_contrast {
-        if let Some(o) = outline(g, 1.0, x0, w, h, r, floating) {
-            g.stroke_geom(&o, 3.0, WHITE);
+        if let Some(line) = side_line(g, x0, w, h, r, if floating { 0.0 } else { FLARE.min(h * 0.45) }, 1.25) {
+            g.stroke_geom(&line, 2.5, WHITE);
         }
         return;
     }
     if floating && glass > 0.01 {
-        if let Some(o) = outline(g, 1.0, x0, w, h, r, true) {
-            g.stroke_gradient(&o, 2.0, 0.0, h, hex(0xFFFFFF, 0.22), hex(0xFFFFFF, 0.02));
+        // Rim light: a hairline just inside the edge, bright on top, fading down.
+        if let Some(o) = outline(g, 1.0, x0 + 0.75, w - 1.5, h - 1.5, (r - 0.75).max(0.0), true) {
+            let o2 = g.push_xf(1.0, 0.0, 0.0, 0.0, 0.75);
+            g.stroke_gradient(&o, 1.0, 0.0, h * 0.7, hex(0xFFFFFF, 0.28), hex(0xFFFFFF, 0.0));
+            g.set_xf(o2);
         }
     }
     let k = (1.0 - rev * 2.5).clamp(0.0, 1.0) * a.cfade.value.clamp(0.0, 1.0);
     let Some(c) = key_color(a).filter(|_| k > 0.01 && !floating) else { return };
+    // Key line: a 1 DIP hairline just inside the sides and bottom, rising out of nothing at the
+    // shoulders (gradient), so there's no hard start and nothing for the content clip to cut.
     let f = FLARE.min(h * 0.45);
-    let r = r.min(h - f).min(w / 2.0).max(0.0);
-    let q = r * 0.448;
-    let x1 = x0 + w;
-    if let Some(line) = g.geometry(|s| unsafe {
-        s.BeginFigure(v2(x0, f), D2D1_FIGURE_BEGIN_HOLLOW);
-        s.AddLine(v2(x0, h - r));
-        s.AddBezier(&D2D1_BEZIER_SEGMENT { point1: v2(x0, h - q), point2: v2(x0 + q, h), point3: v2(x0 + r, h) });
-        s.AddLine(v2(x1 - r, h));
-        s.AddBezier(&D2D1_BEZIER_SEGMENT { point1: v2(x1 - q, h), point2: v2(x1, h - q), point3: v2(x1, h - r) });
-        s.AddLine(v2(x1, f));
-        s.EndFigure(D2D1_FIGURE_END_OPEN);
-    }) {
-        g.stroke_geom(&line, 2.0, with_alpha(c, 0.55 * k));
+    if let Some(line) = side_line(g, x0, w, h, r, f, 0.75) {
+        g.stroke_gradient(&line, 1.0, f, h, with_alpha(c, 0.0), with_alpha(c, 0.7 * k));
     }
+}
+
+/// The notch's sides and bottom (not its top, which melts into the screen edge), inset by `d`
+/// so a stroke of width 2·d sits entirely inside the shape.
+fn side_line(g: &Gfx, x0: f32, w: f32, h: f32, r: f32, top: f32, d: f32) -> Option<ID2D1PathGeometry> {
+    let f = FLARE.min(h * 0.45);
+    let r = (r.min(h - f).min(w / 2.0) - d).max(0.0);
+    let q = r * 0.448;
+    let (x0, x1, b) = (x0 + d, x0 + w - d, h - d);
+    g.geometry(|s| unsafe {
+        s.BeginFigure(v2(x0, top), D2D1_FIGURE_BEGIN_HOLLOW);
+        s.AddLine(v2(x0, b - r));
+        s.AddBezier(&D2D1_BEZIER_SEGMENT { point1: v2(x0, b - q), point2: v2(x0 + q, b), point3: v2(x0 + r, b) });
+        s.AddLine(v2(x1 - r, b));
+        s.AddBezier(&D2D1_BEZIER_SEGMENT { point1: v2(x1 - q, b), point2: v2(x1, b - q), point3: v2(x1, b - r) });
+        s.AddLine(v2(x1, top));
+        s.EndFigure(D2D1_FIGURE_END_OPEN);
+    })
 }
 
 /// Draw one frame. Returns false if the surface couldn't be opened.
@@ -451,14 +465,15 @@ pub fn draw(app: &mut App) -> bool {
                     g.alpha.set(ca);
                     g.blurred((1.0 - ca) * 6.0 * blur_ok(a), || compact(a, g, x0, w, h));
                 }
-                let ea = ((rev - 0.22) / 0.78).clamp(0.0, 1.0);
+                // Content follows the shell closely (reference: 30–80 ms behind), never an empty box.
+                let ea = ((rev - 0.08) / 0.92).clamp(0.0, 1.0);
                 if ea > 0.003 {
                     let e = smooth(ea);
                     let (tw, th) = a.page_size(a.page);
                     let l = CX - tw / 2.0;
                     // content.in: content follows the shell, scale 0.92 → 1 and blur 8 → 0.
                     let base = g.push_xf(0.92 + 0.08 * e, CX, 0.0, 0.0, -8.0 * (1.0 - e));
-                    let mut ui = Ui { a, g, hits: &mut hits, live: a.expanded && ea > 0.6, clip: None, tip: None, fade: Default::default() };
+                    let mut ui = Ui { a, g, hits: &mut hits, live: a.expanded && ea > 0.6, clip: None, tip: None, fade: Default::default(), layered: false, bounds: [l, 0.0, tw, th] };
                     g.blurred((1.0 - e) * 8.0 * blur_ok(a), || {
                         g.alpha.set(e);
                         ui.header(l, tw);
@@ -653,8 +668,8 @@ fn compact(a: &App, g: &Gfx, x0: f32, w: f32, h: f32) {
     for i in 0..2 {
         let s = a.split[i].value;
         if let (true, Some(l)) = (s > 0.05, a.bubble_live[i]) {
-            let (bx, by, _) = bubble(x1, h, i, s.min(1.0));
-            faded(g, ((s - 0.35) / 0.65).clamp(0.0, 1.0), || chip(a, g, l, bx, by));
+            let (bx, by, br) = bubble(x1, h, i, s.min(1.0));
+            faded(g, ((s - 0.5) / 0.5).clamp(0.0, 1.0), || chip(a, g, l, bx, by, br));
         }
     }
     privacy_dots(a, g, x0 + w, cy);
@@ -804,29 +819,33 @@ fn transfer_pill(a: &App, g: &Gfx, x0: f32, x1: f32, h: f32) {
     g.text(&right, x1 - 18.0 - rw, 0.0, rw, h, 11.5, MEDIUM, Align::Right, DIM);
 }
 
-/// A secondary activity as a small round chip: its icon, with a progress ring where it has one.
-fn chip(a: &App, g: &Gfx, l: Live, cx: f32, cy: f32) {
+/// A secondary activity inside its bubble (radius `r`): a thin progress ring where it has one,
+/// and its glyph in the activity colour. No filled disc: the bubble is the container.
+fn chip(a: &App, g: &Gfx, l: Live, cx: f32, cy: f32, r: f32) {
     let now = std::time::Instant::now();
+    let ring_r = r - 3.5;
     let (icon, col, ring) = match l {
         Live::Transfer => (ic::TRANSFER, BLUE, Some(a.level.value.clamp(0.0, 1.0))),
-        Live::Run => (ic::BOLT, CYAN, None),
+        Live::Run => (ic::PACKAGE, CYAN, None),
         Live::Download => (ic::DOWNLOAD, BLUE, None),
         Live::Timer => (ic::TIMER, YELLOW, Some(a.timer.progress(now))),
         Live::Focus => (ic::TIMER, if matches!(a.focus.phase, Phase::Short | Phase::Long) { GREEN } else { ORANGE }, Some(a.focus.progress(now_ms()))),
-        Live::Stopwatch => (ic::TIMER, CYAN, None),
+        // One lap of the ring per minute, like a second hand.
+        Live::Stopwatch => (ic::TIMER, CYAN, Some((a.stopwatch.elapsed(now) % 60_000) as f32 / 60_000.0)),
         Live::Meeting => (ic::VIDEO, GREEN, None),
         Live::Lyric | Live::Media => {
+            let s = (r - 2.5) * 2.0;
             match &a.art {
-                Some(img) => g.image(img, cx - 9.5, cy - 9.5, 19.0, 19.0, 5.0, 1.0),
+                Some(img) => g.image(img, cx - s / 2.0, cy - s / 2.0, s, s, s / 2.0, 1.0),
                 None => g.icon(ic::MUSIC, cx, cy, 11.0, DIM),
             }
             return;
         }
         Live::Game => (ic::GAME, GREEN, None),
     };
-    g.circle(cx, cy, 10.5, with_alpha(col, 0.16));
     if let Some(p) = ring {
-        g.arc(cx, cy, 10.5, 2.0, p, col);
+        g.stroke_circle(cx, cy, ring_r, 2.0, hex(0xFFFFFF, 0.14));
+        g.arc(cx, cy, ring_r, 2.0, p, col);
     }
     g.icon(icon, cx, cy, 10.0, col);
 }
@@ -987,9 +1006,13 @@ struct Ui<'a> {
     /// Visible part of a scrolling list: hits outside it don't count.
     clip: Option<[f32; 4]>,
     /// A tooltip to draw on top of everything: (text, centre x, top y).
-    tip: Option<(String, f32, f32)>,
-    /// The list being drawn in the current clip: (offset, max) for its edge fades.
+    tip: Option<(String, f32, f32, f32)>,
+    /// The list about to be drawn: (offset, max) for its edge fades, and whether its clip
+    /// pushed a fade layer.
     fade: std::cell::Cell<Option<(f32, f32)>>,
+    layered: bool,
+    /// The page's rectangle: tooltips stay inside it.
+    bounds: [f32; 4],
 }
 
 /// Button styles.
@@ -1024,26 +1047,25 @@ impl Ui<'_> {
         (self.a.hov(act), self.a.prs(act))
     }
 
-    /// Clip drawing and hits to a rect (a scrolling list's viewport).
+    /// Clip drawing and hits to a rect (a scrolling list's viewport). A list that just asked
+    /// for its offset (`scroll`) dissolves at an edge with more beyond it (opacity mask).
     fn push_clip(&mut self, r: [f32; 4]) {
         self.g.clip(r[0], r[1], r[2], r[3]);
         self.clip = Some(r);
+        self.layered = false;
+        if let Some((off, max)) = self.fade.take() {
+            let f = 22.0;
+            let top = (off / f).clamp(0.0, 1.0);
+            let bottom = ((max - off) / f).clamp(0.0, 1.0);
+            if top + bottom > 0.01 {
+                self.layered = self.g.push_fade(r[0], r[1], r[2], r[3], f, top, bottom);
+            }
+        }
     }
 
     fn pop_clip(&mut self) {
-        // Scroll-edge effect (One UI): content dissolves into the notch at an edge with more
-        // beyond it, instead of being cut off.
-        if let (Some((off, max)), Some([x, y, w, h])) = (self.fade.take(), self.clip) {
-            let bg = material(self.a, 1.0, self.a.store.settings.floating).0;
-            let bg = if bg[3] < 0.5 { [0.0, 0.0, 0.0, 0.0] } else { bg };
-            let clear = with_alpha(bg, 0.0);
-            let f = 18.0;
-            if off > 0.5 && bg[3] > 0.0 {
-                self.g.fill_rect_gradient(x, y, w, f, with_alpha(bg, (off / f).min(1.0)), clear);
-            }
-            if off < max - 0.5 && bg[3] > 0.0 {
-                self.g.fill_rect_gradient(x, y + h - f, w, f, clear, with_alpha(bg, ((max - off) / f).min(1.0)));
-            }
+        if std::mem::take(&mut self.layered) {
+            self.g.pop_layer();
         }
         self.g.unclip();
         self.clip = None;
@@ -1089,18 +1111,23 @@ impl Ui<'_> {
             self.g.circle(cx, cy, 15.0, hex(0xFFFFFF, 0.16));
         }
         self.round_button(cx, cy, 15.0, act, |g| g.icon(glyph, cx, cy, 14.0, c));
-        if hv > 0.6 && !tip.is_empty() {
-            self.tip = Some((tip.to_string(), cx, cy + 19.0));
+        // Tooltips after a short dwell (the hover spring ≈150 ms), not while passing over.
+        if hv > 0.97 && !tip.is_empty() {
+            self.tip = Some((tip.to_string(), cx, cy - 15.0, cy + 15.0));
         }
     }
 
+    /// The hovered control's tooltip, below it, or above it when there's no room below; always
+    /// fully inside the notch (horizontally clamped to the page with a margin).
     fn draw_tip(&mut self) {
-        let Some((t, cx, y)) = self.tip.take() else { return };
+        let Some((t, cx, top, bottom)) = self.tip.take() else { return };
         let g = self.g;
-        let w = g.measure(&t, 11.5, MEDIUM) + 18.0;
-        let x = cx - w / 2.0;
+        let [l, _, pw, ph] = self.bounds;
+        let w = (g.measure(&t, 11.5, MEDIUM) + 20.0).min(pw - 24.0);
+        let x = (cx - w / 2.0).clamp(l + 12.0, l + pw - 12.0 - w);
+        let y = if bottom + 4.0 + 24.0 <= ph - 8.0 { bottom + 4.0 } else { (top - 28.0).max(4.0) };
         g.fill_rrect(x, y, w, 24.0, 12.0, theme::POPOVER);
-        g.text(&t, x, y, w, 24.0, 11.5, MEDIUM, Align::Center, WHITE);
+        g.text(&t, x + 8.0, y, w - 16.0, 24.0, 11.5, MEDIUM, Align::Center, WHITE);
     }
 
     /// The standard action button (26 tall, pill). Destructive actions read "Confirm" once armed.
@@ -1264,9 +1291,9 @@ impl Ui<'_> {
         });
         self.hit([cx - 14.0, cy - 14.0, 28.0, 28.0], act);
         if armed {
-            self.tip = Some(("Click again to confirm".into(), cx, cy + 16.0));
-        } else if hv > 0.6 && !tip.is_empty() {
-            self.tip = Some((tip.to_string(), cx, cy + 16.0));
+            self.tip = Some(("Click again to confirm".into(), cx, cy - 13.0, cy + 13.0));
+        } else if hv > 0.97 && !tip.is_empty() {
+            self.tip = Some((tip.to_string(), cx, cy - 13.0, cy + 13.0));
         }
     }
 
@@ -1351,8 +1378,8 @@ impl Ui<'_> {
             let (cx, cy) = (x + 19.0, 28.0);
             scaled(g, 1.0 + 0.04 * hv - 0.1 * pr, cx, cy, || g.icon(theme::page_icon(*p), cx, cy, 15.0, c));
             self.hit([x, 12.0, 38.0, 32.0], act);
-            if hv > 0.6 {
-                self.tip = Some((p.label().into(), cx, 46.0));
+            if hv > 0.97 {
+                self.tip = Some((p.label().into(), cx, 12.0, 44.0));
             }
         }
         // More: every module. Showing a module that isn't a tab, it wears that module's icon.
@@ -1367,8 +1394,8 @@ impl Ui<'_> {
         let c = if off_tab { WHITE } else { mix(DIM, WHITE, hv * 0.6) };
         scaled(g, 1.0 + 0.04 * hv - 0.1 * pr, mx + 19.0, 28.0, || g.icon(glyph, mx + 19.0, 28.0, 15.0, c));
         self.hit([mx, 12.0, 38.0, 32.0], act);
-        if hv > 0.6 {
-            self.tip = Some((if off_tab { a.page.label() } else { "All modules" }.into(), mx + 19.0, 46.0));
+        if hv > 0.97 {
+            self.tip = Some((if off_tab { a.page.label() } else { "All modules" }.into(), mx + 19.0, 12.0, 44.0));
         }
 
         // Status and window actions share the same alignment on every page.

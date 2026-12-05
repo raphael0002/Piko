@@ -88,7 +88,7 @@ impl Ui<'_> {
         let hv2 = a.hov(act2);
         g.fill_rrect(ax, cy, aw, ch, 18.0, hex(0xFFFFFF, 0.06 + 0.05 * hv2));
         g.text("Automatic", ax + 16.0, cy + 12.0, aw - 80.0, 24.0, 14.0, SEMIBOLD, Align::Left, WHITE);
-        g.text("On while a game or video is full screen", ax + 16.0, cy + 36.0, aw - 80.0, 20.0, 11.5, MEDIUM, Align::Left, DIM);
+        g.text("On in full-screen apps", ax + 16.0, cy + 36.0, aw - 80.0, 20.0, 11.5, MEDIUM, Align::Left, DIM);
         // switch
         let (tx, ty) = (ax + aw - 58.0, cy + ch / 2.0 - 13.0);
         g.fill_rrect(tx, ty, 44.0, 26.0, 13.0, if auto { GREEN } else { hex(0xFFFFFF, 0.2) });

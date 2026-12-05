@@ -88,7 +88,7 @@ impl Ui<'_> {
         });
         self.hit([tx, ty, 76.0, th], act);
         if hv > 0.6 {
-            self.tip = Some((if missing { format!("Moved or deleted · {}", file_name(p)) } else { file_name(p).to_string() }, tx + 38.0, ty + th + 2.0));
+            self.tip = Some((if missing { format!("Moved or deleted · {}", file_name(p)) } else { file_name(p).to_string() }, tx + 38.0, ty, ty + th));
         }
         if hv > 0.01 {
             let (rx, ry) = (tx + 66.0, ty + 10.0);
@@ -131,14 +131,17 @@ impl Ui<'_> {
             return;
         };
         if let Some(qr) = &a.share_qr {
-            let (qx, full) = draw_qr(g, a.scale, qr, x + 6.0, y + h / 2.0, h - 12.0);
-            let tx = qx + full + 16.0;
-            let tw = x + w - tx - 12.0;
-            g.text("Scan with your phone", tx, y + 10.0, tw, 20.0, 14.0, SEMIBOLD, Align::Left, WHITE);
-            g.text("Opens the shelf and clipboard in the phone's browser. Same Wi-Fi, no app.", tx, y + 32.0, tw, 34.0, 11.5, MEDIUM, Align::Left, DIM);
+            let pad = 12.0;
+            let (qx, full) = draw_qr(g, a.scale, qr, x + pad, y + h / 2.0, h - pad * 2.0);
+            let tx = qx + full + 18.0;
+            let tw = x + w - tx - pad;
+            g.text("Scan with your phone", tx, y + pad, tw, 22.0, 14.0, SEMIBOLD, Align::Left, WHITE);
+            g.text("The shelf and clipboard open in its browser. Same Wi-Fi, no app.", tx, y + pad + 22.0, tw, 20.0, 12.0, MEDIUM, Align::Left, DIM);
+            // Bottom row: Stop on the left, the address beside it.
+            let by = y + h - pad - 26.0;
+            let bw = self.button(tx, by, "Stop sharing", None, Act::PhoneStop, Style::Danger);
             let host = url.trim_start_matches("http://").split('/').next().unwrap_or("");
-            g.text(host, tx, y + 70.0, tw, 16.0, 11.5, MEDIUM, Align::Left, FAINT);
-            self.button(tx, y + h - 36.0, "Stop sharing", None, Act::PhoneStop, Style::Danger);
+            g.text(host, tx + bw + 12.0, by, tw - bw - 12.0, 26.0, 11.5, MEDIUM, Align::Left, FAINT);
         }
     }
 

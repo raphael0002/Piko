@@ -274,7 +274,11 @@ impl App {
         let mut frequent: Vec<&crate::launcher::AppEntry> = self.apps.iter().filter(|a| uses.contains_key(&a.id) && !v.iter().any(|p| p.id == a.id)).collect();
         frequent.sort_by_key(|a| std::cmp::Reverse(uses.get(&a.id).copied().unwrap_or(0)));
         v.extend(frequent);
-        v.truncate(LAUNCHER_SLOTS);
+        // Then every other app A–Z, so the launcher is useful before you type (bounded, so icons
+        // are only fetched for what can be scrolled to).
+        let rest: Vec<&crate::launcher::AppEntry> = self.apps.iter().filter(|a| !v.iter().any(|p| p.id == a.id)).collect();
+        v.extend(rest);
+        v.truncate(LAUNCHER_SLOTS * 3);
         v
     }
 
@@ -756,7 +760,8 @@ impl App {
                         self.react(crate::face::Expr::Happy, 1600);
                     }
                 }
-                self.dl_seen.extend(snap.recent.iter().map(|d| d.path.clone()));
+                // Only what's in the folder now: bounded, and a re-downloaded file announces again.
+                self.dl_seen = snap.recent.iter().map(|d| d.path.clone()).collect();
                 // File icons for the list (shell thumbnails, once each).
                 let want: Vec<(u64, String)> = snap.recent.iter().map(|d| (path_key(&d.path), d.path.clone())).filter(|(k, _)| !self.thumbs.contains_key(k) && self.icon_req.insert(*k)).collect();
                 sys::spawn_thumbs(want);

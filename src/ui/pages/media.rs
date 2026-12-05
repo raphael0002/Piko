@@ -37,7 +37,7 @@ impl Ui<'_> {
             g.text(&label, cx, ly - 12.0, cw, 24.0, 11.5, SEMIBOLD, Align::Center, mix(DIM, WHITE, hv));
             self.hit([cx, ly - 12.0, cw, 24.0], act);
             if hv > 0.6 {
-                self.tip = Some((format!("Switch to {}", m.sessions[next].1), cx + cw / 2.0, ly + 14.0));
+                self.tip = Some((format!("Switch to {}", m.sessions[next].1), cx + cw / 2.0, ly - 12.0, ly + 12.0));
             }
             title_w = cx - tx - 8.0;
         }

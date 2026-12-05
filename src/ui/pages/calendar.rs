@@ -152,7 +152,9 @@ impl Ui<'_> {
             }
             let act = Act::Note(n.id);
             if *count > 1 {
-                g.fill_rrect(x + 8.0, y + 6.0, cw - 16.0, 46.0, 12.0, hex(0xFFFFFF, 0.035));
+                // More from this app: a thin tab peeking out below the card (never behind it,
+                // where it would show through the translucent card).
+                g.fill_rrect(x + 12.0, y + 46.0, cw - 24.0, 4.0, 2.0, hex(0xFFFFFF, 0.08));
             }
             let hv = self.row_bg([x, y, cw, 46.0], (!n.aumid.is_empty()).then_some(act), false);
             match a.note_icons.get(&n.id) {

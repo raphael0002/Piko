@@ -70,20 +70,22 @@ pub const INTERACTIVE: (f32, f32) = spring(0.15, 0.14);
 // Notch tokens (Dynamic Notch design reference): duration in seconds, bounce.
 /// `notch.expand`: idle → compact → expanded. Width runs a touch quicker so the island
 /// stretches sideways first (its overshoot is what the height squash answers).
-pub const EXPAND_W: (f32, f32) = spring(0.45, 0.18);
-pub const EXPAND: (f32, f32) = spring(0.50, 0.15);
+pub const EXPAND_W: (f32, f32) = spring(0.36, 0.16);
+pub const EXPAND: (f32, f32) = spring(0.40, 0.15);
 /// `notch.collapse`: any shrink back, no overshoot.
-pub const COLLAPSE: (f32, f32) = spring(0.40, 0.0);
+pub const COLLAPSE: (f32, f32) = spring(0.32, 0.0);
 /// `notch.alert`: an alert or a new live activity arrives (peeks, bubbles splitting off).
-pub const ALERT: (f32, f32) = spring(0.55, 0.30);
+pub const ALERT: (f32, f32) = spring(0.45, 0.26);
 /// `notch.hover`: hover grow / press feedback.
-pub const HOVER: (f32, f32) = spring(0.30, 0.20);
+pub const HOVER: (f32, f32) = spring(0.24, 0.18);
 pub const FADE: (f32, f32) = spring(0.26, 0.0);
 pub const SLOW_FADE: (f32, f32) = spring(0.42, 0.0);
 /// `content.in`: content follows the shell (scale 0.92 → 1, blur 8 → 0).
-pub const REVEAL: (f32, f32) = spring(0.35, 0.0);
+pub const REVEAL: (f32, f32) = spring(0.28, 0.0);
 /// `content.out`: content leaves before the shell shrinks.
-pub const CONTENT_OUT: (f32, f32) = spring(0.20, 0.0);
+pub const CONTENT_OUT: (f32, f32) = spring(0.15, 0.0);
+/// A bubble absorbed back into the notch: quick, no bounce, so it's gone before the shell grows.
+pub const MERGE: (f32, f32) = spring(0.16, 0.0);
 /// Volume/brightness bar: tracks the key repeat (~30 Hz) without lagging behind it.
 pub const LEVEL: (f32, f32) = spring(0.12, 0.0);
 pub const SCROLL: (f32, f32) = SMOOTH;
@@ -202,7 +204,7 @@ mod tests {
         assert_eq!(profiled_with(1, EXPAND), EXPAND);
         let (k, c) = profiled_with(0, EXPAND);
         let d = std::f32::consts::TAU / k.sqrt();
-        assert!((d - 0.50 * 0.82).abs() < 0.01, "snappy is shorter: {d}");
+        assert!((d - 0.40 * 0.82).abs() < 0.01, "snappy is shorter: {d}");
         let b = 1.0 - c * d / (2.0 * std::f32::consts::TAU);
         assert!((b - 0.15 * 0.55).abs() < 0.01, "and calmer: {b}");
         // Critically damped springs never gain bounce.
@@ -225,14 +227,15 @@ mod tests {
     }
 
     #[test]
-    fn tokens_match_the_reference() {
-        // notch.expand 0.50 / 0.15 → k 157.9, c 21.4 (reference table).
-        let (k, c) = EXPAND;
-        assert!((k - 157.9).abs() < 0.2 && (c - 21.4).abs() < 0.1, "{k} {c}");
-        let (k, c) = COLLAPSE;
-        assert!((k - 246.7).abs() < 0.2 && (c - 31.4).abs() < 0.1, "{k} {c}");
-        let (k, c) = ALERT;
-        assert!((k - 130.5).abs() < 0.2 && (c - 16.0).abs() < 0.1, "{k} {c}");
+    fn tokens_are_snappy() {
+        // Tuned shorter than the reference (0.50 / 0.40 / 0.55 s) for a desktop pointer, with the
+        // same character: a little bounce opening and on alerts, none closing.
+        let dur = |(k, _): (f32, f32)| std::f32::consts::TAU / k.sqrt();
+        let bounce = |p: (f32, f32)| 1.0 - p.1 * dur(p) / (2.0 * std::f32::consts::TAU);
+        assert!(dur(EXPAND) <= 0.41 && (0.1..0.2).contains(&bounce(EXPAND)));
+        assert!(dur(COLLAPSE) <= 0.33 && bounce(COLLAPSE).abs() < 0.01);
+        assert!(dur(ALERT) <= 0.46 && bounce(ALERT) > bounce(EXPAND));
+        assert!(dur(MERGE) < dur(COLLAPSE));
     }
 
     #[test]

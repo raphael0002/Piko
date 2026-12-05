@@ -18,7 +18,7 @@ impl Ui<'_> {
         }
         if items.is_empty() {
             return if q.trim().is_empty() {
-                self.empty(l, y0, w, vh, ic::APPS, "Search for any app", "Hover an app and pin it to keep it here", None)
+                self.empty(l, y0, w, vh, ic::APPS, "No apps found", "", None)
             } else {
                 self.empty(l, y0, w, vh, ic::SEARCH, "No apps match", "", None)
             };
@@ -63,7 +63,7 @@ impl Ui<'_> {
                 if hv > 0.01 {
                     self.hit([px - 10.0, py - 10.0, 20.0, 20.0], Act::AppPin(i));
                     if a.hov(Act::AppPin(i)) > 0.6 {
-                        self.tip = Some((if pinned { "Unpin" } else { "Pin" }.into(), px, py + 12.0));
+                        self.tip = Some((if pinned { "Unpin" } else { "Pin" }.into(), px, py - 10.0, py + 10.0));
                     }
                 }
             }
@@ -273,7 +273,7 @@ impl Ui<'_> {
         let rows: Vec<(char, &str, String, bool, Option<u8>)> = vec![
             (ic::MUSIC, "Media sessions", if a.media.is_some() { "Connected · something is playing".into() } else { "Ready · any player Windows knows about".into() }, true, None),
             (ic::LYRICS, "Lyrics · LRCLIB", if s.lyrics { "On · sends artist, title and length only".into() } else { "Off".into() }, s.lyrics, Some(SEC_MUSIC)),
-            (ic::BELL, "Windows notifications", if !s.notifications { "Off".into() } else if notif_live { "Connected".into() } else { "Needs notification access in Windows Settings".into() }, s.notifications && notif_live, Some(SEC_NOTIFY)),
+            (ic::BELL, "Windows notifications", if !s.notifications { "Off".into() } else if notif_live || !a.notes.is_empty() { "Connected".into() } else { "Needs notification access in Windows Settings".into() }, s.notifications && (notif_live || !a.notes.is_empty()), Some(SEC_NOTIFY)),
             (ic::CALENDAR, "Calendar · iCal", if s.ics_url.is_empty() { "Not connected".into() } else if a.cal_status.is_empty() { "Connected".into() } else { a.cal_status.clone() }, !s.ics_url.is_empty(), Some(SEC_CALENDAR)),
             (ic::PHONE, "Quick Share · Android", if a.qs_on { "On".into() } else { "Off".into() }, a.qs_on, Some(SEC_PHONE)),
             (ic::TRANSFER, "LocalSend", if a.ls_on { format!("On · {} found", a.ls_devices.len()) } else { "Off".into() }, a.ls_on, Some(SEC_PHONE)),

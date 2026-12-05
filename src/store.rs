@@ -178,7 +178,7 @@ impl Default for Settings {
             notifications: true,
             hotkey: true,
             hide_fullscreen: true,
-            hover_delay_ms: 180,
+            hover_delay_ms: 90,
             close_delay_ms: 80,
             display: 0,
             share: false,
@@ -218,7 +218,7 @@ impl Default for Settings {
             cpu_alerts: false,
             download_peek: true,
             screenshot_peek: true,
-            rev: 1,
+            rev: 2,
         }
     }
 }
@@ -438,11 +438,12 @@ impl Store {
                 // Old defaults -> new snappier defaults (only if never customised).
                 // Hover intent (design reference: 150–250 ms) so passing the pointer to a browser
                 // tab doesn't open the notch. Replaces the old instant/70 ms defaults.
-                if s.settings.rev < 1 {
-                    if matches!(s.settings.hover_delay_ms, 0 | 70) {
-                        s.settings.hover_delay_ms = 180;
+                if s.settings.rev < 2 {
+                    // 90 ms: enough to ignore a pointer passing over, short enough to feel instant.
+                    if matches!(s.settings.hover_delay_ms, 0 | 70 | 180) {
+                        s.settings.hover_delay_ms = 90;
                     }
-                    s.settings.rev = 1;
+                    s.settings.rev = 2;
                 }
                 // Retired widgets (prayer, water, weather) become current ones.
                 for (i, slot) in s.widgets.slots.iter_mut().enumerate() {

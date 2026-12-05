@@ -112,6 +112,8 @@ pub struct Gfx {
     layouts: RefCell<HashMap<(String, u32, i32, u8, bool, u32, u32), IDWriteTextLayout>>,
     /// Where the compositor bars should be this frame (set during drawing).
     pub bars_at: Cell<Option<([f32; 4], Rgba)>>,
+    /// The Gaussian blur effect, made once and reused by every blurred transition.
+    blur: RefCell<Option<ID2D1Effect>>,
 }
 
 fn rect(x: f32, y: f32, w: f32, h: f32) -> D2D_RECT_F {
@@ -296,6 +298,7 @@ impl Gfx {
                 shape_key: Cell::new([f32::NAN; 11]),
                 layouts: RefCell::new(HashMap::new()),
                 bars_at: Cell::new(None),
+                blur: RefCell::new(None),
             })
         }
     }
@@ -407,7 +410,12 @@ impl Gfx {
         unsafe {
             dc.SetTarget(&target);
             if list.Close().is_ok() {
-                if let Ok(fx) = self.res.CreateEffect(&CLSID_D2D1GaussianBlur) {
+                let cached = self.blur.borrow().clone();
+                let fx = match cached {
+                    Some(fx) => Ok(fx),
+                    None => self.res.CreateEffect(&CLSID_D2D1GaussianBlur).inspect(|fx| *self.blur.borrow_mut() = Some(fx.clone())),
+                };
+                if let Ok(fx) = fx {
                     fx.SetInput(0, &list, true);
                     let _ = fx.SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32, D2D1_PROPERTY_TYPE_FLOAT, &radius.to_le_bytes());
                     let _ = fx.SetValue(D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION.0 as u32, D2D1_PROPERTY_TYPE_ENUM, &(D2D1_GAUSSIANBLUR_OPTIMIZATION_SPEED.0 as u32).to_le_bytes());
@@ -497,21 +505,44 @@ impl Gfx {
         }
     }
 
-    /// Fill a rectangle with a vertical gradient (scroll-edge fades).
-    pub fn fill_rect_gradient(&self, x: f32, y: f32, w: f32, h: f32, c0: Rgba, c1: Rgba) {
+    /// Start a layer whose content fades to transparent over `f` DIPs at the top and/or bottom
+    /// edge of (x, y, w, h): a scroll edge where content really dissolves (opacity mask), not
+    /// a painted strip. `top`/`bottom` 0..1 is how strong each fade is. Pair with `pop_layer`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_fade(&self, x: f32, y: f32, w: f32, h: f32, f: f32, top: f32, bottom: f32) -> bool {
         let dc = self.dc();
         let rt: &ID2D1RenderTarget = &dc;
-        let col = |[r, g, b, a]: Rgba| D2D1_COLOR_F { r, g, b, a };
-        let stops = [D2D1_GRADIENT_STOP { position: 0.0, color: col(c0) }, D2D1_GRADIENT_STOP { position: 1.0, color: col(c1) }];
+        let k = (f / h.max(1.0)).clamp(0.0, 0.5);
+        let a = |v: f32| D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: v };
+        let stops = [
+            D2D1_GRADIENT_STOP { position: 0.0, color: a(1.0 - top.clamp(0.0, 1.0)) },
+            D2D1_GRADIENT_STOP { position: k, color: a(1.0) },
+            D2D1_GRADIENT_STOP { position: 1.0 - k, color: a(1.0) },
+            D2D1_GRADIENT_STOP { position: 1.0, color: a(1.0 - bottom.clamp(0.0, 1.0)) },
+        ];
         unsafe {
-            if let Ok(stops) = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) {
-                let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: v2(0.0, y), endPoint: v2(0.0, y + h) };
-                if let Ok(brush) = rt.CreateLinearGradientBrush(&props, None, &stops) {
-                    brush.SetOpacity(self.alpha.get());
-                    dc.FillRectangle(&rect(x, y, w, h), &brush);
-                }
-            }
+            let Ok(stops) = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) else { return false };
+            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: v2(x, y), endPoint: v2(x, y + h) };
+            let Ok(brush) = rt.CreateLinearGradientBrush(&props, None, &stops) else { return false };
+            let Ok(brush) = brush.cast::<ID2D1Brush>() else { return false };
+            let params = D2D1_LAYER_PARAMETERS1 {
+                contentBounds: rect(x, y, w, h),
+                geometricMask: std::mem::ManuallyDrop::new(None),
+                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                maskTransform: Matrix3x2::identity(),
+                opacity: 1.0,
+                opacityBrush: std::mem::ManuallyDrop::new(Some(brush)),
+                layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+            };
+            dc.PushLayer(&params, None);
+            // The layer holds its own reference; release ours.
+            drop(std::mem::ManuallyDrop::into_inner(params.opacityBrush));
         }
+        true
+    }
+
+    pub fn pop_layer(&self) {
+        unsafe { self.dc().PopLayer() };
     }
 
     pub fn fill_geom(&self, g: &ID2D1PathGeometry, c: Rgba) {

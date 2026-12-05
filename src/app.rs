@@ -68,7 +68,7 @@ const T_CONFIRM: usize = 23;
 /// Developer page: refresh the listening servers while it's open.
 const T_SERVERS: usize = 24;
 /// Collapse: how long content gets to leave before the shell follows (reference: ~90–120 ms).
-const SHELL_DELAY: std::time::Duration = std::time::Duration::from_millis(90);
+const SHELL_DELAY: std::time::Duration = std::time::Duration::from_millis(45);
 /// Media key reserved for the lyrics preview (never produced by a real session).
 const DEMO_KEY: u64 = 0x15_1e7_de30;
 
@@ -1241,6 +1241,17 @@ impl App {
         self.media.as_ref().is_some_and(|m| m.playing)
     }
 
+    /// Drop thumbnails nothing shows any more (launcher icons of past searches, removed files).
+    /// Keeps memory bounded in a long session; anything dropped is fetched again if needed.
+    fn prune_thumbs(&mut self) {
+        let mut keep: std::collections::HashSet<u64> = self.store.shelf.iter().chain(self.shots.iter()).map(|p| path_key(p)).collect();
+        keep.extend(self.dl.recent.iter().map(|d| path_key(&d.path)));
+        keep.extend(self.store.launcher_pins.iter().map(|id| path_key(&crate::launcher::shell_path(id))));
+        keep.extend(self.launcher_items().iter().map(|a| path_key(&crate::launcher::shell_path(&a.id))));
+        self.thumbs.retain(|k, _| keep.contains(k));
+        self.icon_req.retain(|k| keep.contains(k));
+    }
+
     /// Windows' "Animation effects" off means Reduced, whatever the profile.
     fn apply_motion(&mut self) {
         let os = sys::animations_enabled();
@@ -1555,7 +1566,7 @@ impl App {
                     self.bubble_live[i] = Some(*l);
                     self.split[i].to(1.0, anim::ALERT);
                 }
-                None => self.split[i].to(0.0, anim::COLLAPSE),
+                None => self.split[i].to(0.0, anim::MERGE),
             }
         }
         // While closing, the shell holds until the content has started to leave.
@@ -3769,6 +3780,9 @@ impl App {
             WM_APP_THUMB => {
                 let d = unsafe { take::<Decoded>(lp) };
                 self.thumbs.insert(d.key, Image::new(d.w, d.h, d.px));
+                if self.thumbs.len() > 320 {
+                    self.prune_thumbs();
+                }
                 self.dirty = true;
             }
             WM_APP_VOLUME => {
@@ -3865,7 +3879,8 @@ impl App {
                 self.note_icons.retain(|id, _| b.notes.iter().any(|n| n.id == *id));
                 for n in &b.notes {
                     if let (Some((w, h, px)), false) = (&n.icon, self.note_icons.contains_key(&n.id)) {
-                        self.note_icons.insert(n.id, Image::new(*w, *h, px.clone()));
+                        let (w, h, px) = trim_alpha(*w, *h, px);
+                        self.note_icons.insert(n.id, Image::new(w, h, px));
                     }
                 }
                 self.notes = b.notes;
@@ -4301,6 +4316,29 @@ impl App {
     }
 }
 
+/// Crop an icon to its visible pixels (plus a 1 px margin): app logos often sit small inside a
+/// large transparent canvas, and would draw as a tiny dot. Premultiplied BGRA, row-major.
+fn trim_alpha(w: u32, h: u32, px: &[u8]) -> (u32, u32, Vec<u8>) {
+    let (w_, h_) = (w as usize, h as usize);
+    let visible = |x: usize, y: usize| px.get((y * w_ + x) * 4 + 3).is_some_and(|a| *a > 8);
+    let rows: Vec<usize> = (0..h_).filter(|&y| (0..w_).any(|x| visible(x, y))).collect();
+    let cols: Vec<usize> = (0..w_).filter(|&x| (0..h_).any(|y| visible(x, y))).collect();
+    let (Some(&y0), Some(&y1), Some(&x0), Some(&x1)) = (rows.first(), rows.last(), cols.first(), cols.last()) else { return (w, h, px.to_vec()) };
+    // Keep it square so it isn't stretched, centred on the visible part.
+    let side = (x1 - x0).max(y1 - y0) + 3;
+    if side + 2 >= w_.min(h_) {
+        return (w, h, px.to_vec()); // already fills its canvas
+    }
+    let (cx, cy) = ((x0 + x1) / 2, (y0 + y1) / 2);
+    let ox = cx.saturating_sub(side / 2).min(w_ - side);
+    let oy = cy.saturating_sub(side / 2).min(h_ - side);
+    let mut out = Vec::with_capacity(side * side * 4);
+    for y in oy..oy + side {
+        out.extend_from_slice(&px[(y * w_ + ox) * 4..(y * w_ + ox + side) * 4]);
+    }
+    (side as u32, side as u32, out)
+}
+
 fn monitor_scale(mon: HMONITOR) -> f32 {
     let (mut x, mut y) = (96u32, 96u32);
     unsafe {
@@ -4314,6 +4352,25 @@ fn monitor_scale(mon: HMONITOR) -> f32 {
 /// user's data by pointing %APPDATA% at a temp folder.
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn icons_lose_their_empty_margins() {
+        // 16x16 canvas with a 4x4 opaque square at (6..10, 6..10).
+        let mut px = vec![0u8; 16 * 16 * 4];
+        for y in 6..10 {
+            for x in 6..10 {
+                px[(y * 16 + x) * 4 + 3] = 255;
+            }
+        }
+        let (w, h, out) = super::trim_alpha(16, 16, &px);
+        assert_eq!((w, h), (6, 6));
+        assert_eq!(out.len(), 6 * 6 * 4);
+        assert!(out.chunks(4).filter(|p| p[3] == 255).count() == 16, "all visible pixels kept");
+        // A full icon is left alone; an empty one too.
+        let full = vec![255u8; 8 * 8 * 4];
+        assert_eq!(super::trim_alpha(8, 8, &full).0, 8);
+        assert_eq!(super::trim_alpha(8, 8, &[0u8; 256]).0, 8);
+    }
+
     #[test]
     fn editor_selects_undoes_and_redoes() {
         let mut e = super::Editor::default();
