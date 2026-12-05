@@ -30,12 +30,12 @@ use crate::theme::ic;
 
 /// Default and minimum window size (DIPs).
 const W0: f32 = 1040.0;
-const H0: f32 = 720.0;
+const H0: f32 = 780.0;
 const MIN_W: f32 = 820.0;
 const MIN_H: f32 = 520.0;
 /// Sidebar width, its row height, and where its list starts (below the search box).
 const SIDE: f32 = 272.0;
-const SROW: f32 = 30.0;
+const SROW: f32 = 34.0;
 const LIST_TOP: f32 = 60.0;
 /// Page header (title) height; content scrolls and fades under it.
 const HEAD: f32 = 78.0;
@@ -196,27 +196,26 @@ impl Row {
 struct PageDef {
     name: &'static str,
     icon: char,
-    tile: u32,
 }
 
 const PAGES: [PageDef; 17] = [
-    PageDef { name: "Home", icon: ic::HOME, tile: 0x5B6170 },
-    PageDef { name: "Appearance", icon: ic::BRUSH, tile: 0x7C4DDB },
-    PageDef { name: "Motion", icon: ic::BOLT, tile: 0xE8651A },
-    PageDef { name: "Behaviour", icon: ic::SLIDERS, tile: 0x0E9384 },
-    PageDef { name: "Position & displays", icon: ic::MONITOR, tile: 0x2F6FED },
-    PageDef { name: "Media", icon: ic::MUSIC, tile: 0xD6336C },
-    PageDef { name: "Notifications", icon: ic::BELL, tile: 0xE5484D },
-    PageDef { name: "System indicators", icon: ic::VOLUME, tile: 0x2E9E4F },
-    PageDef { name: "Timers & focus", icon: ic::TIMER, tile: 0xC77700 },
-    PageDef { name: "Calendar", icon: ic::CALENDAR, tile: 0x1C7ED6 },
-    PageDef { name: "Modules", icon: ic::APPS, tile: 0x4F5BD5 },
-    PageDef { name: "Phone & sharing", icon: ic::PHONE, tile: 0x0B7FA3 },
-    PageDef { name: "Clipboard", icon: ic::CLIPBOARD, tile: 0x64748B },
-    PageDef { name: "Ask & AI", icon: ic::SPARKLE, tile: 0x9C36B5 },
-    PageDef { name: "Widgets", icon: ic::WIDGETS, tile: 0xF08C00 },
-    PageDef { name: "Startup & data", icon: ic::POWER, tile: 0x15803D },
-    PageDef { name: "About", icon: ic::INFO, tile: 0x8A909C },
+    PageDef { name: "Home", icon: ic::HOME },
+    PageDef { name: "Appearance", icon: ic::BRUSH },
+    PageDef { name: "Motion", icon: ic::BOLT },
+    PageDef { name: "Behaviour", icon: ic::SLIDERS },
+    PageDef { name: "Position & displays", icon: ic::MONITOR },
+    PageDef { name: "Media", icon: ic::MUSIC },
+    PageDef { name: "Notifications", icon: ic::BELL },
+    PageDef { name: "System indicators", icon: ic::VOLUME },
+    PageDef { name: "Timers & focus", icon: ic::TIMER },
+    PageDef { name: "Calendar", icon: ic::CALENDAR },
+    PageDef { name: "Modules", icon: ic::APPS },
+    PageDef { name: "Phone & sharing", icon: ic::PHONE },
+    PageDef { name: "Clipboard", icon: ic::CLIPBOARD },
+    PageDef { name: "Ask & AI", icon: ic::SPARKLE },
+    PageDef { name: "Widgets", icon: ic::WIDGETS },
+    PageDef { name: "Startup & data", icon: ic::POWER },
+    PageDef { name: "About", icon: ic::INFO },
 ];
 
 pub const SEC_HOME: u8 = 0;
@@ -1907,11 +1906,11 @@ fn draw(a: &mut App, hits: &mut Vec<([f32; 4], SAct)>) -> Drawn {
         let top = LIST_TOP;
         let off = top - s.side_scroll.value;
         g.clip(0.0, top - 4.0, SIDE, wh - top + 4.0);
-        let x0 = 10.0;
-        let iw = SIDE - 20.0;
+        // Highlights sit inset from the sidebar edge with a 2 DIP gap above and below each row.
+        let (x0, iw, ih) = (12.0, SIDE - 24.0, SROW - 4.0);
         if !searching {
-            let sy = s.side_sel.value + off;
-            g.fill_rrect(x0, sy, iw, SROW - 2.0, 6.0, p.sel);
+            let sy = s.side_sel.value + off + 2.0;
+            g.fill_rrect(x0, sy, iw, ih, 8.0, p.sel);
         }
         for (name, y) in heads {
             g.text(name, x0 + 10.0, y + off, iw, 22.0, 12.0, SEMIBOLD, Align::Left, p.faint);
@@ -1923,15 +1922,14 @@ fn draw(a: &mut App, hits: &mut Vec<([f32; 4], SAct)>) -> Drawn {
             let cur = pg == page && !searching;
             let h = hov(act);
             if h > 0.01 && !cur {
-                g.fill_rrect(x0, y, iw, SROW - 2.0, 6.0, alpha(p.hover, h * 1.5));
+                g.fill_rrect(x0, y + 2.0, iw, ih, 8.0, alpha(p.hover, h * 1.5));
             }
             let d = &PAGES[pg as usize];
-            let ty = y + (SROW - 2.0 - 24.0) / 2.0;
-            g.fill_rrect(x0 + 10.0, ty, 24.0, 24.0, 6.5, hex(d.tile, 1.0));
-            g.icon(d.icon, x0 + 22.0, ty + 12.0, 13.5, WHITE);
-            g.text(d.name, x0 + 44.0, y, iw - 50.0, SROW - 2.0, 13.5, if cur { SEMIBOLD } else { REGULAR }, Align::Left, p.text);
+            let cy = y + SROW / 2.0;
+            g.icon(d.icon, x0 + 22.0, cy, 16.0, if cur { p.text } else { mix(p.sub, p.text, 0.35 + 0.65 * h) });
+            g.text(d.name, x0 + 42.0, y, iw - 52.0, SROW, 13.5, if cur { SEMIBOLD } else { REGULAR }, Align::Left, p.text);
             if y + SROW > top && y < wh {
-                hit([x0, y.max(top), iw, SROW - 2.0], act);
+                hit([x0, y.max(top), iw, SROW], act);
             }
         }
         g.unclip();
@@ -1989,8 +1987,7 @@ fn draw(a: &mut App, hits: &mut Vec<([f32; 4], SAct)>) -> Drawn {
                     g.fill_rect(cx0 + 56.0, y, cw - 72.0, 1.0, p.line);
                 }
                 let d = &PAGES[fd.page as usize];
-                g.fill_rrect(cx0 + 16.0, y + rh / 2.0 - 12.0, 24.0, 24.0, 6.5, hex(d.tile, 1.0));
-                g.icon(d.icon, cx0 + 28.0, y + rh / 2.0, 13.5, WHITE);
+                g.icon(d.icon, cx0 + 28.0, y + rh / 2.0, 16.0, p.sub);
                 g.text(&fd.title, cx0 + 56.0, y + 10.0, cw - 180.0, 20.0, 14.0, MEDIUM, Align::Left, p.text);
                 g.text(&fd.crumb, cx0 + 56.0, y + 30.0, cw - 180.0, 18.0, 12.0, REGULAR, Align::Left, p.sub);
                 hitv([cx0, y, cw - 80.0, rh], act);
