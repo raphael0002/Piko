@@ -248,7 +248,7 @@ impl App {
                 (m.is_file() && sys::is_image(&p)).then(|| (m.modified().unwrap_or(std::time::UNIX_EPOCH), p))
             })
             .collect();
-        v.sort_by(|a, b| b.0.cmp(&a.0));
+        v.sort_by_key(|x| std::cmp::Reverse(x.0));
         self.shots = v.into_iter().take(30).map(|x| x.1).collect();
         let missing: Vec<(u64, String)> = self.shots.iter().filter(|p| !self.thumbs.contains_key(&path_key(p))).map(|p| (path_key(p), p.clone())).collect();
         sys::spawn_thumbs(missing);

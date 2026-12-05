@@ -1157,30 +1157,40 @@ impl App {
     }
 
     pub fn page_size(&self, p: Page) -> (f32, f32) {
+        use crate::theme::TOP;
         match p {
             Page::Media if self.lyrics_on && self.media.is_some() => (820.0, 232.0),
             // One width for every page: tabs stay put under the cursor, pages morph in height only.
             Page::Media => (PAGE_W, 204.0),
             // One row of tiles when it fits, two rows that scroll sideways when it doesn't.
             Page::Shelf => (PAGE_W, if self.store.shelf.len() > crate::ui::SHELF_ONE_ROW { 300.0 } else { 214.0 }),
-            Page::Clipboard => (PAGE_W, 292.0),
+            Page::Clipboard => (PAGE_W, if self.clip_view().is_empty() { 262.0 } else { (TOP + 68.0 + self.clip_view().len() as f32 * 44.0 + 8.0).clamp(220.0, 320.0) }),
             Page::Focus => (PAGE_W, 236.0),
             Page::Todo => (PAGE_W, 270.0),
             Page::Calendar => (PAGE_W, 272.0),
-            Page::Notifications => (PAGE_W, 292.0),
+            Page::Notifications => (PAGE_W, {
+                let mut apps: Vec<&str> = self.visible_notes().map(|n| n.app.as_str()).collect();
+                apps.sort_unstable();
+                apps.dedup();
+                if apps.is_empty() { 240.0 } else { (TOP + 26.0 + apps.len() as f32 * 54.0 + 6.0).clamp(180.0, 320.0) }
+            }),
             Page::Launcher => (PAGE_W, 262.0),
             Page::Share => (PAGE_W, 312.0),
             Page::Monitor => (PAGE_W, 306.0),
-            Page::Downloads => (PAGE_W, 284.0),
+            Page::Downloads => (PAGE_W, if self.dl.recent.is_empty() && self.dl.active.is_empty() { 240.0 } else { (TOP + 26.0 + self.dl.active.len().min(2) as f32 * 52.0 + self.dl.recent.len() as f32 * 44.0 + 8.0).clamp(180.0, 320.0) }),
             Page::Screenshots => (PAGE_W, 236.0),
             Page::Meetings => (PAGE_W, 244.0),
             Page::Notes => (PAGE_W, 284.0),
-            Page::Developer => (PAGE_W, 280.0),
-            Page::Workspaces => (PAGE_W, 264.0),
-            Page::Automations => (PAGE_W, if self.auto_form { 250.0 } else { 284.0 }),
+            Page::Developer => (PAGE_W, if self.servers.is_empty() { 240.0 } else { (TOP + 26.0 + self.servers.len() as f32 * 48.0 + 10.0).clamp(160.0, 320.0) }),
+            Page::Workspaces => (PAGE_W, if self.store.workspaces.is_empty() { 240.0 } else { (TOP + 26.0 + self.store.workspaces.len() as f32 * 52.0 + 10.0).clamp(160.0, 320.0) }),
+            Page::Automations => (PAGE_W, {
+                let form = if self.auto_form { 70.0 } else { 0.0 };
+                let n = self.store.automations.len();
+                if n == 0 { 250.0 + form } else { (TOP + 26.0 + form + n as f32 * 52.0 + 10.0).clamp(160.0, 320.0) }
+            }),
             Page::Gaming => (PAGE_W, 258.0),
             Page::Packages => (PAGE_W, 296.0),
-            Page::Integrations => (PAGE_W, 304.0),
+            Page::Integrations => (PAGE_W, 320.0),
             Page::Widgets => (PAGE_W, 226.0),
             Page::More => (PAGE_W, 300.0),
             Page::Ask => (PAGE_W, self.ask_height()),
@@ -1193,7 +1203,8 @@ impl App {
 
     /// Ask page height: the input, plus the answer as far as it has typed out.
     pub fn ask_height(&self) -> f32 {
-        let base = 14.0 + 44.0 + 14.0;
+        // Below the header like every page: field, then the answer or the action chips.
+        let base = crate::theme::TOP - 8.0 + 44.0 + 14.0;
         let k = &self.ask;
         if k.answer.is_empty() {
             return if k.busy { base + 28.0 } else { base + 80.0 }; // room for the action chips
@@ -1655,7 +1666,24 @@ impl App {
         (r.from.clone(), r.to.clone(), 1.0 - (1.0 - t).powi(3))
     }
 
+    /// Why a frame is being drawn (ISLET_TRACE histogram, message 0xFFFE): a bit per reason.
+    fn frame_reasons(&mut self) -> usize {
+        let mut m = 0;
+        m |= self.dirty as usize;
+        m |= (self.springs().iter().any(|s| !s.settled()) as usize) << 1;
+        m |= (self.scrolls.values().any(|s| !s.settled()) as usize) << 2;
+        m |= (self.fx.values().any(|f| !f.hover.settled() || !f.press.settled()) as usize) << 3;
+        m |= (self.rolls.borrow().values().any(|r| r.start.elapsed().as_secs_f32() < ROLL_SECS) as usize) << 4;
+        m |= (crate::settings::needs_frame(self) as usize) << 5;
+        m |= (self.face.iter().any(|s| !s.settled()) as usize) << 6;
+        m
+    }
+
     pub fn frame(&mut self) {
+        if tracing() {
+            let r = self.frame_reasons();
+            trace_slow(0xFFFE, r, 0.0);
+        }
         let now = Instant::now();
         let raw = (now - self.last_frame).as_secs_f32();
         self.last_frame = now;
@@ -1750,8 +1778,10 @@ impl App {
                 || (self.page == Page::Share && !self.xfers.is_empty())
             {
                 33
+            } else if (self.page == Page::Media && self.playing()) || (self.page == Page::Meetings && self.meeting_now().is_some()) {
+                1000 // seconds that move (track position, meeting time left)
             } else {
-                1000
+                0 // the header clock shows minutes: the minute timer (T_CLOCK) keeps it exact
             }
         } else if self.peek.is_none() && self.live_ticks() {
             if decorative { 50 } else { 1000 } // breathing ring / ticking digits

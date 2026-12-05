@@ -284,9 +284,7 @@ pub fn draw(app: &mut App) -> bool {
                     let mut ui = Ui { a, g, hits: &mut hits, live: a.expanded && ea > 0.6, clip: None, tip: None };
                     g.blurred((1.0 - e) * 12.0, || {
                         g.alpha.set(e);
-                        if a.page != Page::Ask {
-                            ui.header(l, tw);
-                        }
+                        ui.header(l, tw);
                         let pf = a.pfade.value.clamp(0.0, 1.0);
                         if let Some(pp) = a.prev_page.filter(|_| pf < 0.98) {
                             // blurReplace: outgoing page grows a little, blurs and fades.
@@ -698,12 +696,10 @@ fn peek(a: &App, g: &Gfx, k: &PeekKind, x0: f32, w: f32, h: f32) {
         PeekKind::Lang(..) => g.icon(ic::KEYBOARD, ix, cy, 16.0, WHITE),
         PeekKind::Power { charging, pct } => battery_icon(g, ix - 13.0, cy, *pct, *charging),
         PeekKind::LowBattery(p) => battery_icon(g, ix - 13.0, cy, *p, false),
-        PeekKind::Net { online, wifi, .. } => {
+        PeekKind::Net { online, .. } => {
             g.icon(ic::WIFI, ix, cy, 16.0, if *online { WHITE } else { DIM });
-            if !online || !wifi {
-                if !online {
-                    g.line(ix - 8.0, cy - 8.0, ix + 8.0, cy + 8.0, 1.8, RED);
-                }
+            if !online {
+                g.line(ix - 8.0, cy - 8.0, ix + 8.0, cy + 8.0, 1.8, RED);
             }
         }
         PeekKind::Output(n) => {
@@ -882,7 +878,7 @@ impl Ui<'_> {
         let label = if armed { "Confirm" } else { label };
         let (hv, pr) = self.fb(act);
         let tw = g.measure(label, 12.0, SEMIBOLD);
-        let w = tw + if icon.is_some() { 38.0 } else { 24.0 };
+        let w = tw + if icon.is_some() { 42.0 } else { 24.0 };
         let h = 26.0;
         let (fill, ink) = match (style, armed) {
             (_, true) => (RED, WHITE),
@@ -898,7 +894,7 @@ impl Ui<'_> {
             let mut tx = x + 12.0;
             if let Some(i) = icon {
                 g.icon(i, x + 19.0, y + h / 2.0, 12.0, ink);
-                tx += 14.0;
+                tx += 18.0;
             }
             g.text(label, tx, y, tw + 4.0, h, 12.0, SEMIBOLD, Align::Left, ink);
         });
@@ -912,7 +908,7 @@ impl Ui<'_> {
         for (label, icon, act, style) in items.iter().rev() {
             let armed = self.a.confirm == Some(*act);
             let l = if armed { "Confirm" } else { label };
-            let w = self.g.measure(l, 12.0, SEMIBOLD) + if icon.is_some() { 38.0 } else { 24.0 };
+            let w = self.g.measure(l, 12.0, SEMIBOLD) + if icon.is_some() { 42.0 } else { 24.0 };
             x -= w;
             self.button(x, y, label, *icon, *act, *style);
             x -= 6.0;

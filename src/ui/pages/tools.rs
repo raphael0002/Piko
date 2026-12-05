@@ -59,7 +59,7 @@ impl Ui<'_> {
             if hv > 0.01 || pinned {
                 let (px, py) = (cx + cell / 2.0 - 16.0, y + 14.0);
                 let c = if pinned { ORANGE } else { DIM };
-                faded(g, if pinned { 1.0 } else { hv }, || g.icon(if pinned { ic::PIN } else { ic::PIN }, px, py, 10.0, c));
+                faded(g, if pinned { 1.0 } else { hv }, || g.icon(ic::PIN, px, py, 10.0, c));
                 if hv > 0.01 {
                     self.hit([px - 10.0, py - 10.0, 20.0, 20.0], Act::AppPin(i));
                     if a.hov(Act::AppPin(i)) > 0.6 {

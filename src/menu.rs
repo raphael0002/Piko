@@ -241,8 +241,10 @@ pub fn show_at(owner: HWND, entries: Vec<Entry>, pt: POINT) -> u32 {
 }
 
 fn finish(id: u32) {
+    // Never panic on a re-entrant borrow (a frame mid-draw can dispatch sent messages; see
+    // `wndproc`): the menu just closes on the next pass instead.
     MENU.with(|m| {
-        if let Some(m) = m.borrow_mut().as_mut() {
+        if let Some(m) = m.try_borrow_mut().ok().as_mut().and_then(|b| b.as_mut()) {
             if m.done.is_none() {
                 m.done = Some(id);
             }

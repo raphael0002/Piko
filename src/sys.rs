@@ -230,8 +230,10 @@ pub fn spawn_thumbs(items: Vec<(u64, String)>) {
 }
 
 fn thumb(path: &str, size: i32) -> Option<(u32, u32, Vec<u8>)> {
+    // The shell's parser wants backslashes (paths from some apps and scripts use '/').
+    let path = if path.starts_with("shell:") { path.to_string() } else { path.replace('/', "\\") };
     unsafe {
-        let fac: IShellItemImageFactory = SHCreateItemFromParsingName(&HSTRING::from(path), None).ok()?;
+        let fac: IShellItemImageFactory = SHCreateItemFromParsingName(&HSTRING::from(path.as_str()), None).ok()?;
         let hbmp = fac.GetImage(SIZE { cx: size, cy: size }, SIIGBF_BIGGERSIZEOK).ok()?;
         let f = wic();
         let out = f.as_ref().and_then(|f| {
@@ -1351,7 +1353,7 @@ pub fn read_mixer() {
                 None => apps.push(MixerApp { pid, name, volume, muted }),
             }
         }
-        apps.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        apps.sort_by_cached_key(|a| a.name.to_lowercase());
         post(WM_APP_MIXER, apps);
     });
 }
@@ -1532,6 +1534,25 @@ pub fn set_hotkey(hwnd: HWND, on: bool) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn shell_thumbnails_for_images_and_apps() {
+        super::com_mta();
+        // A real PNG (made from a tiny BMP so the test needs no image files).
+        let dir = std::env::temp_dir().join(format!("islet-thumb-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let src = dir.join("t.bmp");
+        // 2x2 24-bit BMP.
+        let mut bmp = vec![0x42, 0x4D, 70, 0, 0, 0, 0, 0, 0, 0, 54, 0, 0, 0, 40, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 1, 0, 24, 0, 0, 0, 0, 0, 16, 0, 0, 0];
+        bmp.extend([0u8; 16]);
+        bmp.extend([255, 0, 0, 0, 255, 0, 0, 0, 0, 0, 255, 0, 255, 255, 255, 0]);
+        std::fs::write(&src, &bmp).unwrap();
+        let png = super::convert_image(&src.to_string_lossy(), true).expect("converted");
+        assert!(super::thumb(&png, 96).is_some(), "PNG thumbnail");
+        let exe = std::env::var("SystemRoot").unwrap_or("C:\\Windows".into()) + "\\System32\\notepad.exe";
+        assert!(super::thumb(&exe, 96).is_some(), "program icon");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn read_text(d: &windows::Win32::System::Com::IDataObject) -> String {
         use windows::Win32::System::Com::*;
         use windows::Win32::System::Memory::*;

@@ -30,7 +30,7 @@ impl Ui<'_> {
     pub(in crate::ui) fn ask(&mut self, l: f32, w: f32, h: f32) {
         let (a, g) = (self.a, self.g);
         let k = &a.ask;
-        let (fx, fy, fw, fh) = (l + PAD, 14.0, w - PAD * 2.0, 44.0);
+        let (fx, fy, fw, fh) = (l + PAD, TOP - 8.0, w - PAD * 2.0, 44.0);
         let focused = a.edit.focused && a.field == Field::Ask;
         let accent = if k.translate { CYAN } else { PURPLE };
         g.fill_rrect(fx, fy, fw, fh, 14.0, hex(0xFFFFFF, if focused { 0.12 } else { 0.08 }));
