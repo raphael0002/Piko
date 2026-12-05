@@ -1,5 +1,5 @@
-//! Runs programs for Automations and Packages (WinGet). Never through a shell: the command
-//! line is split by Windows' own rules (`CommandLineToArgvW`) and started directly, hidden,
+//! Runs programs for Packages (WinGet). Never through a shell: arguments go
+//! straight to the program, which starts hidden,
 //! with output captured (bounded) and the real exit code reported. Runs are cancellable.
 
 use std::io::Read;
@@ -13,7 +13,6 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// What a run was for, so the app knows how to read the result.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Tag {
-    Automation(usize),
     WingetProbe,
     WingetUpdates,
     WingetSearch(String),
@@ -28,25 +27,6 @@ pub struct Finished {
     /// Exit code; None if it couldn't start or was cancelled.
     pub code: Option<i32>,
     pub output: String,
-}
-
-/// Split a Windows command line the way programs themselves do.
-pub fn split(cmdline: &str) -> Vec<String> {
-    use windows::Win32::UI::Shell::CommandLineToArgvW;
-    let t = cmdline.trim();
-    if t.is_empty() {
-        return Vec::new();
-    }
-    unsafe {
-        let mut n = 0;
-        let p = CommandLineToArgvW(&windows::core::HSTRING::from(t), &mut n);
-        if p.is_null() {
-            return Vec::new();
-        }
-        let v = (0..n as usize).map(|i| (*p.add(i)).to_string().unwrap_or_default()).collect();
-        let _ = windows::Win32::Foundation::LocalFree(Some(windows::Win32::Foundation::HLOCAL(p as _)));
-        v
-    }
 }
 
 /// Start `argv` hidden. Returns the process id (for Stop) or why it couldn't start. When it ends,
@@ -104,16 +84,6 @@ fn tail(r: Option<&mut impl Read>, keep: usize) -> String {
 /// Progress spinners redraw with `\r`: keep what each line finally showed.
 pub fn clean(s: &str) -> String {
     s.split('\n').map(|l| l.trim_end_matches('\r').rsplit('\r').next().unwrap_or("")).collect::<Vec<_>>().join("\n")
-}
-
-/// The last non-empty line, for a one-line status.
-pub fn last_line(s: &str) -> String {
-    s.lines().map(str::trim).rfind(|l| !l.is_empty() && !l.chars().all(|c| "-\\|/ ".contains(c))).unwrap_or("").chars().take(160).collect()
-}
-
-/// Ask a run to stop (user confirmed). Its WM_APP_RUN still arrives, without an exit code.
-pub fn stop(pid: u32) -> bool {
-    crate::sysmon::stop(pid)
 }
 
 // ---------------- WinGet ----------------
@@ -214,15 +184,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn splits_like_windows() {
-        assert_eq!(split(r#""C:\Program Files\App\app.exe" --x "a b" c"#), vec![r"C:\Program Files\App\app.exe", "--x", "a b", "c"]);
-        assert!(split("   ").is_empty());
-    }
-
-    #[test]
     fn spinner_lines_collapse() {
         assert_eq!(clean("  - \r  \\ \rDone\r\nnext"), "Done\nnext");
-        assert_eq!(last_line("a\nFound it\n \n"), "Found it");
     }
 
     #[test]
@@ -249,9 +212,9 @@ Microsoft Visual Studio Code   Microsoft.VisualStudioCode 1.84.0  1.85.1    wing
     #[test]
     fn runs_and_reports_exit_code() {
         let dir = std::env::temp_dir();
-        let r = start(1, Tag::WingetProbe, split("cmd.exe /c exit 3"), Some(dir), 1024);
+        let r = start(1, Tag::WingetProbe, vec!["cmd.exe".into(), "/c".into(), "exit 3".into()], Some(dir), 1024);
         assert!(r.is_ok());
-        assert!(start(2, Tag::WingetProbe, split("definitely-not-a-program-xyz.exe"), None, 1024).unwrap_err().contains("wasn't found"));
+        assert!(start(2, Tag::WingetProbe, vec!["definitely-not-a-program-xyz.exe".into()], None, 1024).unwrap_err().contains("wasn't found"));
     }
 
     #[test]

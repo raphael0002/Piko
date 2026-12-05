@@ -141,9 +141,6 @@ impl App {
         } else {
             self.drafts.remove(&f).unwrap_or_default()
         };
-        if f == Field::AutoCmd {
-            e.limit = 1000;
-        }
         e.focused = true;
         e.cursor = e.cursor.min(e.text.len());
         self.edit = e;
@@ -205,9 +202,6 @@ impl App {
                     self.start_run(Tag::WingetSearch(q.clone()), format!("Searching “{q}”"), runner::search_args(&q), None);
                 }
             }
-            Field::AutoName => self.set_field(Field::AutoCmd),
-            Field::AutoCmd if tab => self.set_field(Field::AutoName),
-            Field::AutoCmd => self.activate(Act::AutoSave, 0.0),
             _ => {}
         }
     }
@@ -297,7 +291,7 @@ impl App {
         sys::spawn_thumbs(want);
     }
 
-    // ---------------- runs (automations, WinGet) ----------------
+    // ---------------- runs (WinGet) ----------------
 
     pub(super) fn runs_busy(&self) -> bool {
         !self.runs.is_empty()
@@ -315,9 +309,6 @@ impl App {
             }
             Err(e) => {
                 match tag {
-                    Tag::Automation(i) => {
-                        self.auto_last.insert(i, (false, e.clone(), now_ms()));
-                    }
                     Tag::WingetProbe => self.pkgs.available = Some(false),
                     _ => self.pkgs.error = Some(e.clone()),
                 }
@@ -329,30 +320,14 @@ impl App {
 
     /// The page a running program belongs to (its live activity opens there).
     pub fn run_page(&self) -> Page {
-        match self.runs.first().map(|r| &r.tag) {
-            Some(Tag::Automation(_)) => Page::Automations,
-            _ => Page::Packages,
-        }
+        Page::Packages
     }
 
     fn run_finished(&mut self, f: runner::Finished) {
         let run = self.runs.iter().position(|r| r.id == f.id).map(|i| self.runs.remove(i));
         let label = run.as_ref().map(|r| r.label.clone()).unwrap_or_default();
         let ok = f.code == Some(0);
-        let line = runner::last_line(&f.output);
         match f.tag {
-            Tag::Automation(i) => {
-                let detail = match f.code {
-                    Some(0) => if line.is_empty() { "Done".to_string() } else { line },
-                    Some(c) => format!("Exit code {c}{}", if line.is_empty() { String::new() } else { format!(" · {line}") }),
-                    None => "Stopped".to_string(),
-                };
-                self.auto_last.insert(i, (ok, detail.clone(), now_ms()));
-                self.peek(PeekKind::Status(ic::BOLT, if ok { Tone::Good } else { Tone::Bad }, label, detail), 3200);
-                if ok {
-                    self.react(crate::face::Expr::Happy, 1600);
-                }
-            }
             Tag::WingetProbe => {
                 self.pkgs.available = Some(ok);
                 if ok && self.pkgs.updates.is_none() {
@@ -637,49 +612,6 @@ impl App {
                     self.store.save();
                 }
             }
-            // ---- automations ----
-            Act::AutoNew => {
-                self.auto_form = !self.auto_form;
-                self.drafts.remove(&Field::AutoName);
-                self.drafts.remove(&Field::AutoCmd);
-                self.set_field(if self.auto_form { Field::AutoName } else { Field::None });
-            }
-            Act::AutoField(n) => self.set_field(if n == 0 { Field::AutoName } else { Field::AutoCmd }),
-            Act::AutoSave => {
-                let name = self.text_of(Field::AutoName).trim().to_string();
-                let command = self.text_of(Field::AutoCmd).trim().to_string();
-                if runner::split(&command).is_empty() {
-                    self.set_field(Field::AutoCmd);
-                } else {
-                    let name = if name.is_empty() { crate::launcher::exe_name(&runner::split(&command)[0]) } else { name };
-                    self.store.automations.push(crate::store::Automation { name, command, dir: String::new() });
-                    self.store.save();
-                    self.auto_form = false;
-                    self.drafts.remove(&Field::AutoName);
-                    self.drafts.remove(&Field::AutoCmd);
-                    self.set_field(Field::None);
-                }
-            }
-            Act::AutoRun(i) => {
-                if let Some(a) = self.store.automations.get(i).cloned() {
-                    if !self.runs.iter().any(|r| r.tag == Tag::Automation(i)) {
-                        let dir = (!a.dir.is_empty()).then(|| a.dir.clone().into());
-                        self.start_run(Tag::Automation(i), a.name, runner::split(&a.command), dir);
-                    }
-                }
-            }
-            Act::AutoStop(i) => {
-                if let Some(r) = self.runs.iter().find(|r| r.tag == Tag::Automation(i)) {
-                    runner::stop(r.pid);
-                }
-            }
-            Act::AutoDelete(i) => {
-                if i < self.store.automations.len() && !self.runs.iter().any(|r| r.tag == Tag::Automation(i)) {
-                    self.store.automations.remove(i);
-                    self.auto_last.clear(); // indexes shifted
-                    self.store.save();
-                }
-            }
             // ---- gaming ----
             Act::GameToggle => {
                 let on = !self.game;
@@ -716,10 +648,6 @@ impl App {
                         self.start_run(Tag::WingetInstall { id: p.id.clone(), upgrade }, p.name, runner::install_args(&p.id, upgrade), None);
                     }
                 }
-            }
-            Act::Close if self.auto_form && self.page == Page::Automations => {
-                self.auto_form = false;
-                self.set_field(Field::None);
             }
             _ => return false,
         }

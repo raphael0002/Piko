@@ -121,7 +121,7 @@ impl Ui<'_> {
         self.title(x, "Developer", "local servers you're running");
         let (y0, vh) = (TOP + 26.0, h - TOP - 38.0);
         if a.servers.is_empty() {
-            return self.empty(l, y0, w, vh, ic::CODE, "No local servers running", "Start a dev server (Node, Python, .NET, Go…) and it appears here with Open and Stop", Some(("Automations", Act::Tab(Page::Automations))));
+            return self.empty(l, y0, w, vh, ic::CODE, "No local servers running", "Start a dev server (Node, Python, .NET, Go…) and it appears here with Open and Stop", None);
         }
         let stride = 48.0;
         let off = self.scroll(Page::Developer, vh, a.servers.len() as f32 * stride - 4.0);

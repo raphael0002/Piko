@@ -31,7 +31,7 @@ impl Live {
     pub fn page(self) -> Option<Page> {
         Some(match self {
             Live::Transfer => Page::Share,
-            Live::Run => return None, // resolved by the app (automation or package)
+            Live::Run => Page::Packages,
             Live::Download => Page::Downloads,
             Live::Timer | Live::Focus | Live::Stopwatch => Page::Focus,
             Live::Meeting => Page::Meetings,
@@ -79,7 +79,6 @@ pub(super) fn peek_page(k: &PeekKind) -> Option<Page> {
         PeekKind::Volume | PeekKind::Brightness | PeekKind::Net { .. } | PeekKind::Output(_) | PeekKind::Power { .. } | PeekKind::LowBattery(_) => Page::Panel,
         PeekKind::Status(icon, ..) => match *icon {
             ic::DOWNLOAD => Page::Downloads,
-            ic::BOLT => Page::Automations,
             ic::PACKAGE => Page::Packages,
             ic::WORKSPACE => Page::Workspaces,
             ic::GAME => Page::Gaming,

@@ -381,17 +381,6 @@ pub struct Workspace {
     pub apps: Vec<String>,
 }
 
-/// A command the user defined and runs from the notch (Automations module).
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
-#[serde(default)]
-pub struct Automation {
-    pub name: String,
-    /// Program and arguments, Windows quoting ("C:\\Program Files\\x.exe" --flag). Never run through a shell.
-    pub command: String,
-    /// Folder it runs in ("" = the user's home).
-    pub dir: String,
-}
-
 #[derive(Serialize, Deserialize, Clone, Copy)]
 #[serde(default)]
 pub struct FocusCfg {
@@ -428,7 +417,6 @@ pub struct Store {
     /// Launch counts, so frequent apps rank first.
     pub launcher_uses: BTreeMap<String, u32>,
     pub workspaces: Vec<Workspace>,
-    pub automations: Vec<Automation>,
     /// Countdown timer length in seconds (Focus → Timer).
     pub timer_secs: u32,
 }

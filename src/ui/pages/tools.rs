@@ -1,4 +1,4 @@
-//! Launcher, Downloads, Screenshots, Workspaces, Automations, Packages and Integrations.
+//! Launcher, Downloads, Screenshots, Workspaces, Packages and Integrations.
 
 use super::super::*;
 use crate::runner::Tag;
@@ -194,56 +194,6 @@ impl Ui<'_> {
             let names: Vec<String> = wsp.apps.iter().map(|p| crate::launcher::exe_name(p)).collect();
             g.text(&format!("{} apps · {}", names.len(), names.join(", ")), x + 44.0, y + 25.0, cw - 250.0, 18.0, 11.5, MEDIUM, Align::Left, DIM);
             self.buttons_right(x + cw - 10.0, y + 11.0, &[("Delete", None, Act::WsDelete(i), Style::Danger), ("Open", Some(ic::OPEN), Act::WsLaunch(i), Style::Primary)]);
-        }
-        self.pop_clip();
-    }
-
-    pub(in crate::ui) fn automations(&mut self, l: f32, w: f32, h: f32) {
-        let (a, g) = (self.a, self.g);
-        let x = l + PAD;
-        let cw = w - PAD * 2.0;
-        self.title(x, "Automations", "your own commands, one click away");
-        self.buttons_right(l + w - PAD, TOP - 8.0, &[(if a.auto_form { "Cancel" } else { "New" }, if a.auto_form { None } else { Some(ic::ADD) }, Act::AutoNew, Style::Plain)]);
-        let (mut y0, mut vh) = (TOP + 26.0, h - TOP - 38.0);
-        if a.auto_form {
-            self.field([x, y0, cw * 0.32, 34.0], Field::AutoName, "Name", ic::BOLT, Act::AutoField(0), CYAN, false);
-            self.field([x + cw * 0.32 + 8.0, y0, cw * 0.68 - 8.0, 34.0], Field::AutoCmd, "Program and arguments, e.g.  git -C C:\\code\\app pull", ic::CODE, Act::AutoField(1), CYAN, false);
-            g.text("Runs the program directly (no shell), hidden, in your home folder. You see its exit code and last line.", x, y0 + 40.0, cw - 90.0, 18.0, 11.0, MEDIUM, Align::Left, FAINT);
-            self.buttons_right(x + cw, y0 + 38.0, &[("Save", Some(ic::CHECK), Act::AutoSave, Style::Primary)]);
-            y0 += 70.0;
-            vh -= 70.0;
-        }
-        let list = &a.store.automations;
-        if list.is_empty() {
-            if !a.auto_form {
-                self.empty(l, y0, w, vh, ic::BOLT, "No automations yet", "Save a command you run often (a backup, a build, a sync) and run it from here", Some(("New automation", Act::AutoNew)));
-            }
-            return;
-        }
-        let now = now_ms();
-        let stride = 52.0;
-        let off = self.scroll(Page::Automations, vh, list.len() as f32 * stride - 4.0);
-        self.push_clip([x - 4.0, y0, cw + 8.0, vh]);
-        for (i, au) in list.iter().enumerate() {
-            let y = y0 + i as f32 * stride - off;
-            if y + 48.0 < y0 || y > y0 + vh {
-                continue;
-            }
-            self.row_bg([x, y, cw, 48.0], None, false);
-            let running = a.runs.iter().find(|r| r.tag == Tag::Automation(i));
-            g.icon(ic::BOLT, x + 22.0, y + 24.0, 14.0, if running.is_some() { CYAN } else { WHITE });
-            g.text(&au.name, x + 44.0, y + 4.0, cw - 250.0, 20.0, 13.5, SEMIBOLD, Align::Left, WHITE);
-            let (line, c) = match (running, a.auto_last.get(&i)) {
-                (Some(r), _) => (format!("Running · {}", mmss(r.started.elapsed().as_millis() as i64)), CYAN),
-                (None, Some((ok, msg, at))) => (format!("{} {} · {}", if *ok { "✓" } else { "✗" }, msg, ago(*at, now)), if *ok { GREEN } else { RED }),
-                (None, None) => (au.command.clone(), FAINT),
-            };
-            g.text(&line, x + 44.0, y + 24.0, cw - 250.0, 18.0, 11.5, MEDIUM, Align::Left, c);
-            if running.is_some() {
-                self.buttons_right(x + cw - 10.0, y + 11.0, &[("Stop", Some(ic::STOP), Act::AutoStop(i), Style::Danger)]);
-            } else {
-                self.buttons_right(x + cw - 10.0, y + 11.0, &[("Delete", None, Act::AutoDelete(i), Style::Danger), ("Run", Some(ic::PLAY), Act::AutoRun(i), Style::Primary)]);
-            }
         }
         self.pop_clip();
     }

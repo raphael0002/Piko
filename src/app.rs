@@ -96,7 +96,6 @@ pub enum Page {
     Workspaces,
     /// AI actions and the Ask bar (Ctrl+Alt+Space).
     Ask,
-    Automations,
     Gaming,
     Packages,
     Integrations,
@@ -111,9 +110,9 @@ pub enum Page {
     SendTo,
 }
 
-/// Modules in the More grid's order. Settings (module 23) is its own window, reached from the
+/// Modules in the More grid's order. Settings is its own window, reached from the
 /// gear and the last tile.
-pub const MODULES: [Page; 23] = [
+pub const MODULES: [Page; 22] = [
     Page::Media,
     Page::Calendar,
     Page::Shelf,
@@ -132,7 +131,6 @@ pub const MODULES: [Page; 23] = [
     Page::Developer,
     Page::Workspaces,
     Page::Ask,
-    Page::Automations,
     Page::Gaming,
     Page::Packages,
     Page::Integrations,
@@ -161,7 +159,6 @@ impl Page {
             Page::Developer => "developer",
             Page::Workspaces => "workspaces",
             Page::Ask => "ai",
-            Page::Automations => "automations",
             Page::Gaming => "gaming",
             Page::Packages => "packages",
             Page::Integrations => "integrations",
@@ -193,7 +190,6 @@ impl Page {
             Page::Developer => "Developer",
             Page::Workspaces => "Workspaces",
             Page::Ask => "AI",
-            Page::Automations => "Automations",
             Page::Gaming => "Gaming",
             Page::Packages => "Packages",
             Page::Integrations => "Integrations",
@@ -295,8 +291,6 @@ pub enum Field {
     ClipSearch,
     AppSearch,
     Note,
-    AutoName,
-    AutoCmd,
     PkgSearch,
 }
 
@@ -336,7 +330,7 @@ pub enum PeekKind {
     Copied(String, bool),
     /// A new screenshot (its path, for the preview).
     Shot(String),
-    /// A finished operation (download, automation, install, workspace…): icon, tone, title, detail.
+    /// A finished operation (download, install, workspace…): icon, tone, title, detail.
     Status(char, Tone, String, String),
 }
 
@@ -478,13 +472,6 @@ pub enum Act {
     WsSave,
     WsLaunch(usize),
     WsDelete(usize),
-    /// Automations: run / stop / delete #n, the new-automation form and its fields.
-    AutoRun(usize),
-    AutoStop(usize),
-    AutoDelete(usize),
-    AutoNew,
-    AutoField(u8),
-    AutoSave,
     /// Gaming: game mode on/off, automatic for full-screen apps.
     GameToggle,
     GameAuto,
@@ -498,7 +485,7 @@ pub enum Act {
 impl Act {
     /// Actions that destroy or interrupt something: the first click arms, the second confirms.
     pub fn destructive(self) -> bool {
-        matches!(self, Act::ShelfClear | Act::ClipClear | Act::NoteDelete | Act::ServerStop(_) | Act::WsDelete(_) | Act::AutoDelete(_) | Act::AutoStop(_) | Act::PkgInstall(_) | Act::ShotDelete(_) | Act::NotesClear)
+        matches!(self, Act::ShelfClear | Act::ClipClear | Act::NoteDelete | Act::ServerStop(_) | Act::WsDelete(_) | Act::PkgInstall(_) | Act::ShotDelete(_) | Act::NotesClear)
     }
 }
 
@@ -821,12 +808,9 @@ pub struct App {
     pub shots: Vec<String>,
     /// Notes: the open note.
     pub note_sel: usize,
-    /// Programs running for Automations and Packages, and each automation's last result.
+    /// Programs running for Packages (WinGet).
     pub runs: Vec<Run>,
     run_seq: u64,
-    pub auto_last: HashMap<usize, (bool, String, i64)>,
-    /// The new-automation form is open.
-    pub auto_form: bool,
     pub pkgs: Pkgs,
     /// Game mode: on, and whether it was switched on automatically (full screen).
     pub game: bool,
@@ -880,7 +864,7 @@ pub struct App {
     pub settings_win: Option<crate::settings::SettingsWin>,
 }
 
-/// A program started from the notch (automation or WinGet).
+/// A program started from the notch (WinGet).
 pub struct Run {
     pub id: u64,
     pub tag: crate::runner::Tag,
@@ -1048,8 +1032,6 @@ impl App {
             note_sel: 0,
             runs: Vec::new(),
             run_seq: 0,
-            auto_last: HashMap::new(),
-            auto_form: false,
             pkgs: Pkgs::default(),
             game: false,
             game_auto_on: false,
@@ -1183,11 +1165,6 @@ impl App {
             Page::Notes => (PAGE_W, 284.0),
             Page::Developer => (PAGE_W, if self.servers.is_empty() { 240.0 } else { (TOP + 26.0 + self.servers.len() as f32 * 48.0 + 10.0).clamp(160.0, 320.0) }),
             Page::Workspaces => (PAGE_W, if self.store.workspaces.is_empty() { 240.0 } else { (TOP + 26.0 + self.store.workspaces.len() as f32 * 52.0 + 10.0).clamp(160.0, 320.0) }),
-            Page::Automations => (PAGE_W, {
-                let form = if self.auto_form { 70.0 } else { 0.0 };
-                let n = self.store.automations.len();
-                if n == 0 { 250.0 + form } else { (TOP + 26.0 + form + n as f32 * 52.0 + 10.0).clamp(160.0, 320.0) }
-            }),
             Page::Gaming => (PAGE_W, 258.0),
             Page::Packages => (PAGE_W, 296.0),
             Page::Integrations => (PAGE_W, 320.0),
@@ -1773,7 +1750,7 @@ impl App {
                 50 // tenths of a second
             } else if (self.page == Page::Focus && (self.focus.running() || self.timer.running()))
                 || (self.page == Page::Panel && self.anim_ok && self.panel_busy())
-                || (self.runs_busy() && matches!(self.page, Page::Automations | Page::Packages | Page::Developer))
+                || (self.runs_busy() && matches!(self.page, Page::Packages | Page::Developer))
                 || (self.page == Page::Downloads && !self.dl.active.is_empty() && self.anim_ok)
                 || (self.page == Page::Share && !self.xfers.is_empty())
             {
@@ -2424,7 +2401,7 @@ impl App {
             // Notes are multi-line: Enter is a new line, Esc leaves the note (it's saved).
             '\r' if f == Field::Note => self.edit.newline(),
             '\t' if f == Field::Note => self.edit.insert("    "),
-            '\r' | '\t' if matches!(f, Field::AutoName | Field::AutoCmd | Field::ClipSearch | Field::AppSearch | Field::PkgSearch) => self.field_enter(ch == '\t'),
+            '\r' | '\t' if matches!(f, Field::ClipSearch | Field::AppSearch | Field::PkgSearch) => self.field_enter(ch == '\t'),
             '\u{1b}' => {
                 // Esc leaves the field; a search box also clears.
                 if matches!(f, Field::ClipSearch | Field::AppSearch | Field::PkgSearch) {
@@ -3184,7 +3161,7 @@ impl App {
                 }
                 let hit = self.hit(x, y);
                 // Clicking anywhere but a field leaves it (its draft stays).
-                let keeps = matches!(hit, Some(Act::TodoInput | Act::AskInput | Act::AskProvider | Act::ClipSearchFocus | Act::LauncherSearch | Act::NoteEdit | Act::AutoField(_) | Act::PkgSearch | Act::ClipFilter(_)));
+                let keeps = matches!(hit, Some(Act::TodoInput | Act::AskInput | Act::AskProvider | Act::ClipSearchFocus | Act::LauncherSearch | Act::NoteEdit | Act::PkgSearch | Act::ClipFilter(_)));
                 if self.edit.focused && self.wifi_pw.is_none() && !keeps {
                     if matches!(self.field, Field::Ask | Field::Todo) {
                         self.edit.focused = false;
@@ -4428,7 +4405,7 @@ mod tests {
         a.store.settings.tabs.clear();
         assert_eq!(a.pages(), vec![Page::Media], "nothing pinned falls back to one tab");
         a.store.settings.tabs = saved;
-        assert_eq!(MODULES.len(), 23);
+        assert_eq!(MODULES.len(), 22);
         for m in MODULES {
             assert_eq!(Page::from_id(m.id()), Some(m), "{m:?} round-trips");
         }

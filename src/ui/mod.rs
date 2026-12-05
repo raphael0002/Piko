@@ -485,8 +485,7 @@ fn compact(a: &App, g: &Gfx, x0: f32, w: f32, h: f32) {
         Some(Live::Transfer) => return transfer_pill(a, g, x0, x1, h),
         Some(Live::Run) => {
             let r = &a.runs[0];
-            let icon = if matches!(r.tag, crate::runner::Tag::Automation(_)) { ic::BOLT } else { ic::PACKAGE };
-            scaled(g, pop, x0 + 24.0, cy, || g.icon(icon, x0 + 24.0, cy, 14.0, CYAN));
+            scaled(g, pop, x0 + 24.0, cy, || g.icon(ic::PACKAGE, x0 + 24.0, cy, 14.0, CYAN));
             g.text(&r.label, x0 + 42.0, 0.0, 120.0, h, 12.5, SEMIBOLD, Align::Left, WHITE);
             sweep(a, g, x0 + 170.0, cy - 2.5, x1 - 64.0 - x0 - 170.0, 5.0, CYAN);
             g.text(&mmss(r.started.elapsed().as_millis() as i64), x1 - 58.0, 0.0, 44.0, h, 12.0, MEDIUM, Align::Right, DIM);
@@ -1188,7 +1187,6 @@ impl Ui<'_> {
             Page::Developer => self.developer(l, w, h),
             Page::Workspaces => self.workspaces(l, w, h),
             Page::Ask => self.ask(l, w, h),
-            Page::Automations => self.automations(l, w, h),
             Page::Gaming => self.gaming(l, w),
             Page::Packages => self.packages(l, w, h),
             Page::Integrations => self.integrations(l, w, h),

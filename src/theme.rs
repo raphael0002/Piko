@@ -83,7 +83,6 @@ pub mod ic {
     pub const GAUGE: char = '\u{EC4A}';
     pub const TRANSFER: char = '\u{E8CB}';
 
-    pub const PLAY: char = '\u{E768}';
     pub const VOLUME: char = '\u{E767}';
     pub const MUTE: char = '\u{E74F}';
     pub const SUN: char = '\u{E706}';
@@ -139,7 +138,6 @@ pub fn page_icon(p: crate::app::Page) -> char {
         Developer => ic::CODE,
         Workspaces => ic::WORKSPACE,
         Ask => ic::SPARKLE,
-        Automations => ic::BOLT,
         Gaming => ic::GAME,
         Packages => ic::PACKAGE,
         Integrations => ic::LINK,
