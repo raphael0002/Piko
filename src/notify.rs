@@ -172,17 +172,6 @@ pub fn clear() {
     }
 }
 
-/// "2m", "3h", "Tue"
-pub fn ago(at_ms: i64, now_ms: i64) -> String {
-    let s = ((now_ms - at_ms) / 1000).max(0);
-    match s {
-        0..=59 => "now".into(),
-        60..=3599 => format!("{}m", s / 60),
-        3600..=86_399 => format!("{}h", s / 3600),
-        _ => format!("{}d", s / 86_400),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     #[test]
@@ -194,11 +183,4 @@ mod tests {
         assert!(super::new_ids(&seen, &[(1, 10)]).is_empty(), "dismissals are not new");
     }
 
-    #[test]
-    fn ago_buckets() {
-        assert_eq!(super::ago(0, 30_000), "now");
-        assert_eq!(super::ago(0, 125_000), "2m");
-        assert_eq!(super::ago(0, 7_300_000), "2h");
-        assert_eq!(super::ago(0, 3 * 86_400_000), "3d");
-    }
 }

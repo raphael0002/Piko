@@ -639,6 +639,25 @@ impl Gfx {
         }
     }
 
+    /// Caret position (x, y, line height) after UTF-16 index `idx` in word-wrapped text laid
+    /// out like `text_wrapped` (DirectWrite's own hit testing, so it matches what's drawn).
+    pub fn caret_pos(&self, s: &str, w: f32, size: f32, idx: usize) -> (f32, f32, f32) {
+        let Some(f) = self.format(size, REGULAR, Align::Left, false) else { return (0.0, 0.0, size * 1.3) };
+        let wide: Vec<u16> = s.encode_utf16().collect();
+        unsafe {
+            let Ok(l) = self.dwrite.CreateTextLayout(&wide, &f, w.max(1.0), 10_000.0) else { return (0.0, 0.0, size * 1.3) };
+            let _ = l.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+            let _ = l.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            let (mut x, mut y) = (0.0f32, 0.0f32);
+            let mut m = DWRITE_HIT_TEST_METRICS::default();
+            if l.HitTestTextPosition(idx.min(wide.len()) as u32, false, &mut x, &mut y, &mut m).is_ok() {
+                (x, y, m.height.max(size))
+            } else {
+                (0.0, 0.0, size * 1.3)
+            }
+        }
+    }
+
     /// Width of a single line of text in DIPs.
     pub fn measure(&self, s: &str, size: f32, weight: i32) -> f32 {
         let Some(l) = self.layout(s, size, weight, Align::Left, false, 4096.0, 100.0) else { return 0.0 };

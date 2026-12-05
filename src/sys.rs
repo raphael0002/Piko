@@ -44,15 +44,11 @@ pub const WM_APP_DRAG: u32 = WM_APP + 11; // wp = 1 enter / 2 over (lp = client 
 pub const WM_APP_DROP: u32 = WM_APP + 12; // Box<Vec<String>>
 pub const WM_APP_NOTES: u32 = WM_APP + 13; // Box<notify::Batch>
 pub const WM_APP_PRIVACY: u32 = WM_APP + 14; // Box<Privacy>
-pub const WM_APP_GEO: u32 = WM_APP + 15; // Box<Option<(f64, f64)>>
 pub const WM_APP_PHONE: u32 = WM_APP + 18; // Box<share::Incoming>
-pub const WM_APP_WEATHER: u32 = WM_APP + 20; // Box<Option<weather::Weather>>
 pub const WM_APP_ASK: u32 = WM_APP + 21; // Box<ask::Reply>
 pub const WM_APP_KEYCHECK: u32 = WM_APP + 22; // Box<String>
 pub const WM_APP_CAL: u32 = WM_APP + 23; // Box<Option<Vec<calendar::Event>>>
 pub const WM_APP_CONVERTED: u32 = WM_APP + 24; // Box<Option<String>>: new file
-pub const WM_APP_CAMFRAME: u32 = WM_APP + 25; // Box<camera::Frame>
-pub const WM_APP_CAMERR: u32 = WM_APP + 26; // Box<camera::CamError>
 pub const WM_APP_LS: u32 = WM_APP + 27; // Box<localsend::Event>
 pub const WM_APP_KDE: u32 = WM_APP + 28; // Box<kdeconnect::Event>
 pub const WM_APP_SHOT: u32 = WM_APP + 29; // Box<String>: a new screenshot file
@@ -66,6 +62,13 @@ pub const WM_APP_SMB: u32 = WM_APP + 36; // Box<Result<bool, String>>: iPhone sh
 pub const WM_APP_SMBFILE: u32 = WM_APP + 37; // Box<String>: a file the iPhone put in Inbox
 pub const WM_APP_OCR: u32 = WM_APP + 19; // Box<String>: recognised text (may be empty)
 pub const WM_APP_DEVICE_ON: u32 = WM_APP + 17; // Box<String>: endpoint id that became active
+pub const WM_APP_APPS: u32 = WM_APP + 38; // Box<Vec<launcher::AppEntry>>
+pub const WM_APP_SYS: u32 = WM_APP + 39; // Box<sysmon::Sample>
+pub const WM_APP_SERVERS: u32 = WM_APP + 40; // Box<Vec<sysmon::Server>>
+pub const WM_APP_DOWNLOADS: u32 = WM_APP + 41; // Box<downloads::Snapshot>
+pub const WM_APP_RUN: u32 = WM_APP + 42; // Box<runner::Finished>
+pub const WM_APP_MIXER: u32 = WM_APP + 43; // Box<Vec<MixerApp>>
+pub const WM_APP_PICKED: u32 = WM_APP + 44; // Box<Vec<String>>: files chosen in the Open dialog
 
 pub fn hwnd() -> HWND {
     HWND(HWND_RAW.load(Ordering::Relaxed) as *mut _)
@@ -208,10 +211,20 @@ pub fn decode_stream(stream: &IStream, max: u32) -> Option<(u32, u32, Vec<u8>)> 
 
 /// Shell thumbnail (or icon) for a file, decoded off the UI thread.
 pub fn spawn_thumb(key: u64, path: String) {
+    spawn_thumbs(vec![(key, path)]);
+}
+
+/// Many thumbnails (shelf at start, app icons): one thread, one after another.
+pub fn spawn_thumbs(items: Vec<(u64, String)>) {
+    if items.is_empty() {
+        return;
+    }
     std::thread::spawn(move || {
         com_mta();
-        if let Some((w, h, px)) = thumb(&path, 96) {
-            post(WM_APP_THUMB, Decoded { key, w, h, px });
+        for (key, path) in items {
+            if let Some((w, h, px)) = thumb(&path, 96) {
+                post(WM_APP_THUMB, Decoded { key, w, h, px });
+            }
         }
     });
 }
@@ -397,7 +410,13 @@ pub fn is_virtual_audio(name: &str) -> bool {
 
 // ---------------- power ----------------
 
-pub const POWER_GUIDS: [GUID; 3] = [GUID_ACDC_POWER_SOURCE, GUID_BATTERY_PERCENTAGE_REMAINING, GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS];
+pub const POWER_GUIDS: [GUID; 4] = [GUID_ACDC_POWER_SOURCE, GUID_BATTERY_PERCENTAGE_REMAINING, GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS, GUID_POWER_SAVING_STATUS];
+
+/// Battery saver (Energy saver) is on: decorative motion pauses, function never does.
+pub fn battery_saver() -> bool {
+    let mut s = SYSTEM_POWER_STATUS::default();
+    unsafe { GetSystemPowerStatus(&mut s).is_ok() && s.SystemStatusFlag == 1 }
+}
 
 pub fn register_power(hwnd: HWND) {
     for g in &POWER_GUIDS {
@@ -1175,20 +1194,187 @@ fn set_window_ghost(h: HWND, hide: bool) {
     }
 }
 
-// ---------------- location (for prayer times) ----------------
+// ---------------- processes ----------------
 
-/// One-shot Windows location lookup; posts WM_APP_GEO with Some((lat, lng)) or None.
-pub fn locate() {
+/// Full program path of a process (None for protected/system processes).
+pub fn pid_exe(pid: u32) -> Option<String> {
+    use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 1024];
+        let mut n = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, windows::core::PWSTR(buf.as_mut_ptr()), &mut n).is_ok();
+        let _ = CloseHandle(h);
+        ok.then(|| String::from_utf16_lossy(&buf[..n as usize]))
+    }
+}
+
+/// Program behind a window.
+pub fn window_exe(h: HWND) -> Option<String> {
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+    (pid != 0).then(|| pid_exe(pid)).flatten()
+}
+
+/// Full paths of every process this user can see.
+pub fn running_exes() -> Vec<String> {
+    use windows::Win32::System::Diagnostics::ToolHelp::*;
+    let mut out = Vec::new();
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return out };
+        let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut more = Process32FirstW(snap, &mut e).is_ok();
+        while more {
+            if let Some(p) = pid_exe(e.th32ProcessID) {
+                out.push(p);
+            }
+            more = Process32NextW(snap, &mut e).is_ok();
+        }
+        let _ = CloseHandle(snap);
+    }
+    out
+}
+
+// ---------------- files ----------------
+
+/// Put files on the clipboard the way Explorer's Copy does (paste into chats, mail, folders).
+pub fn copy_files(hwnd: HWND, paths: &[String]) -> bool {
+    // DROPFILES header, then NUL-separated wide paths, then a final NUL.
+    let mut wide: Vec<u16> = Vec::new();
+    for p in paths {
+        wide.extend(p.encode_utf16());
+        wide.push(0);
+    }
+    wide.push(0);
+    let head = std::mem::size_of::<DROPFILES>();
+    unsafe {
+        let Ok(mem) = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, head + wide.len() * 2) else { return false };
+        let p = GlobalLock(mem) as *mut u8;
+        if p.is_null() {
+            let _ = GlobalFree(Some(mem));
+            return false;
+        }
+        let df = p as *mut DROPFILES;
+        (*df).pFiles = head as u32;
+        (*df).fWide = BOOL(1);
+        std::ptr::copy_nonoverlapping(wide.as_ptr() as *const u8, p.add(head), wide.len() * 2);
+        let _ = GlobalUnlock(mem);
+        if OpenClipboard(Some(hwnd)).is_err() {
+            let _ = GlobalFree(Some(mem));
+            return false;
+        }
+        let _ = EmptyClipboard();
+        let ok = SetClipboardData(CF_HDROP.0 as u32, Some(HANDLE(mem.0))).is_ok();
+        let _ = CloseClipboard();
+        if !ok {
+            let _ = GlobalFree(Some(mem));
+        }
+        ok
+    }
+}
+
+/// Move a file to the Recycle Bin (recoverable; no dialog).
+pub fn recycle(path: &str) -> bool {
+    let from: Vec<u16> = path.encode_utf16().chain([0, 0]).collect();
+    let mut op = SHFILEOPSTRUCTW { wFunc: FO_DELETE, pFrom: PCWSTR(from.as_ptr()), fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT).0 as u16, ..Default::default() };
+    unsafe { SHFileOperationW(&mut op) == 0 && !op.fAnyOperationsAborted.as_bool() }
+}
+
+/// The Open dialog (multi-select). Modal: call only while the app isn't borrowed.
+/// Posts WM_APP_PICKED with the chosen files (nothing if cancelled).
+pub fn pick_files(owner: HWND) {
+    unsafe {
+        let Ok(d) = CoCreateInstance::<_, IFileOpenDialog>(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) else { return };
+        let _ = d.SetOptions(FOS_ALLOWMULTISELECT | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM);
+        let _ = d.SetTitle(&HSTRING::from("Choose files to send"));
+        if d.Show(Some(owner)).is_err() {
+            return;
+        }
+        let Ok(items) = d.GetResults() else { return };
+        let mut out = Vec::new();
+        for i in 0..items.GetCount().unwrap_or(0) {
+            if let Ok(item) = items.GetItemAt(i) {
+                if let Ok(p) = item.GetDisplayName(SIGDN_FILESYSPATH) {
+                    out.push(p.to_string().unwrap_or_default());
+                    CoTaskMemFree(Some(p.0 as _));
+                }
+            }
+        }
+        if !out.is_empty() {
+            post(WM_APP_PICKED, out);
+        }
+    }
+}
+
+// ---------------- per-app volume (Control center → Sound) ----------------
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MixerApp {
+    pub pid: u32,
+    pub name: String,
+    pub volume: f32,
+    pub muted: bool,
+}
+
+fn session_volumes() -> Vec<(u32, ISimpleAudioVolume)> {
+    let mut out = Vec::new();
+    unsafe {
+        let Ok(devices) = CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL) else { return out };
+        let Ok(dev) = devices.GetDefaultAudioEndpoint(eRender, eConsole) else { return out };
+        let Ok(mgr) = dev.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else { return out };
+        let Ok(list) = mgr.GetSessionEnumerator() else { return out };
+        for i in 0..list.GetCount().unwrap_or(0) {
+            let Ok(ctl) = list.GetSession(i) else { continue };
+            let Ok(ctl2) = ctl.cast::<IAudioSessionControl2>() else { continue };
+            if ctl2.IsSystemSoundsSession() == S_OK || ctl.GetState().is_ok_and(|s| s == AudioSessionStateExpired) {
+                continue;
+            }
+            let (Ok(pid), Ok(vol)) = (ctl2.GetProcessId(), ctl.cast::<ISimpleAudioVolume>()) else { continue };
+            if pid != 0 {
+                out.push((pid, vol));
+            }
+        }
+    }
+    out
+}
+
+/// Apps with an audio session on the default output, off the UI thread (WM_APP_MIXER).
+pub fn read_mixer() {
     std::thread::spawn(|| {
         com_mta();
-        let r = (|| {
-            let g = windows::Devices::Geolocation::Geolocator::new().ok()?;
-            let p = g.GetGeopositionAsync().ok()?.join().ok()?.Coordinate().ok()?.Point().ok()?.Position().ok()?;
-            Some((p.Latitude, p.Longitude))
-        })();
-        post(WM_APP_GEO, r);
+        let mut apps: Vec<MixerApp> = Vec::new();
+        for (pid, vol) in session_volumes() {
+            let name = pid_exe(pid).map(|p| crate::launcher::exe_name(&p)).unwrap_or_else(|| format!("App {pid}"));
+            let (volume, muted) = unsafe { (vol.GetMasterVolume().unwrap_or(0.0), vol.GetMute().is_ok_and(|m| m.as_bool())) };
+            match apps.iter_mut().find(|a| a.pid == pid) {
+                Some(a) => a.volume = a.volume.max(volume),
+                None => apps.push(MixerApp { pid, name, volume, muted }),
+            }
+        }
+        apps.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        post(WM_APP_MIXER, apps);
     });
 }
+
+/// Set one app's volume (all of its sessions), or toggle its mute.
+pub fn set_app_volume(pid: u32, volume: Option<f32>, mute: Option<bool>) {
+    std::thread::spawn(move || {
+        com_mta();
+        for (p, vol) in session_volumes() {
+            if p == pid {
+                unsafe {
+                    if let Some(v) = volume {
+                        let _ = vol.SetMasterVolume(v.clamp(0.0, 1.0), std::ptr::null());
+                    }
+                    if let Some(m) = mute {
+                        let _ = vol.SetMute(m, std::ptr::null());
+                    }
+                }
+            }
+        }
+    });
+}
+
 
 // ---------------- time zones ----------------
 

@@ -1,4 +1,4 @@
-//! Persistent state + pure feature logic (focus timer, water, to-do time parsing).
+//! Persistent state + pure feature logic (focus, timers, to-do time parsing, notes).
 //! Saved atomically to %APPDATA%\Islet\state.json. A corrupt file is moved aside,
 //! never silently overwritten.
 
@@ -106,8 +106,6 @@ pub struct Settings {
     pub ocr: bool,
     /// Ctrl+Alt+Space opens the Ask bar.
     pub ask_hotkey: bool,
-    /// Camera mirror button in the notch header.
-    pub mirror_button: bool,
     /// Nearby sharing with the LocalSend app on phones, and the phones that skip the Accept prompt.
     pub ls_enabled: bool,
     pub ls_trusted: Vec<String>,
@@ -144,10 +142,22 @@ pub struct Settings {
     pub cal_remind_min: u32,
     /// The island floats a little below the top edge, fully rounded.
     pub floating: bool,
-    /// Page order (indices into `app::ALL_PAGES`) and which ones are shown.
-    pub page_order: Vec<u8>,
-    pub page_show: [bool; 8],
+    /// Modules pinned to the tab bar, in order (ids from `Page::id`). Everything else is under More.
+    pub tabs: Vec<String>,
+    /// Motion profile: 0 snappy, 1 balanced, 2 expressive, 3 reduced.
+    pub motion: u8,
+    /// Game mode switches on by itself while a full-screen app runs.
+    pub game_auto: bool,
+    /// Peek when CPU stays above 90 % for half a minute (samples every 5 s in the background).
+    pub cpu_alerts: bool,
+    /// Peek when a download in the Downloads folder finishes.
+    pub download_peek: bool,
+    /// Peek with a preview when a screenshot is saved.
+    pub screenshot_peek: bool,
 }
+
+/// Default tab bar: the everyday modules (the rest live under More).
+pub const DEFAULT_TABS: [&str; 7] = ["media", "calendar", "shelf", "focus", "clipboard", "tasks", "launcher"];
 
 impl Default for Settings {
     fn default() -> Self {
@@ -175,7 +185,6 @@ impl Default for Settings {
             tray_icon: true,
             ocr: true,
             ask_hotkey: true,
-            mirror_button: true,
             ls_enabled: false,
             ls_trusted: Vec::new(),
             kde_enabled: false,
@@ -200,40 +209,18 @@ impl Default for Settings {
             ics_url: String::new(),
             cal_remind_min: 10,
             floating: false,
-            page_order: (0..8).collect(),
-            page_show: [true; 8],
+            tabs: DEFAULT_TABS.iter().map(|s| s.to_string()).collect(),
+            motion: 1,
+            game_auto: true,
+            cpu_alerts: false,
+            download_peek: true,
+            screenshot_peek: true,
         }
     }
 }
 
-#[derive(Serialize, Deserialize, Clone)]
-#[serde(default)]
-pub struct PrayerCfg {
-    pub enabled: bool,
-    pub lat: f64,
-    pub lng: f64,
-    pub place: String,
-    pub method: crate::prayer::Method,
-    pub hanafi: bool,
-    pub remind: bool,
-    /// Remind this many minutes before (0 = at the time).
-    pub before_min: u32,
-    /// Pause playing media when a prayer time arrives.
-    pub pause_media: bool,
-}
-
-impl Default for PrayerCfg {
-    fn default() -> Self {
-        Self { enabled: false, lat: 0.0, lng: 0.0, place: String::new(), method: crate::prayer::Method::Mwl, hanafi: false, remind: true, before_min: 0, pause_media: true }
-    }
-}
-
-impl PrayerCfg {
-    pub fn located(&self) -> bool {
-        self.lat != 0.0 || self.lng != 0.0
-    }
-}
-
+/// The retired kinds (prayer, water, weather) stay in the enum so older state files still load;
+/// `Store::load` swaps them for current ones and they're never offered again.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Widget {
     Week,
@@ -247,20 +234,18 @@ pub enum Widget {
     Weather,
 }
 
-pub const WIDGETS: [Widget; 9] = [Widget::Week, Widget::NextPrayer, Widget::Water, Widget::Focus, Widget::WorldClock, Widget::Battery, Widget::Moon, Widget::Countdown, Widget::Weather];
+pub const WIDGETS: [Widget; 6] = [Widget::Week, Widget::Focus, Widget::WorldClock, Widget::Battery, Widget::Moon, Widget::Countdown];
 
 impl Widget {
     pub fn label(self) -> &'static str {
         match self {
             Widget::Week => "Your week",
-            Widget::NextPrayer => "Next prayer",
-            Widget::Water => "Water",
+            Widget::NextPrayer | Widget::Water | Widget::Weather => "Your week",
             Widget::Focus => "Focus",
             Widget::WorldClock => "World clock",
             Widget::Battery => "Battery",
             Widget::Moon => "Moon",
             Widget::Countdown => "Countdown",
-            Widget::Weather => "Weather",
         }
     }
 }
@@ -374,60 +359,37 @@ pub struct Todo {
     pub notified: bool,
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+/// A quick note (Notes module). The first line is its title.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 #[serde(default)]
-pub struct Water {
-    pub bottle_ml: u32,
-    pub sip_ml: u32,
-    pub goal_ml: u32,
-    pub start_hour: u16,
-    pub end_hour: u16,
-    pub every_min: u32,
-    pub reminders: bool,
-    pub log: BTreeMap<String, u32>,
-    pub last_event: i64,
+pub struct NoteDoc {
+    pub text: String,
+    pub updated: i64,
 }
 
-impl Default for Water {
-    fn default() -> Self {
-        Self { bottle_ml: 500, sip_ml: 250, goal_ml: 2000, start_hour: 9, end_hour: 21, every_min: 60, reminders: true, log: BTreeMap::new(), last_event: 0 }
+impl NoteDoc {
+    pub fn title(&self) -> &str {
+        self.text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("New note")
     }
 }
 
-impl Water {
-    pub fn on(&self, ms: i64) -> u32 {
-        self.log.get(&local_at(ms).key()).copied().unwrap_or(0)
-    }
+/// A saved set of apps that launch together (Workspaces module): full program paths.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct Workspace {
+    pub name: String,
+    pub apps: Vec<String>,
+}
 
-    pub fn add(&mut self, ml: i32, now: i64) {
-        let key = local_at(now).key();
-        let v = self.log.entry(key).or_insert(0);
-        *v = (*v as i32 + ml).max(0) as u32;
-        self.last_event = now;
-        // keep ~2 months of history
-        while self.log.len() > 62 {
-            let first = self.log.keys().next().cloned();
-            if let Some(k) = first {
-                self.log.remove(&k);
-            }
-        }
-    }
-
-    /// Next instant a reminder may fire (None if reminders off or goal reached today).
-    pub fn next_reminder(&self, now: i64) -> Option<i64> {
-        if !self.reminders || self.on(now) >= self.goal_ml {
-            return None;
-        }
-        // >= now by construction; equal to now means "due" (the scheduler clamps its own minimum).
-        let mut t = self.last_event.max(now - self.every_min as i64 * 60_000) + self.every_min as i64 * 60_000;
-        let l = local_at(t);
-        if l.hour < self.start_hour {
-            t += (self.start_hour as i64 * 3600 - l.sec_of_day()) * 1000;
-        } else if l.hour >= self.end_hour {
-            t += (24 * 3600 - l.sec_of_day() + self.start_hour as i64 * 3600) * 1000;
-        }
-        Some(t)
-    }
+/// A command the user defined and runs from the notch (Automations module).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct Automation {
+    pub name: String,
+    /// Program and arguments, Windows quoting ("C:\\Program Files\\x.exe" --flag). Never run through a shell.
+    pub command: String,
+    /// Folder it runs in ("" = the user's home).
+    pub dir: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy)]
@@ -445,19 +407,30 @@ impl Default for FocusCfg {
     }
 }
 
+/// Shelf capacity: references to files (never copies), so this bounds thumbnails and the list.
+pub const SHELF_MAX: usize = 120;
+
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct Store {
     pub settings: Settings,
     pub shelf: Vec<String>,
     pub todos: Vec<Todo>,
-    pub water: Water,
     pub focus: FocusCfg,
-    pub prayer: PrayerCfg,
     pub widgets: WidgetCfg,
-    pub page: u8,
-    /// Notifications at or before this instant are hidden on Today ("Clear").
+    /// Module the notch opens on (a `Page::id`).
+    pub last_page: String,
+    /// Notifications at or before this instant are hidden ("Clear").
     pub notes_cleared_at: i64,
+    pub notes: Vec<NoteDoc>,
+    /// Apps pinned in the launcher (AppUserModelIDs / parsing names).
+    pub launcher_pins: Vec<String>,
+    /// Launch counts, so frequent apps rank first.
+    pub launcher_uses: BTreeMap<String, u32>,
+    pub workspaces: Vec<Workspace>,
+    pub automations: Vec<Automation>,
+    /// Countdown timer length in seconds (Focus → Timer).
+    pub timer_secs: u32,
 }
 
 fn path() -> Option<PathBuf> {
@@ -474,12 +447,17 @@ impl Store {
                 if s.settings.hover_delay_ms == 70 {
                     s.settings.hover_delay_ms = 0;
                 }
-                // A page order must be a permutation of all pages (new pages may have been added).
-                let mut o = s.settings.page_order.clone();
-                o.sort_unstable();
-                if o != (0..8).collect::<Vec<u8>>() {
-                    s.settings.page_order = (0..8).collect();
+                // Retired widgets (prayer, water, weather) become current ones.
+                for (i, slot) in s.widgets.slots.iter_mut().enumerate() {
+                    if !WIDGETS.contains(slot) {
+                        *slot = if i == 0 { Widget::Week } else { Widget::Moon };
+                    }
                 }
+                s.settings.motion = s.settings.motion.min(3);
+                if s.settings.tabs.is_empty() {
+                    s.settings.tabs = DEFAULT_TABS.iter().map(|t| t.to_string()).collect();
+                }
+                s.shelf.truncate(SHELF_MAX);
                 if matches!(s.settings.close_delay_ms, 260 | 150) {
                     s.settings.close_delay_ms = 80; // old defaults → snappier close
                 }
@@ -616,6 +594,139 @@ impl Focus {
     }
 }
 
+// ---------------- moon ----------------
+
+/// Moon phase for a unix-ms instant: (cycle fraction 0..1 where 0 = new, 0.5 = full,
+/// illuminated fraction 0..1). Mean synodic month from the 2000-01-06 new moon.
+pub fn moon(ms: i64) -> (f64, f64) {
+    let jd = ms as f64 / 86_400_000.0 + 2440587.5;
+    let age = (jd - 2451550.1).rem_euclid(29.530588853) / 29.530588853;
+    (age, (1.0 - (std::f64::consts::TAU * age).cos()) / 2.0)
+}
+
+pub fn moon_name(age: f64) -> &'static str {
+    match (age * 8.0).round() as i32 % 8 {
+        0 => "New moon",
+        1 => "Waxing crescent",
+        2 => "First quarter",
+        3 => "Waxing gibbous",
+        4 => "Full moon",
+        5 => "Waning gibbous",
+        6 => "Last quarter",
+        _ => "Waning crescent",
+    }
+}
+
+// ---------------- countdown timer & stopwatch (monotonic) ----------------
+
+/// Focus → Timer. Runs on the monotonic clock so a changed system time can't shift it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Countdown {
+    pub total_ms: i64,
+    pub ends_at: Option<std::time::Instant>,
+    pub paused_left: Option<i64>,
+}
+
+impl Countdown {
+    pub fn running(&self) -> bool {
+        self.ends_at.is_some()
+    }
+    pub fn active(&self) -> bool {
+        self.ends_at.is_some() || self.paused_left.is_some()
+    }
+    pub fn left(&self, now: std::time::Instant) -> i64 {
+        match (self.ends_at, self.paused_left) {
+            (Some(e), _) => e.saturating_duration_since(now).as_millis() as i64,
+            (None, Some(p)) => p,
+            _ => self.total_ms,
+        }
+    }
+    pub fn progress(&self, now: std::time::Instant) -> f32 {
+        1.0 - self.left(now) as f32 / self.total_ms.max(1) as f32
+    }
+    pub fn start(&mut self, total_ms: i64, now: std::time::Instant) {
+        self.total_ms = total_ms.max(1000);
+        self.paused_left = None;
+        self.ends_at = Some(now + std::time::Duration::from_millis(self.total_ms as u64));
+    }
+    pub fn toggle(&mut self, total_ms: i64, now: std::time::Instant) {
+        match (self.ends_at, self.paused_left) {
+            (Some(_), _) => {
+                self.paused_left = Some(self.left(now));
+                self.ends_at = None;
+            }
+            (None, Some(p)) => {
+                self.ends_at = Some(now + std::time::Duration::from_millis(p as u64));
+                self.paused_left = None;
+            }
+            (None, None) => self.start(total_ms, now),
+        }
+    }
+    pub fn reset(&mut self) {
+        self.ends_at = None;
+        self.paused_left = None;
+    }
+    /// True once, when a running timer reaches zero.
+    pub fn finished(&mut self, now: std::time::Instant) -> bool {
+        if self.ends_at.is_some_and(|e| e <= now) {
+            self.reset();
+            return true;
+        }
+        false
+    }
+}
+
+/// Focus → Stopwatch.
+#[derive(Clone, Debug, Default)]
+pub struct Stopwatch {
+    pub started: Option<std::time::Instant>,
+    pub acc_ms: i64,
+    /// Lap split times (elapsed at each lap), newest last.
+    pub laps: Vec<i64>,
+}
+
+impl Stopwatch {
+    pub fn running(&self) -> bool {
+        self.started.is_some()
+    }
+    pub fn active(&self) -> bool {
+        self.started.is_some() || self.acc_ms > 0
+    }
+    pub fn elapsed(&self, now: std::time::Instant) -> i64 {
+        self.acc_ms + self.started.map_or(0, |s| now.saturating_duration_since(s).as_millis() as i64)
+    }
+    pub fn toggle(&mut self, now: std::time::Instant) {
+        match self.started.take() {
+            Some(s) => self.acc_ms += now.saturating_duration_since(s).as_millis() as i64,
+            None => self.started = Some(now),
+        }
+    }
+    pub fn lap(&mut self, now: std::time::Instant) {
+        if self.running() {
+            self.laps.push(self.elapsed(now));
+            if self.laps.len() > 99 {
+                self.laps.remove(0);
+            }
+        }
+    }
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
+/// "12:34.5" under an hour, "1:02:03" past it.
+pub fn stopwatch_text(ms: i64) -> String {
+    let ms = ms.max(0);
+    let (h, m, s, t) = (ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms / 100 % 10);
+    if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m:02}:{s:02}.{t}") }
+}
+
+/// "1:05:00" past an hour, else "25:00".
+pub fn hmmss(ms: i64) -> String {
+    let s = (ms.max(0) + 999) / 1000;
+    if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
+}
+
 // ---------------- to-do time parsing ----------------
 
 fn parse_clock(t: &str) -> Option<i64> {
@@ -747,15 +858,37 @@ mod tests {
         assert_eq!((f.phase, f.round), (Phase::Ready, 1));
     }
 
+
     #[test]
-    fn water_math() {
-        let mut w = Water::default();
-        let now = now_ms();
-        w.add(250, now);
-        w.add(-500, now);
-        assert_eq!(w.on(now), 0);
-        w.add(2000, now);
-        assert!(w.next_reminder(now).is_none(), "goal met → no reminder");
+    fn timer_pauses_and_finishes_once() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let mut c = Countdown::default();
+        c.toggle(60_000, t0);
+        assert!(c.running());
+        c.toggle(60_000, t0 + Duration::from_secs(20)); // pause with 40 s left
+        assert_eq!(c.left(t0 + Duration::from_secs(500)), 40_000);
+        c.toggle(60_000, t0 + Duration::from_secs(30)); // resume
+        assert!(!c.finished(t0 + Duration::from_secs(60)));
+        assert!(c.finished(t0 + Duration::from_secs(71)));
+        assert!(!c.finished(t0 + Duration::from_secs(72)), "fires once");
+        assert!(!c.active());
+    }
+
+    #[test]
+    fn stopwatch_laps_and_text() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let mut s = Stopwatch::default();
+        s.toggle(t0);
+        s.lap(t0 + Duration::from_millis(1500));
+        s.toggle(t0 + Duration::from_secs(3)); // stop at 3 s
+        assert_eq!(s.elapsed(t0 + Duration::from_secs(99)), 3000);
+        assert_eq!(s.laps, vec![1500]);
+        assert_eq!(stopwatch_text(61_250), "01:01.2");
+        assert_eq!(stopwatch_text(3_723_000), "1:02:03");
+        assert_eq!(hmmss(25 * 60_000), "25:00");
+        assert_eq!(hmmss(3_900_000), "1:05:00");
     }
 
     #[test]
@@ -766,13 +899,32 @@ mod tests {
     }
 
     #[test]
-    fn water_reminder_fires_when_interval_elapses() {
-        let noon = local_midnight(now_ms()) + 12 * 3_600_000;
-        let w = Water { last_event: noon - 2 * 3_600_000, ..Water::default() };
-        let t = w.next_reminder(noon).expect("reminders on, goal not met");
-        assert!(t <= noon, "due at noon, got +{} ms", t - noon);
-        let after = Water { last_event: noon, ..Water::default() };
-        assert_eq!(after.next_reminder(noon), Some(noon + 3_600_000));
+    fn old_state_files_still_load() {
+        // A state file from before the redesign: water, prayer, page indices, a weather widget.
+        let old = r#"{"settings":{"page_order":[0,1,2,3,4,5,6,7],"page_show":[true,true,true,true,true,true,true,true],"mirror_button":true},
+            "water":{"goal_ml":3000},"prayer":{"enabled":true},"page":3,"widgets":{"slots":["Weather","NextPrayer"]},
+            "shelf":["C:\\a.txt"],"todos":[{"text":"x","done":false,"due":null}]}"#;
+        let s: Store = serde_json::from_str(old).expect("loads");
+        assert_eq!(s.shelf.len(), 1);
+        assert_eq!(s.todos.len(), 1);
+        assert_eq!(s.settings.tabs.len(), DEFAULT_TABS.len(), "fresh tab bar");
+        assert_eq!(s.settings.motion, 1);
+    }
+
+    #[test]
+    fn note_titles() {
+        let n = NoteDoc { text: "\n  Groceries \n milk".into(), updated: 0 };
+        assert_eq!(n.title(), "Groceries");
+        assert_eq!(NoteDoc::default().title(), "New note");
+    }
+
+    #[test]
+    fn moon_phase() {
+        // 2024-04-08 18:00 UTC was a new moon (total solar eclipse).
+        let (age, lit) = moon(1_712_599_200_000);
+        assert!(age < 0.03 || age > 0.97, "{age}");
+        assert!(lit < 0.01);
+        assert_eq!(moon_name(0.5), "Full moon");
     }
 
     #[test]
@@ -799,8 +951,8 @@ mod tests {
         let j = serde_json::to_string(&s).unwrap();
         let back: Store = serde_json::from_str(&j).unwrap();
         assert_eq!(back.todos, s.todos);
-        let partial: Store = serde_json::from_str(r#"{"water":{"goal_ml":3000}}"#).unwrap();
-        assert_eq!(partial.water.goal_ml, 3000);
-        assert_eq!(partial.water.sip_ml, 250);
+        let partial: Store = serde_json::from_str(r#"{"focus":{"focus_min":50}}"#).unwrap();
+        assert_eq!(partial.focus.focus_min, 50);
+        assert_eq!(partial.focus.short_min, 5);
     }
 }

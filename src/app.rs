@@ -23,16 +23,23 @@ use crate::media::{self, Snap};
 use crate::store::{self, local_at, now_ms, Focus, FocusEvent, Store, Todo};
 use crate::sys::{self, *};
 
+mod live;
+mod modules;
+use live::peek_page;
+pub use live::Live;
+pub use modules::{is_link, LAUNCHER_SLOTS};
+
 /// Window size in DIPs. The window never resizes; the notch animates inside it
 /// and the window region limits hit-testing to the visible shape.
 pub const MAX_W: f32 = 900.0;
-pub const MAX_H: f32 = 300.0;
+pub const MAX_H: f32 = 340.0;
 pub const CX: f32 = MAX_W / 2.0;
 pub const FLARE: f32 = 9.0;
 /// Floating style: gap between the screen's top edge and the island.
 pub const FLOAT_GAP: f32 = 10.0;
 pub const BAR_H: f32 = 30.0;
-pub const PAGE_W: f32 = 600.0;
+/// Width of every open page: tabs stay put under the cursor, pages morph in height only.
+pub const PAGE_W: f32 = 680.0;
 
 const T_HOVER: usize = 1;
 const T_LEAVE: usize = 2;
@@ -49,39 +56,163 @@ const T_PREVIEW: usize = 13;
 const T_PEEKS: usize = 14;
 const T_MOOD: usize = 15;
 const T_LYRIC_DEMO: usize = 16;
-const T_WEATHER: usize = 17;
 const T_CAL: usize = 18;
 const T_LS: usize = 19;
 /// While an app is in front on this monitor: a cheap full-screen check every second (replaces
 /// a location-change hook that woke Islet for every move of a video player's windows).
 const T_FS: usize = 21;
+/// Notes: save a moment after the last keystroke.
+const T_NOTE_SAVE: usize = 22;
+/// A destructive button's "click again to confirm" lapses.
+const T_CONFIRM: usize = 23;
+/// Developer page: refresh the listening servers while it's open.
+const T_SERVERS: usize = 24;
 /// Media key reserved for the lyrics preview (never produced by a real session).
 const DEMO_KEY: u64 = 0x15_1e7_de30;
 
+/// Every place the open notch can show. The first 23 are modules (tab bar / More grid);
+/// the rest are transient surfaces opened by an event.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Page {
     Media,
-    Today,
+    Calendar,
     Shelf,
     Focus,
-    Water,
+    Clipboard,
+    /// Tasks.
     Todo,
-    Widgets,
-    Prayer,
-    /// The Ask bar (Ctrl+Alt+Space). Not a tab.
-    Ask,
-    /// Camera mirror. Not a tab; the camera runs only while it's open.
-    Mirror,
-    /// A phone wants to send something: Accept / Decline. Not a tab.
-    Incoming,
-    /// QR to pair Islet Companion (Android). Not a tab.
-    Pair,
-    /// Quick panel: radios, brightness, volume, mic, dark mode… Not a tab.
+    Launcher,
+    /// Control center: radios, sliders, sound mixer, hidden tray icons.
     Panel,
-    /// Quick Share: pick the Android phone to send to. Not a tab.
+    Notifications,
+    /// Universal Share: nearby devices, transfers, iPhone.
+    Share,
+    Monitor,
+    Downloads,
+    Screenshots,
+    Meetings,
+    Notes,
+    Developer,
+    Workspaces,
+    /// AI actions and the Ask bar (Ctrl+Alt+Space).
+    Ask,
+    Automations,
+    Gaming,
+    Packages,
+    Integrations,
+    Widgets,
+    /// Every module in a grid (the tab bar holds only favourites).
+    More,
+    /// A phone wants to send something: Accept / Decline.
+    Incoming,
+    /// QR to pair Islet Companion (Android).
+    Pair,
+    /// Quick Share: pick the Android phone to send to.
     SendTo,
-    /// Running transfers, each with Cancel (open the notch on the transfer peek). Not a tab.
-    Transfers,
+}
+
+/// Modules in the More grid's order. Settings (module 23) is its own window, reached from the
+/// gear and the last tile.
+pub const MODULES: [Page; 23] = [
+    Page::Media,
+    Page::Calendar,
+    Page::Shelf,
+    Page::Focus,
+    Page::Clipboard,
+    Page::Todo,
+    Page::Launcher,
+    Page::Panel,
+    Page::Notifications,
+    Page::Share,
+    Page::Monitor,
+    Page::Downloads,
+    Page::Screenshots,
+    Page::Meetings,
+    Page::Notes,
+    Page::Developer,
+    Page::Workspaces,
+    Page::Ask,
+    Page::Automations,
+    Page::Gaming,
+    Page::Packages,
+    Page::Integrations,
+    Page::Widgets,
+];
+
+impl Page {
+    /// Stable id for settings (tab bar order, last page).
+    pub fn id(self) -> &'static str {
+        match self {
+            Page::Media => "media",
+            Page::Calendar => "calendar",
+            Page::Shelf => "shelf",
+            Page::Focus => "focus",
+            Page::Clipboard => "clipboard",
+            Page::Todo => "tasks",
+            Page::Launcher => "launcher",
+            Page::Panel => "control",
+            Page::Notifications => "notifications",
+            Page::Share => "share",
+            Page::Monitor => "monitor",
+            Page::Downloads => "downloads",
+            Page::Screenshots => "screenshots",
+            Page::Meetings => "meetings",
+            Page::Notes => "notes",
+            Page::Developer => "developer",
+            Page::Workspaces => "workspaces",
+            Page::Ask => "ai",
+            Page::Automations => "automations",
+            Page::Gaming => "gaming",
+            Page::Packages => "packages",
+            Page::Integrations => "integrations",
+            Page::Widgets => "widgets",
+            Page::More => "more",
+            Page::Incoming => "incoming",
+            Page::Pair => "pair",
+            Page::SendTo => "sendto",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Page::Media => "Media",
+            Page::Calendar => "Calendar",
+            Page::Shelf => "Shelf",
+            Page::Focus => "Focus",
+            Page::Clipboard => "Clipboard",
+            Page::Todo => "Tasks",
+            Page::Launcher => "Launcher",
+            Page::Panel => "Control",
+            Page::Notifications => "Notifications",
+            Page::Share => "Share",
+            Page::Monitor => "Monitor",
+            Page::Downloads => "Downloads",
+            Page::Screenshots => "Screenshots",
+            Page::Meetings => "Meetings",
+            Page::Notes => "Notes",
+            Page::Developer => "Developer",
+            Page::Workspaces => "Workspaces",
+            Page::Ask => "AI",
+            Page::Automations => "Automations",
+            Page::Gaming => "Gaming",
+            Page::Packages => "Packages",
+            Page::Integrations => "Integrations",
+            Page::Widgets => "Widgets",
+            Page::More => "All modules",
+            Page::Incoming => "Incoming",
+            Page::Pair => "Pair",
+            Page::SendTo => "Send",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Page> {
+        MODULES.into_iter().find(|p| p.id() == id)
+    }
+
+    /// Opened by an event, not by navigation (no tab, never remembered as the last page).
+    pub fn transient(self) -> bool {
+        matches!(self, Page::Incoming | Page::Pair | Page::SendTo)
+    }
 }
 
 /// A Quick Share request waiting for Accept / Decline, with the code the phone shows.
@@ -99,7 +230,7 @@ pub const COPYDATA_SEND: usize = 0x51534E44; // "QSND"
 /// LocalSend's (single) outgoing transfer in `xfers`; Quick Share ids count up from 1.
 pub const LS_XFER: u64 = u64::MAX;
 
-/// A transfer running in the background (shown as a live peek, never a pinned page).
+/// A transfer running in the background (a live activity; open the notch on it for details).
 pub struct Xfer {
     pub id: u64,
     pub peer: String,
@@ -107,6 +238,15 @@ pub struct Xfer {
     pub done: u64,
     pub total: u64,
     pub start: Instant,
+}
+
+/// A finished transfer, for the Share page's history (this session only).
+pub struct XferLog {
+    pub peer: String,
+    pub out: bool,
+    pub ok: bool,
+    pub detail: String,
+    pub at: i64,
 }
 
 /// What a right-click landed on, with what its menu can offer.
@@ -140,10 +280,33 @@ pub struct AskState {
     pub key_check: String,
     /// The AI this question goes to (index into `ask::PROVIDERS`).
     pub provider: u8,
+    /// The action chip that asked (0 none, 1 summarize, 2 rewrite, 3 explain, 4 translate).
+    pub action: u8,
 }
 
-/// Stable order (the saved page index refers to this list).
-pub const ALL_PAGES: [Page; 8] = [Page::Media, Page::Today, Page::Shelf, Page::Focus, Page::Water, Page::Todo, Page::Widgets, Page::Prayer];
+/// Which text input owns the keyboard. Inputs keep their drafts when focus moves between them.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum Field {
+    #[default]
+    None,
+    Todo,
+    Ask,
+    Wifi,
+    ClipSearch,
+    AppSearch,
+    Note,
+    AutoName,
+    AutoCmd,
+    PkgSearch,
+}
+
+/// How a status peek reads.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tone {
+    Info,
+    Good,
+    Bad,
+}
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum PeekKind {
@@ -156,10 +319,8 @@ pub enum PeekKind {
     Net { online: bool, name: String, wifi: bool },
     Output(String),
     Reminder(String),
-    Water,
     Focus(String),
     Track,
-    Prayer(String, String),
     Note(u32),
     Privacy { cam: bool, app: String },
     /// Something arrived from a paired phone: (what, detail).
@@ -173,8 +334,10 @@ pub enum PeekKind {
     Converted(String, bool),
     /// Smart OCR result: (first words, found any text).
     Copied(String, bool),
-    /// A file transfer running in the background: (peer, sending?, others queued/running).
-    Transfer { peer: String, out: bool, more: usize },
+    /// A new screenshot (its path, for the preview).
+    Shot(String),
+    /// A finished operation (download, automation, install, workspace…): icon, tone, title, detail.
+    Status(char, Tone, String, String),
 }
 
 pub struct Peek {
@@ -191,14 +354,31 @@ pub enum Act {
     Seek,
     Lyrics,
     Line(i64),
+    /// Media: switch to another app's session (index into the session list).
+    Session(u8),
     ShelfItem(usize),
     ShelfRemove(usize),
     ShelfClear,
+    /// Clipboard: copy view row #n, pin/unpin it, filter, search box, clear history.
     Clip(usize),
+    ClipPin(usize),
+    ClipFilter(u8),
+    ClipClear,
+    /// Clipboard: the search box.
+    ClipSearchFocus,
     FocusToggle,
     FocusSkip,
     FocusReset,
-    Water(i32),
+    /// Focus page mode: 0 Pomodoro, 1 Timer, 2 Stopwatch.
+    FocusMode(u8),
+    TimerToggle,
+    TimerReset,
+    TimerPreset(u16),
+    /// ±1 minute on the timer.
+    TimerAdj(i8),
+    SwToggle,
+    SwLap,
+    SwReset,
     TodoInput,
     TodoCheck(usize),
     TodoDelete(usize),
@@ -207,10 +387,10 @@ pub enum Act {
     AskCopy,
     /// Switch to the next AI that has a key.
     AskProvider,
+    /// AI action on the latest copied text: 1 summarize, 2 rewrite, 3 explain, 4 translate.
+    AiAction(u8),
     /// Header button: open the Ask bar.
     OpenAsk,
-    /// Header button: camera mirror on/off.
-    Mirror,
     /// Answer to a phone's send request: 0 decline, 1 accept, 2 always accept.
     LsDecide(u8),
     /// Answer to an Android phone's pair request.
@@ -219,13 +399,13 @@ pub enum Act {
     QsDecide(bool),
     /// Quick Share picker: send to phone #n.
     QsSend(u8),
-    /// Transfers page: stop transfer #n.
+    /// Stop transfer #n.
     XferCancel(u8),
     /// Shelf page while dragging files: the "Send to phone" drop zone (not clickable).
     DropSend,
     /// Close a pinned page (the pairing QR).
     Close,
-    /// Header button: the quick panel on/off.
+    /// Header button: the control center on/off.
     Panel,
     /// Calendar: -1/+1 month, 0 back to today.
     CalMonth(i8),
@@ -239,7 +419,7 @@ pub enum Act {
     QSlider(u8),
     /// A hidden tray icon in the quick panel (left click).
     Tray(u8),
-    /// Quick panel view: 0 controls, 1 Wi-Fi, 2 Bluetooth, 3 hidden icons.
+    /// Quick panel view: 0 controls, 1 Wi-Fi, 2 Bluetooth, 3 hidden icons, 4 sound mixer.
     PanelView(u8),
     /// Wi-Fi network #n (join), rescan, Windows' Wi-Fi page.
     WifiNet(u8),
@@ -248,14 +428,78 @@ pub enum Act {
     BtDev(usize),
     BtScan,
     ConnSettings,
+    /// Sound mixer: app #n's volume slider (dragged) and its mute button.
+    MixVol(usize),
+    MixMute(usize),
     /// Open the meeting link of upcoming event #n.
     Join(usize),
     /// Open the app behind notification `id`.
     Note(u32),
     OpenSettings,
+    /// Open Settings on a section.
+    SettingsAt(u8),
     /// Shelf: show/hide the pairing QR (starts sharing if it was off).
     Phone,
     PhoneStop,
+    /// Share page tab: 0 Nearby, 1 Transfers, 2 iPhone.
+    ShareTab(u8),
+    /// Share: choose files to send (Open dialog → Quick Share picker).
+    ShareSend,
+    /// Share: Quick Share visibility on/off.
+    QsVisible,
+    SmbCopy,
+    ShortcutsCopy,
+    /// Launcher: start result/pinned app #n, pin/unpin it.
+    App(usize),
+    AppPin(usize),
+    LauncherSearch,
+    /// Downloads row #n (recent list): open, show in folder, keep on shelf.
+    DlOpen(usize),
+    DlReveal(usize),
+    DlShelf(usize),
+    /// Screenshot #n: open, copy, keep on shelf, move to Recycle Bin.
+    ShotOpen(usize),
+    ShotCopy(usize),
+    ShotShelf(usize),
+    ShotDelete(usize),
+    Snip,
+    /// Open a known folder: 0 Downloads, 1 Screenshots.
+    OpenFolder(u8),
+    /// Notes: pick #n, new, delete current, copy current, edit.
+    NoteSel(usize),
+    NoteNew,
+    NoteDelete,
+    NoteCopy,
+    NoteEdit,
+    /// Developer: open / stop local server #n.
+    ServerOpen(usize),
+    ServerStop(usize),
+    /// Workspaces: save the open apps, launch / delete #n.
+    WsSave,
+    WsLaunch(usize),
+    WsDelete(usize),
+    /// Automations: run / stop / delete #n, the new-automation form and its fields.
+    AutoRun(usize),
+    AutoStop(usize),
+    AutoDelete(usize),
+    AutoNew,
+    AutoField(u8),
+    AutoSave,
+    /// Gaming: game mode on/off, automatic for full-screen apps.
+    GameToggle,
+    GameAuto,
+    /// Packages: tab (0 updates, 1 search), check for updates, search box, install/upgrade row #n.
+    PkgTab(u8),
+    PkgRefresh,
+    PkgSearch,
+    PkgInstall(usize),
+}
+
+impl Act {
+    /// Actions that destroy or interrupt something: the first click arms, the second confirms.
+    pub fn destructive(self) -> bool {
+        matches!(self, Act::ShelfClear | Act::ClipClear | Act::NoteDelete | Act::ServerStop(_) | Act::WsDelete(_) | Act::AutoDelete(_) | Act::AutoStop(_) | Act::PkgInstall(_) | Act::ShotDelete(_) | Act::NotesClear)
+    }
 }
 
 #[derive(Default)]
@@ -267,10 +511,31 @@ pub struct Editor {
     pub anchor: Option<usize>,
     pub(crate) undo: Vec<(Vec<char>, usize)>,
     pub(crate) redo: Vec<(Vec<char>, usize)>,
+    /// Longest text allowed (0 = `MAX`). Notes allow far more than a one-line field.
+    pub limit: usize,
 }
 
 impl Editor {
     pub const MAX: usize = 300;
+
+    pub fn cap(&self) -> usize {
+        if self.limit == 0 { Self::MAX } else { self.limit }
+    }
+
+    /// A line break (multi-line fields only; `insert` drops control characters).
+    pub fn newline(&mut self) {
+        if self.text.len() >= self.cap() {
+            return;
+        }
+        self.snapshot();
+        self.take_selection();
+        self.text.insert(self.cursor, '\n');
+        self.cursor += 1;
+    }
+
+    pub fn string(&self) -> String {
+        self.text.iter().collect()
+    }
 
     /// Selected range (start, end), if any.
     pub fn selection(&self) -> Option<(usize, usize)> {
@@ -313,7 +578,7 @@ impl Editor {
     pub fn insert(&mut self, s: &str) {
         self.snapshot();
         self.take_selection();
-        let room = Self::MAX.saturating_sub(self.text.len());
+        let room = self.cap().saturating_sub(self.text.len());
         let chars: Vec<char> = s.chars().filter(|c| !c.is_control()).take(room).collect();
         let n = chars.len();
         self.text.splice(self.cursor..self.cursor, chars);
@@ -440,9 +705,21 @@ pub struct App {
     pub mouse: (f32, f32),
     press: Option<(Act, f32, f32)>,
     pub scrub: Option<f32>,
+    /// The focused text input's editor, which input it is, and the other inputs' drafts.
     pub edit: Editor,
+    pub field: Field,
+    pub drafts: HashMap<Field, Editor>,
     pub todo_scroll: usize,
     pub hidden: bool,
+    /// Vertical scroll of each page's list (kept while you move between pages), and the
+    /// furthest each can scroll (written while drawing).
+    pub scrolls: HashMap<Page, Spring>,
+    pub scroll_max: std::cell::RefCell<HashMap<Page, f32>>,
+    /// Horizontal scroll of the shelf and the screenshot strip.
+    pub shelf_x: Spring,
+    pub shots_x: Spring,
+    /// A destructive button armed by its first click (the second confirms).
+    pub confirm: Option<Act>,
     // data
     pub peek: Option<Peek>,
     pub media: Option<Snap>,
@@ -471,20 +748,17 @@ pub struct App {
     pub share_url: Option<String>,
     pub share_qr: Option<(usize, Vec<bool>)>,
     pub show_qr: bool,
-    /// Latest forecast for the weather widget, and when/where it was requested.
-    pub weather: Option<crate::weather::Weather>,
-    weather_req: Option<(Instant, (i64, i64))>,
+    /// Pinned clipboard items (in memory, like the history) and the filter (0 all, 1 pinned, 2 links).
+    pub clip_pins: Vec<String>,
+    pub clip_filter: u8,
     pub ask: AskState,
-    /// Latest camera frame and why the camera can't show, for the mirror.
-    pub cam_img: Option<Image>,
-    pub cam_err: Option<&'static str>,
     /// Nearby sharing: running?, phones found, and the request waiting for an answer
     /// (id, from, fingerprint, files, text).
-    ls_on: bool,
+    pub ls_on: bool,
     pub ls_devices: Vec<crate::localsend::Device>,
     pub ls_incoming: Option<(u64, String, String, Vec<(String, u64)>, Option<String>)>,
     /// Android link: running?, phones connected now, and a pair request waiting (id, name).
-    kde_on: bool,
+    pub kde_on: bool,
     pub kde_phones: Vec<crate::kdeconnect::Phone>,
     pub kde_pair: Option<(String, String)>,
     /// Quick Share (Android phones, no app): running?, phones seen while the picker is open,
@@ -496,6 +770,9 @@ pub struct App {
     pub qs_incoming: Option<QsAsk>,
     pub qs_pick: Option<crate::quickshare::What>,
     pub xfers: Vec<Xfer>,
+    pub xfer_log: Vec<XferLog>,
+    /// Share page tab: 0 Nearby, 1 Transfers, 2 iPhone.
+    pub share_tab: u8,
     /// The Islet Companion pairing QR (modules) while its page is open.
     pub pair_qr: Option<(usize, Vec<bool>)>,
     /// Quick panel state (read when it opens).
@@ -506,8 +783,6 @@ pub struct App {
     /// Notifications dismissed this session.
     pub dismissed: std::collections::HashSet<u32>,
     pub mic_muted: Option<bool>,
-    /// Water level shown (0..1+), springing to the logged amount so the glass fills like liquid.
-    pub water_fill: Spring,
     pub dark: bool,
     /// Hidden tray icons for the quick panel: (name, program, icon).
     pub tray: Vec<(String, String, Option<Image>)>,
@@ -522,7 +797,50 @@ pub struct App {
     pub wifi_note: Option<String>,
     pub bt_note: Option<String>,
     pub panel_scroll: f32,
+    /// Sound mixer: apps playing audio, and the one whose slider is being dragged.
+    pub mixer: Vec<sys::MixerApp>,
     pub awake: bool,
+    /// Focus page mode (0 Pomodoro, 1 Timer, 2 Stopwatch), the timer and the stopwatch.
+    pub focus_mode: u8,
+    pub timer: store::Countdown,
+    pub stopwatch: store::Stopwatch,
+    /// Launcher: every app (scanned when first needed) and when.
+    pub apps: Vec<crate::launcher::AppEntry>,
+    apps_at: Option<Instant>,
+    /// Monitor: recent samples (newest last) and when CPU went hot (for the opt-in alert).
+    pub sys_hist: std::collections::VecDeque<crate::sysmon::Sample>,
+    cpu_hot_since: Option<Instant>,
+    cpu_alerted: bool,
+    /// Developer: listening local servers.
+    pub servers: Vec<crate::sysmon::Server>,
+    /// Downloads folder: what's downloading and recently finished; paths already announced.
+    pub dl: crate::downloads::Snapshot,
+    dl_seen: std::collections::HashSet<String>,
+    dl_ready: bool,
+    /// Recent screenshots, newest first.
+    pub shots: Vec<String>,
+    /// Notes: the open note.
+    pub note_sel: usize,
+    /// Programs running for Automations and Packages, and each automation's last result.
+    pub runs: Vec<Run>,
+    run_seq: u64,
+    pub auto_last: HashMap<usize, (bool, String, i64)>,
+    /// The new-automation form is open.
+    pub auto_form: bool,
+    pub pkgs: Pkgs,
+    /// Game mode: on, and whether it was switched on automatically (full screen).
+    pub game: bool,
+    game_auto_on: bool,
+    /// Battery saver is on (decorative motion pauses).
+    pub saver: bool,
+    /// System monitor sampling interval asked of the sampler thread (0 = stopped).
+    sampler_ms: u32,
+    /// App icons already requested (so a re-render doesn't ask again).
+    icon_req: std::collections::HashSet<u64>,
+    /// Last sound-mixer write (drags are throttled).
+    mix_at: Instant,
+    /// Where the cursor was at the companion's last glance (screen pixels).
+    glance_pt: (i32, i32),
     swipe_acc: i32,
     swipe_at: Instant,
     /// Calendar events for the coming week, the load status, and reminders already shown.
@@ -556,12 +874,35 @@ pub struct App {
     pub blink: Spring,
     /// Opened with the hotkey: stays open until hotkey/Esc/click elsewhere.
     pinned: bool,
-    prayer_fired: i64,
-    prayer_paused: i64,
-    /// An important peek that arrived while the island was open or hidden.
-    pending: Option<(PeekKind, u32)>,
+    /// Peeks waiting their turn (important ones that arrived while the island was open,
+    /// hidden, or showing another important one). Bounded, deduplicated, ordered by priority.
+    queue: std::collections::VecDeque<(PeekKind, u32)>,
     pub settings_win: Option<crate::settings::SettingsWin>,
 }
+
+/// A program started from the notch (automation or WinGet).
+pub struct Run {
+    pub id: u64,
+    pub tag: crate::runner::Tag,
+    pub label: String,
+    pub pid: u32,
+    pub started: Instant,
+}
+
+/// Packages (WinGet) page state.
+#[derive(Default)]
+pub struct Pkgs {
+    pub tab: u8,
+    /// None = not checked yet, Some(false) = WinGet missing.
+    pub available: Option<bool>,
+    pub updates: Option<Vec<crate::runner::Pkg>>,
+    pub results: Vec<crate::runner::Pkg>,
+    pub error: Option<String>,
+    pub checked_at: i64,
+}
+
+/// Clipboard history length (pinned items don't count and are never dropped).
+pub const CLIP_MAX: usize = 50;
 
 pub fn path_key(p: &str) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -579,7 +920,8 @@ impl App {
         let scale = monitor_scale(mon);
         let gfx = Gfx::new(hwnd, (MAX_W * scale).ceil() as u32, (MAX_H * scale).ceil() as u32)?;
         let store = Store::load();
-        let page = ALL_PAGES.get(store.page as usize).copied().unwrap_or(Page::Media);
+        anim::set_profile(store.settings.motion);
+        let page = Page::from_id(&store.last_page).unwrap_or(Page::Media);
         let mut a = Self {
             hwnd,
             gfx,
@@ -605,7 +947,7 @@ impl App {
             frame_dt: 1.0 / 60.0,
             was_moving: false,
             dirty: true,
-            anim_ok: sys::animations_enabled(),
+            anim_ok: sys::animations_enabled() && store.settings.motion != 3,
             compact_id: 0,
             region: (0, 0, 0, 0),
             tick_ms: 0,
@@ -621,8 +963,15 @@ impl App {
             press: None,
             scrub: None,
             edit: Editor::default(),
+            field: Field::None,
+            drafts: HashMap::new(),
             todo_scroll: 0,
             hidden: false,
+            scrolls: HashMap::new(),
+            scroll_max: Default::default(),
+            shelf_x: Spring::new(0.0, 0.1),
+            shots_x: Spring::new(0.0, 0.1),
+            confirm: None,
             peek: None,
             media: None,
             art: None,
@@ -647,9 +996,9 @@ impl App {
             share_qr: None,
             show_qr: false,
             demo_saved: None,
+            clip_pins: Vec::new(),
+            clip_filter: 0,
             ask: AskState::default(),
-            cam_img: None,
-            cam_err: None,
             ls_on: false,
             ls_devices: Vec::new(),
             ls_incoming: None,
@@ -662,13 +1011,14 @@ impl App {
             qs_incoming: None,
             qs_pick: None,
             xfers: Vec::new(),
+            xfer_log: Vec::new(),
+            share_tab: 0,
             pair_qr: None,
             radios: Default::default(),
             cal_offset: 0,
             cal_sel: None,
             dismissed: Default::default(),
             mic_muted: None,
-            water_fill: Spring::new(0.0, 0.0005),
             dark: false,
             tray: Vec::new(),
             panel_view: 0,
@@ -680,15 +1030,40 @@ impl App {
             wifi_note: None,
             bt_note: None,
             panel_scroll: 0.0,
+            mixer: Vec::new(),
             awake: false,
+            focus_mode: 0,
+            timer: Default::default(),
+            stopwatch: Default::default(),
+            apps: Vec::new(),
+            apps_at: None,
+            sys_hist: Default::default(),
+            cpu_hot_since: None,
+            cpu_alerted: false,
+            servers: Vec::new(),
+            dl: Default::default(),
+            dl_seen: Default::default(),
+            dl_ready: false,
+            shots: Vec::new(),
+            note_sel: 0,
+            runs: Vec::new(),
+            run_seq: 0,
+            auto_last: HashMap::new(),
+            auto_form: false,
+            pkgs: Pkgs::default(),
+            game: false,
+            game_auto_on: false,
+            saver: sys::battery_saver(),
+            sampler_ms: 0,
+            icon_req: Default::default(),
+            mix_at: Instant::now(),
+            glance_pt: (0, 0),
             swipe_acc: 0,
             swipe_at: Instant::now() - std::time::Duration::from_secs(5),
             events: Vec::new(),
             cal_status: String::new(),
             cal_fired: Vec::new(),
             cal_url_seen: String::new(),
-            weather: None,
-            weather_req: None,
             ignore_clip: false,
             copied: None,
             notes: Vec::new(),
@@ -706,9 +1081,7 @@ impl App {
             peek_demo: Vec::new(),
             blink: Spring::new(0.0, 0.002),
             pinned: false,
-            prayer_fired: now_ms(),
-            prayer_paused: now_ms(),
-            pending: None,
+            queue: Default::default(),
             settings_win: None,
         };
         // Grow from nothing on launch: the first spring is the hello animation.
@@ -745,13 +1118,13 @@ impl App {
         sys::set_ask_hotkey(self.hwnd, self.store.settings.ask_hotkey);
         self.caps = sys::caps_on();
         self.hkl = sys::fg_layout();
-        for p in self.store.shelf.clone() {
-            sys::spawn_thumb(path_key(&p), p);
-        }
+        sys::spawn_thumbs(self.store.shelf.iter().map(|p| (path_key(p), p.clone())).collect());
         if self.store.settings.share {
             self.set_share(true);
         }
-        self.refresh_weather(false);
+        crate::downloads::watch();
+        self.load_shots();
+        self.sync_sampler();
         self.refresh_calendar(false);
         self.sync_nearby();
         sys::set_tray_icon(self.hwnd, self.store.settings.tray_icon);
@@ -788,20 +1161,33 @@ impl App {
             Page::Media if self.lyrics_on && self.media.is_some() => (820.0, 232.0),
             // One width for every page: tabs stay put under the cursor, pages morph in height only.
             Page::Media => (PAGE_W, 204.0),
-            Page::Shelf => (PAGE_W, 212.0),
-            Page::Focus => (PAGE_W, 200.0),
-            Page::Water => (PAGE_W, 212.0),
-            Page::Todo => (PAGE_W, 254.0),
-            Page::Today => (PAGE_W, 282.0),
+            // One row of tiles when it fits, two rows that scroll sideways when it doesn't.
+            Page::Shelf => (PAGE_W, if self.store.shelf.len() > crate::ui::SHELF_ONE_ROW { 300.0 } else { 214.0 }),
+            Page::Clipboard => (PAGE_W, 292.0),
+            Page::Focus => (PAGE_W, 236.0),
+            Page::Todo => (PAGE_W, 270.0),
+            Page::Calendar => (PAGE_W, 272.0),
+            Page::Notifications => (PAGE_W, 292.0),
+            Page::Launcher => (PAGE_W, 262.0),
+            Page::Share => (PAGE_W, 312.0),
+            Page::Monitor => (PAGE_W, 306.0),
+            Page::Downloads => (PAGE_W, 284.0),
+            Page::Screenshots => (PAGE_W, 236.0),
+            Page::Meetings => (PAGE_W, 244.0),
+            Page::Notes => (PAGE_W, 284.0),
+            Page::Developer => (PAGE_W, 280.0),
+            Page::Workspaces => (PAGE_W, 264.0),
+            Page::Automations => (PAGE_W, if self.auto_form { 250.0 } else { 284.0 }),
+            Page::Gaming => (PAGE_W, 258.0),
+            Page::Packages => (PAGE_W, 296.0),
+            Page::Integrations => (PAGE_W, 304.0),
             Page::Widgets => (PAGE_W, 226.0),
-            Page::Prayer => (PAGE_W, 236.0),
+            Page::More => (PAGE_W, 300.0),
             Page::Ask => (PAGE_W, self.ask_height()),
-            Page::Mirror => (PAGE_W, 236.0),
             Page::Incoming => (PAGE_W, 154.0 + 19.0 * self.incoming_lines() as f32),
             Page::Pair => (PAGE_W, 244.0),
             Page::SendTo => (PAGE_W, 112.0 + 44.0 * self.qs_devices.len().clamp(1, 4) as f32),
-            Page::Transfers => (PAGE_W, 100.0 + 52.0 * self.xfers.len().clamp(1, 4) as f32),
-            Page::Panel => (PAGE_W, if self.panel_view == 0 { crate::ui::PANEL_CONTROLS_H } else { 278.0 }),
+            Page::Panel => (PAGE_W, if self.panel_view == 0 { crate::ui::PANEL_CONTROLS_H } else { 290.0 }),
         }
     }
 
@@ -810,7 +1196,7 @@ impl App {
         let base = 14.0 + 44.0 + 14.0;
         let k = &self.ask;
         if k.answer.is_empty() {
-            return if k.busy { base + 28.0 } else { base };
+            return if k.busy { base + 28.0 } else { base + 80.0 }; // room for the action chips
         }
         if k.math {
             return base + 52.0;
@@ -833,116 +1219,19 @@ impl App {
         self.notes.iter().filter(move |n| n.at_ms > cut && !self.dismissed.contains(&n.id))
     }
 
-    /// Tabs currently shown (Prayer only when enabled).
-    /// Pages in the user's order, minus hidden ones (and Prayer when it's off). Never empty.
+    /// The tab bar: favourite modules in the user's order (at most 8). Never empty.
     pub fn pages(&self) -> Vec<Page> {
-        let st = &self.store.settings;
-        let v: Vec<Page> = st
-            .page_order
-            .iter()
-            .filter(|&&i| st.page_show.get(i as usize).copied().unwrap_or(true))
-            .filter_map(|&i| ALL_PAGES.get(i as usize).copied())
-            .filter(|p| *p != Page::Prayer || self.store.prayer.enabled)
-            .collect();
-        if v.is_empty() { vec![Page::Media] } else { v }
-    }
-
-    // ---------------- prayer ----------------
-
-    pub fn prayer_times(&self, day_ms: i64) -> Option<crate::prayer::Times> {
-        self.prayer_day(day_ms).map(|d| d.0)
-    }
-
-    /// Times for the local date containing `day_ms`, plus a converter from
-    /// local hours to unix ms that is correct across DST changes.
-    pub fn prayer_day(&self, day_ms: i64) -> Option<(crate::prayer::Times, impl Fn(f64) -> i64)> {
-        let c = &self.store.prayer;
-        if !(c.enabled && c.located()) {
-            return None;
-        }
-        let l = local_at(day_ms);
-        let tz = store::tz_hours(store::local_midnight(day_ms) + 12 * 3_600_000); // offset at local noon
-        let t = crate::prayer::compute(l.year as i32, l.month as u32, l.day as u32, c.lat, c.lng, tz, c.method, c.hanafi);
-        let utc_mid = store::days_from_civil(l.year as i64, l.month as i64, l.day as i64) * store::DAY_MS;
-        Some((t, move |h: f64| utc_mid + ((h - tz) * 3_600_000.0) as i64))
-    }
-
-    /// Upcoming prayers (index into prayer::NAMES, unix ms), today then tomorrow, Sunrise excluded.
-    pub fn upcoming_prayers(&self, now: i64) -> Vec<(usize, i64)> {
-        let mut out = Vec::new();
-        // Yesterday too: an Isha after midnight belongs to the previous date.
-        for day in [now - store::DAY_MS, now, now + store::DAY_MS] {
-            let Some((t, at_of)) = self.prayer_day(day) else { continue };
-            for i in [0usize, 2, 3, 4, 5] {
-                if let Some(h) = t.0[i] {
-                    let at = at_of(h);
-                    if at > now - 60_000 {
-                        out.push((i, at));
-                    }
-                }
+        let mut v: Vec<Page> = Vec::new();
+        for p in self.store.settings.tabs.iter().filter_map(|id| Page::from_id(id)) {
+            if !v.contains(&p) && v.len() < 8 {
+                v.push(p);
             }
         }
-        out
-    }
-
-    pub fn next_prayer(&self, now: i64) -> Option<(usize, i64)> {
-        self.upcoming_prayers(now).into_iter().find(|(_, at)| *at > now)
+        if v.is_empty() { vec![Page::Media] } else { v }
     }
 
     pub fn playing(&self) -> bool {
         self.media.as_ref().is_some_and(|m| m.playing)
-    }
-
-    /// Compact width for the current peek/activity.
-    fn compact_size(&self) -> (f32, f32) {
-        let (w, h) = self.compact_base();
-        // Anticipation: the pill swells slightly the instant the cursor arrives.
-        if self.inside && !self.expanded { (w + 14.0, h + 3.0) } else { (w, h) }
-    }
-
-    fn compact_base(&self) -> (f32, f32) {
-        if let Some(p) = &self.peek {
-            return self.peek_size(&p.kind);
-        }
-        if self.preview_step > 0 {
-            return if self.companion_state().1 { (176.0, BAR_H) } else { (150.0, BAR_H - 2.0) };
-        }
-        if self.focus.active() {
-            return (236.0, BAR_H);
-        }
-        if self.compact_lyric().is_some() {
-            return (460.0, BAR_H + 4.0); // split: art | sung line | waveform
-        }
-        if self.playing() {
-            return (236.0, BAR_H);
-        }
-        if self.waving {
-            return (176.0, BAR_H);
-        }
-        if self.rest > 0 {
-            return (150.0, BAR_H - 2.0); // the companion is a smaller, sleepier pill
-        }
-        if self.store.settings.minimal {
-            return (150.0, 9.0); // a thin black line for thick bezels; hover still opens it
-        }
-        match (self.store.settings.show_clock, self.battery.0) {
-            (true, _) => (204.0, BAR_H), // idle: time + battery
-            (false, true) => (132.0, BAR_H),
-            (false, false) => (112.0, BAR_H), // a plain hardware-style notch
-        }
-    }
-
-    fn peek_size(&self, k: &PeekKind) -> (f32, f32) {
-        let g = &self.gfx;
-        let label = crate::ui::peek_text(self, k);
-        let text = g.measure(&label.0, 14.0, crate::gfx::SEMIBOLD) + g.measure(&label.1, 12.0, crate::gfx::MEDIUM);
-        match k {
-            PeekKind::Volume | PeekKind::Brightness | PeekKind::Power { charging: true, .. } => (300.0, 36.0),
-            PeekKind::Transfer { .. } => (380.0, 36.0),
-            PeekKind::Note(_) => ((text + 110.0).clamp(280.0, 540.0), 42.0),
-            PeekKind::Reminder(_) | PeekKind::Water | PeekKind::Focus(_) | PeekKind::Prayer(..) => ((text + 92.0).clamp(240.0, 520.0), 40.0),
-            _ => ((text + 84.0).clamp(220.0, 460.0), 34.0),
-        }
     }
 
     pub fn target(&self) -> (f32, f32, f32) {
@@ -952,20 +1241,6 @@ impl App {
         } else {
             let (w, h) = self.compact_size();
             (w, h, h / 2.0)
-        }
-    }
-
-    fn compact_identity(&self) -> u32 {
-        match &self.peek {
-            Some(p) => 10 + std::mem::discriminant(&p.kind).hash_u32(),
-            None if self.preview_step > 0 => 40 + self.companion_state().0 as u32 + 10 * self.companion_state().1 as u32,
-            None if self.focus.active() => 2,
-            None if self.compact_lyric().is_some() => 3,
-            None if self.playing() => 1,
-            None if self.waving => 6,
-            None if self.rest == 2 => 5,
-            None if self.rest == 1 => 4,
-            None => 0,
         }
     }
 
@@ -1063,9 +1338,9 @@ impl App {
             PeekKind::Output("AirPods Pro".into()),
             PeekKind::Privacy { cam: true, app: "Camera".into() },
             PeekKind::Reminder("Stretch break".into()),
-            PeekKind::Water,
             PeekKind::Focus("Focus done · 5 min break".into()),
-            PeekKind::Prayer("Maghrib".into(), "in 10 min".into()),
+            PeekKind::Status(crate::theme::ic::DOWNLOAD, Tone::Good, "report.pdf".into(), "Downloaded".into()),
+            PeekKind::Status(crate::theme::ic::BOLT, Tone::Bad, "Backup".into(), "Exit code 1".into()),
         ];
         if let Some(n) = self.notes.first() {
             v.push(PeekKind::Note(n.id));
@@ -1133,6 +1408,8 @@ impl App {
             at: Instant::now(),
             can_seek: false,
             key: DEMO_KEY,
+            sessions: Vec::new(),
+            source: String::new(),
         };
         self.on_media(Some(snap));
         unsafe {
@@ -1205,6 +1482,35 @@ impl App {
         }
     }
 
+    /// The companion looks toward the cursor if it moved since the last glance. Read on the
+    /// blink timer only (never polled), so it costs nothing between blinks.
+    fn glance_at_cursor(&mut self) -> bool {
+        let mut pt = POINT::default();
+        let mut wr = RECT::default();
+        unsafe {
+            if GetCursorPos(&mut pt).is_err() || GetWindowRect(self.hwnd, &mut wr).is_err() {
+                return false;
+            }
+        }
+        if (pt.x - self.glance_pt.0).abs() + (pt.y - self.glance_pt.1).abs() < 60 {
+            return false;
+        }
+        self.glance_pt = (pt.x, pt.y);
+        let cx = (wr.left + wr.right) as f32 / 2.0;
+        let dx = (pt.x as f32 - cx) / (self.scale * 500.0);
+        let gx = dx.clamp(-1.0, 1.0);
+        let gy = if pt.y > wr.top + (60.0 * self.scale) as i32 { 0.8 } else { 0.0 };
+        self.expr = if gx < 0.0 { crate::face::Expr::LookLeft } else { crate::face::Expr::LookRight };
+        let sp = anim::spring(0.36, 0.18);
+        self.face[crate::face::GX].to(gx, sp);
+        self.face[crate::face::GY].to(gy, sp);
+        unsafe {
+            SetTimer(Some(self.hwnd), T_MOOD, 1400, None);
+        }
+        self.dirty = true;
+        true
+    }
+
     fn schedule_blink(&mut self) {
         let jitter = (self.born.elapsed().as_nanos() % 3500) as u32;
         unsafe {
@@ -1236,7 +1542,9 @@ impl App {
             self.pop.snap(0.55);
             self.pop.to(1.0, anim::POP);
         }
-        let ti = self.pages().iter().position(|p| *p == self.page).unwrap_or(0) as f32 * crate::ui::TAB_STRIDE;
+        // A module that isn't a tab lights the More slot at the end of the row.
+        let tabs = self.pages();
+        let ti = tabs.iter().position(|p| *p == self.page).unwrap_or(tabs.len()) as f32 * crate::ui::TAB_STRIDE;
         if !self.expanded || self.reveal.value < 0.05 {
             self.tab_x.snap(ti);
         } else {
@@ -1286,17 +1594,18 @@ impl App {
 
     // ---------------- frame loop ----------------
 
-    fn springs(&mut self) -> [&mut Spring; 15] {
+    fn springs(&mut self) -> [&mut Spring; 16] {
         [
             &mut self.w, &mut self.h, &mut self.r, &mut self.reveal, &mut self.cfade, &mut self.pfade, &mut self.level,
             &mut self.wobble, &mut self.lscroll, &mut self.tab_x, &mut self.pop, &mut self.play_morph, &mut self.blink,
-            &mut self.zfloat, &mut self.water_fill,
+            &mut self.zfloat, &mut self.shelf_x, &mut self.shots_x,
         ]
     }
 
     pub fn needs_frame(&mut self) -> bool {
         self.dirty
             || self.springs().iter().any(|s| !s.settled())
+            || self.scrolls.values().any(|s| !s.settled())
             || self.fx.values().any(|f| !f.hover.settled() || !f.press.settled())
             || self.rolls.borrow().values().any(|r| r.start.elapsed().as_secs_f32() < ROLL_SECS)
             || crate::settings::needs_frame(self)
@@ -1360,14 +1669,10 @@ impl App {
             }
             raw.min(1.0 / 30.0)
         };
-        // The water glass shows today's log however the page was reached (tab, restore, new day).
-        if self.expanded && self.page == Page::Water {
-            let f = self.store.water.on(now_ms()) as f32 / self.store.water.goal_ml.max(1) as f32;
-            if (self.water_fill.target - f).abs() > 0.0005 {
-                self.water_fill.to(f, anim::WATER);
-            }
-        }
         for s in self.springs() {
+            s.step(dt);
+        }
+        for s in self.scrolls.values_mut() {
             s.step(dt);
         }
         // "Still moving" is judged *after* the step: the frame that lands an animation must
@@ -1432,18 +1737,24 @@ impl App {
 
     /// Repaint cadence while something time-based is visible. Off otherwise.
     fn update_tick(&mut self) {
+        let decorative = self.anim_ok && !self.saver;
         let want = if self.expanded {
-            if self.page == Page::Media && self.anim_ok && self.playing() {
+            if self.page == Page::Media && decorative && self.playing() {
                 16 // the progress wave flows at display rate
-            } else if (self.page == Page::Focus && self.focus.running())
+            } else if self.page == Page::Focus && self.stopwatch.running() {
+                50 // tenths of a second
+            } else if (self.page == Page::Focus && (self.focus.running() || self.timer.running()))
                 || (self.page == Page::Panel && self.anim_ok && self.panel_busy())
+                || (self.runs_busy() && matches!(self.page, Page::Automations | Page::Packages | Page::Developer))
+                || (self.page == Page::Downloads && !self.dl.active.is_empty() && self.anim_ok)
+                || (self.page == Page::Share && !self.xfers.is_empty())
             {
                 33
             } else {
                 1000
             }
-        } else if self.focus.running() && self.peek.is_none() {
-            50 // breathing live activity
+        } else if self.peek.is_none() && self.live_ticks() {
+            if decorative { 50 } else { 1000 } // breathing ring / ticking digits
         } else {
             0
         };
@@ -1468,32 +1779,23 @@ impl App {
         if self.expanded || self.hidden {
             return;
         }
+        // Open where the eye already is: the peek's page, else the primary live activity's.
         if let Some(p) = &self.peek {
-            self.page = match p.kind {
-                PeekKind::Reminder(_) | PeekKind::Event(..) => Page::Todo,
-                PeekKind::Water => Page::Water,
-                PeekKind::Focus(_) => Page::Focus,
-                PeekKind::Track => Page::Media,
-                PeekKind::Note(_) => Page::Today,
-                PeekKind::Transfer { .. } if !self.xfers.is_empty() => Page::Transfers,
-                PeekKind::Prayer(..) if self.store.prayer.enabled => Page::Prayer,
-                _ => self.page,
-            };
-        } else if self.focus.running() && self.page != Page::Focus && !self.playing() {
-            self.page = Page::Focus;
+            if let Some(to) = peek_page(&p.kind) {
+                self.page = to;
+            }
+        } else if let Some(to) = self.live().first().map(|l| l.page().unwrap_or(self.run_page())) {
+            self.page = to;
         }
         self.peek = None;
         self.expanded = true;
         self.reveal.to(1.0, anim::REVEAL);
         self.pfade.snap(1.0);
         self.prev_page = None;
-        let transfers = self.page == Page::Transfers && !self.xfers.is_empty();
-        if !transfers && !self.pages().contains(&self.page) {
-            self.page = self.pages()[0];
+        if self.page.transient() {
+            self.page = Page::from_id(&self.store.last_page).unwrap_or(self.pages()[0]);
         }
-        if self.page == Page::Today && !crate::notify::LIVE.load(std::sync::atomic::Ordering::Relaxed) {
-            crate::notify::refresh();
-        }
+        self.page_opened(self.page);
         self.maybe_fetch_lyrics();
         self.retarget();
     }
@@ -1503,7 +1805,6 @@ impl App {
         if !self.expanded {
             return;
         }
-        crate::camera::stop(); // the camera never outlives the open mirror
         if let Some((id, ..)) = self.ls_incoming.take() {
             crate::localsend::decide(id, false, false); // closed without answering = decline
         }
@@ -1516,17 +1817,16 @@ impl App {
         if let Some((id, _)) = self.kde_pair.take() {
             crate::kdeconnect::answer_pair(&id, false);
         }
-        self.cam_img = None;
         self.expanded = false;
         self.edit.focused = false;
         self.scrub = None;
         self.press = None;
         self.hot = None;
+        self.confirm = None;
         self.reveal.to(0.0, anim::FADE);
+        self.page_closed(self.page);
         self.retarget();
-        if let Some((k, ms)) = self.pending.take() {
-            self.peek(k, ms);
-        }
+        self.next_queued();
     }
 
     pub(crate) fn maybe_collapse(&mut self) {
@@ -1541,17 +1841,19 @@ impl App {
         if p == self.page {
             return;
         }
-        if self.page == Page::Mirror {
-            crate::camera::stop();
-            self.cam_img = None;
+        self.page_closed(self.page);
+        // Navigating leaves a text field (its draft is kept), never a running operation.
+        if self.edit.focused {
+            self.set_field(Field::None);
         }
         self.prev_page = Some(self.page);
         self.page = p;
-        self.store.page = ALL_PAGES.iter().position(|x| *x == p).unwrap_or(0) as u8;
-        if p == Page::Today && !crate::notify::LIVE.load(std::sync::atomic::Ordering::Relaxed) {
-            crate::notify::refresh();
+        self.confirm = None;
+        if !p.transient() && p != Page::More {
+            self.store.last_page = p.id().to_string();
+            self.store.save();
         }
-        self.store.save();
+        self.page_opened(p);
         self.pfade.snap(0.0);
         self.pfade.to(1.0, anim::SLOW_FADE);
         self.hot = None;
@@ -1560,53 +1862,6 @@ impl App {
     }
 
     // ---------------- peeks ----------------
-
-    fn peek(&mut self, kind: PeekKind, ms: u32) {
-        let important = is_important(&kind);
-        if important && (self.hidden || self.expanded) {
-            self.pending = Some((kind, ms)); // shown when the island closes / reappears
-            return;
-        }
-        // Two reminders at once: the second waits its turn instead of erasing the first.
-        if important && self.pending.is_none() && self.peek.as_ref().is_some_and(|p| is_important(&p.kind) && p.until > now_ms()) {
-            self.pending = Some((kind, ms));
-            return;
-        }
-        if self.hidden || self.expanded || !(self.store.settings.peeks || important || !self.peek_demo.is_empty()) {
-            return;
-        }
-        if matches!(kind, PeekKind::Volume | PeekKind::Brightness) && self.store.settings.hide_native_osd {
-            sys::set_native_osd_hidden(true);
-        }
-        self.wake();
-        if important {
-            self.wobble.kick(260.0, anim::WOBBLE);
-        }
-        self.peek = Some(Peek { kind, until: now_ms() + ms as i64 });
-        unsafe {
-            SetTimer(Some(self.hwnd), T_PEEK, ms, None);
-        }
-        self.retarget();
-    }
-
-    fn end_peek(&mut self) {
-        unsafe {
-            let _ = KillTimer(Some(self.hwnd), T_PEEK);
-        }
-        if self.peek.take().is_some() {
-            self.retarget();
-        }
-        if let Some((e, h)) = self.pending_expr.take() {
-            if self.rest == 1 {
-                self.set_expr(e, h);
-            }
-        }
-        if !(self.hidden || self.expanded) {
-            if let Some((k, ms)) = self.pending.take() {
-                self.peek(k, ms);
-            }
-        }
-    }
 
     // ---------------- scheduling ----------------
 
@@ -1619,8 +1874,8 @@ impl App {
                 consider(d);
             }
         }
-        if let Some(t) = self.store.water.next_reminder(now) {
-            consider(t);
+        if self.timer.running() {
+            consider(now + self.timer.left(Instant::now()));
         }
         let lead = self.store.settings.cal_remind_min as i64 * 60_000;
         if self.store.settings.cal_remind_min > 0 {
@@ -1628,15 +1883,6 @@ impl App {
                 if !self.cal_fired.iter().any(|(s, t)| *s == e.start && *t == e.title) {
                     consider(e.start - lead);
                 }
-            }
-        }
-        let before = self.store.prayer.before_min as i64 * 60_000;
-        for (_, at) in self.upcoming_prayers(now) {
-            if self.store.prayer.remind && at - before > self.prayer_fired {
-                consider(at - before);
-            }
-            if self.store.prayer.pause_media && at > self.prayer_paused {
-                consider(at);
             }
         }
         unsafe {
@@ -1695,26 +1941,10 @@ impl App {
         if let Some(text) = due.pop() {
             self.peek(PeekKind::Reminder(text), 7000);
         }
-        if self.store.water.next_reminder(now).is_some_and(|t| t <= now) {
-            self.store.water.last_event = now;
-            changed = true;
-            self.peek(PeekKind::Water, 6000);
-        }
-        let before = self.store.prayer.before_min as i64 * 60_000;
-        for (i, at) in self.upcoming_prayers(now - before - 60_000) {
-            let name = crate::prayer::NAMES[i].to_string();
-            if self.store.prayer.remind && at - before <= now && at - before > self.prayer_fired {
-                self.prayer_fired = at - before;
-                let mins = (at - now) / 60_000;
-                let when = if mins >= 1 { format!("in {mins} min") } else { "Now".into() };
-                self.peek(PeekKind::Prayer(name.clone(), when), 8000);
-            }
-            if self.store.prayer.pause_media && at <= now && at > self.prayer_paused {
-                self.prayer_paused = at;
-                if self.playing() {
-                    media::command(media::Cmd::Pause);
-                }
-            }
+        if self.timer.finished(Instant::now()) {
+            let len = store::hmmss(self.timer.total_ms);
+            self.peek(PeekKind::Focus(format!("Timer done · {len}")), 8000);
+            self.react(crate::face::Expr::Stars, 2400);
         }
         if changed {
             self.store.save();
@@ -1737,8 +1967,24 @@ impl App {
         if let Some(f) = self.fx.get_mut(&act) {
             f.press.vel -= 5.0; // extra spring on release = tactile "pop"
         }
+        // Destructive actions take two clicks: the first arms ("Confirm?"), the second acts.
+        if act.destructive() && self.confirm != Some(act) {
+            self.confirm = Some(act);
+            unsafe {
+                SetTimer(Some(self.hwnd), T_CONFIRM, 3000, None);
+            }
+            self.dirty = true;
+            return;
+        }
+        self.confirm = None;
         let now = now_ms();
         let cfg = self.store.focus;
+        if self.activate_module(act) {
+            self.update_tick();
+            self.retarget();
+            self.dirty = true;
+            return;
+        }
         match act {
             Act::Tab(p) => self.set_page(p),
             Act::Toggle => {
@@ -1820,7 +2066,7 @@ impl App {
                 self.show_qr = false;
             }
             Act::Clip(i) => {
-                if let Some(text) = self.clips.get(i).cloned() {
+                if let Some(text) = self.clip_view().get(i).map(|c| c.0.clone()) {
                     self.ignore_clip = sys::write_clipboard(self.hwnd, &text);
                     self.copied = Some((i, now));
                     unsafe {
@@ -1839,14 +2085,6 @@ impl App {
             Act::FocusReset => {
                 self.focus.reset();
                 self.schedule();
-            }
-            Act::Water(ml) => {
-                self.store.water.add(ml, now);
-                self.store.save();
-                self.schedule();
-                let f = self.store.water.on(now) as f32 / self.store.water.goal_ml.max(1) as f32;
-                // A sip pours in with a little slosh; undo drains smoothly.
-                self.water_fill.to(f, if ml > 0 { anim::WATER } else { anim::SMOOTH });
             }
             Act::Join(i) => {
                 if let Some(url) = self.upcoming_events(now).get(i).and_then(|e| e.join.clone()) {
@@ -1910,15 +2148,9 @@ impl App {
             }
             Act::Panel => {
                 if self.page == Page::Panel {
-                    let first = self.pages()[0];
-                    self.set_page(first);
+                    let back = Page::from_id(&self.store.last_page).filter(|p| *p != Page::Panel).unwrap_or(self.pages()[0]);
+                    self.set_page(back);
                 } else {
-                    self.mic_muted = crate::quick::mic_muted();
-                    self.dark = crate::quick::dark_mode();
-                    crate::quick::read_radios();
-                    crate::tray::scan();
-                    self.panel_view = 0;
-                    self.wifi_pw = None;
                     self.set_page(Page::Panel);
                 }
             }
@@ -1970,6 +2202,7 @@ impl App {
                         crate::conn::list_bt(false);
                     }
                     3 => crate::tray::scan(),
+                    4 => sys::read_mixer(),
                     _ => {}
                 }
                 self.retarget();
@@ -2031,17 +2264,6 @@ impl App {
                 }
                 self.collapse();
             }
-            Act::Mirror => {
-                if self.page == Page::Mirror {
-                    let first = self.pages()[0];
-                    self.set_page(first);
-                } else {
-                    self.cam_img = None;
-                    self.cam_err = None;
-                    self.set_page(Page::Mirror);
-                    crate::camera::start();
-                }
-            }
             Act::AskCopy => {
                 let text = self.ask.answer.trim_start_matches("= ").to_string();
                 self.ignore_clip = false;
@@ -2051,14 +2273,8 @@ impl App {
                     SetTimer(Some(self.hwnd), T_TICK + 100, 1200, None);
                 }
             }
-            Act::AskInput | Act::TodoInput => {
-                self.edit.focused = true;
-                self.edit.cursor = self.edit.text.len();
-                unsafe {
-                    let _ = SetForegroundWindow(self.hwnd);
-                    let _ = SetFocus(Some(self.hwnd));
-                }
-            }
+            Act::AskInput => self.set_field(Field::Ask),
+            Act::TodoInput => self.set_field(Field::Todo),
             Act::TodoCheck(i) => {
                 if let Some(t) = self.store.todos.get_mut(i) {
                     t.done = !t.done;
@@ -2079,6 +2295,7 @@ impl App {
                     self.schedule();
                 }
             }
+            _ => {} // module actions are handled by `activate_module`
         }
         self.update_tick();
         self.dirty = true;
@@ -2145,45 +2362,57 @@ impl App {
     }
 
     fn edit_char(&mut self, ch: char) {
+        let f = self.field;
         match ch {
-            '\r' if self.page == Page::Panel && self.wifi_pw.is_some() => {
+            '\r' if f == Field::Wifi => {
                 let pw: String = self.edit.text.iter().collect();
                 if let Some(ssid) = self.wifi_pw.clone() {
                     self.wifi_note = Some(format!("Joining {ssid}…"));
                     crate::conn::join_wifi(ssid, Some(pw));
                 }
                 self.edit = Editor::default();
+                self.field = Field::None;
                 self.wifi_pw = None;
                 self.pinned = false;
             }
-            '\u{1b}' if self.page == Page::Panel && self.wifi_pw.is_some() => {
+            '\u{1b}' if f == Field::Wifi => {
                 self.wifi_pw = None;
                 self.edit = Editor::default();
+                self.field = Field::None;
                 self.pinned = false;
             }
-            '\r' if self.page == Page::Ask => self.submit_ask(),
-            '\u{1b}' if self.page == Page::Ask => {
+            '\r' if f == Field::Ask => self.submit_ask(),
+            '\u{1b}' if f == Field::Ask => {
                 self.edit = Editor::default();
                 self.collapse();
             }
-            '\t' if self.page == Page::Ask => {
+            '\t' if f == Field::Ask => {
                 self.ask.translate = !self.ask.translate;
                 self.retarget();
             }
-            '\r' => self.commit_todo(),
+            '\r' if f == Field::Todo => self.commit_todo(),
+            // Notes are multi-line: Enter is a new line, Esc leaves the note (it's saved).
+            '\r' if f == Field::Note => self.edit.newline(),
+            '\t' if f == Field::Note => self.edit.insert("    "),
+            '\r' | '\t' if matches!(f, Field::AutoName | Field::AutoCmd | Field::ClipSearch | Field::AppSearch | Field::PkgSearch) => self.field_enter(ch == '\t'),
             '\u{1b}' => {
-                self.edit = Editor::default();
+                // Esc leaves the field; a search box also clears.
+                if matches!(f, Field::ClipSearch | Field::AppSearch | Field::PkgSearch) {
+                    self.edit = Editor::default();
+                }
+                self.set_field(Field::None);
                 unsafe {
                     let _ = SetFocus(None);
                 }
             }
             '\u{8}' => self.edit.backspace(false),
             '\u{7f}' => self.edit.backspace(true), // Ctrl+Backspace: a whole word
-            c if !c.is_control() && (self.edit.text.len() < Editor::MAX || self.edit.selection().is_some()) => {
+            c if !c.is_control() && (self.edit.text.len() < self.edit.cap() || self.edit.selection().is_some()) => {
                 self.edit.insert(&c.to_string());
             }
             _ => {}
         }
+        self.field_changed();
         self.dirty = true;
     }
 
@@ -2256,10 +2485,11 @@ impl App {
             if fs {
                 self.peek = None;
                 self.collapse();
-            } else if let Some((k, ms)) = self.pending.take() {
+            } else {
                 self.retarget();
-                self.peek(k, ms);
+                self.next_queued();
             }
+            self.on_fullscreen(fs);
             self.retarget();
         }
         if !fs {
@@ -2275,14 +2505,14 @@ impl App {
 
     /// The shelf file or clipboard item under a right-click, if any.
     pub fn rclick_target(&self, lp: LPARAM) -> Option<Target> {
-        if !self.expanded || self.page != Page::Shelf || self.show_qr {
+        if !self.expanded || !matches!(self.page, Page::Shelf | Page::Clipboard) || self.show_qr {
             return None;
         }
         let x = (lp.0 & 0xffff) as i16 as f32 / self.scale;
         let y = ((lp.0 >> 16) & 0xffff) as i16 as f32 / self.scale;
         let (shelf, clip) = match self.hit(x, y) {
             Some(Act::ShelfItem(i)) | Some(Act::ShelfRemove(i)) if i < self.store.shelf.len() => (Some(i), None),
-            Some(Act::Clip(i)) if i < self.clips.len() => (None, Some(i)),
+            Some(Act::Clip(i)) | Some(Act::ClipPin(i)) if i < self.clip_view().len() => (None, Some(i)),
             _ => return None,
         };
         if self.ls_on {
@@ -2311,7 +2541,7 @@ impl App {
     /// A choice from the right-click menu (100+ = send to phone #n).
     pub fn item_cmd(&mut self, t: &Target, cmd: u32) {
         if cmd == 300 {
-            let what = match (t.shelf.and_then(|i| self.store.shelf.get(i).cloned()), t.clip.and_then(|i| self.clips.get(i).cloned())) {
+            let what = match (t.shelf.and_then(|i| self.store.shelf.get(i).cloned()), t.clip.and_then(|i| self.clip_text(i))) {
                 (Some(p), _) => crate::quickshare::What::Files(vec![p.into()]),
                 (None, Some(text)) => crate::quickshare::What::Text(text),
                 _ => return,
@@ -2323,7 +2553,7 @@ impl App {
             let Some(p) = self.androids().get((cmd - 200) as usize).cloned() else { return };
             if let Some(path) = t.shelf.and_then(|i| self.store.shelf.get(i).cloned()) {
                 crate::kdeconnect::send_file(p.id, path);
-            } else if let Some(text) = t.clip.and_then(|i| self.clips.get(i).cloned()) {
+            } else if let Some(text) = t.clip.and_then(|i| self.clip_text(i)) {
                 crate::kdeconnect::send_text(&p.id, &text);
             }
             return;
@@ -2338,7 +2568,7 @@ impl App {
                 }
                 None => self.shelf_cmd(i, cmd),
             }
-        } else if let Some(text) = t.clip.and_then(|i| self.clips.get(i).cloned()) {
+        } else if let Some(text) = t.clip.and_then(|i| self.clip_text(i)) {
             match phone {
                 Some(d) => crate::localsend::send(d, crate::localsend::Payload::Text(text)),
                 None if cmd == 5 => self.ignore_clip = sys::write_clipboard(self.hwnd, &text),
@@ -2465,37 +2695,25 @@ impl App {
         self.retarget();
     }
 
-    /// A transfer ended: the Transfers page shrinks, and closes with the last one.
-    fn xfers_changed(&mut self) {
-        if self.page != Page::Transfers || !self.expanded {
-            return;
-        }
-        if self.xfers.is_empty() {
-            self.collapse();
-        } else {
-            self.retarget();
-        }
+    /// A transfer ended: log it (Share → Transfers) and let the live activity shrink or end.
+    fn xfer_ended(&mut self, peer: String, out: bool, error: Option<&str>) {
+        self.xfer_log.insert(0, XferLog { peer, out, ok: error.is_none(), detail: error.unwrap_or(if out { "Sent" } else { "Received" }).to_string(), at: now_ms() });
+        self.xfer_log.truncate(20);
+        self.retarget();
+        self.update_tick();
     }
 
-    /// The live transfer peek: the biggest running transfer, smooth progress, never pinned open.
+    /// Progress arrived: the transfer's live activity glides to it (the UI interpolates between
+    /// the ~10 Hz updates). Shown as long as a transfer runs, alongside music, timers, anything.
     fn show_transfer(&mut self) {
         let Some(x) = self.xfers.iter().max_by_key(|x| x.total) else { return };
         let frac = if x.total > 0 { x.done as f32 / x.total as f32 } else { 0.0 };
-        let kind = PeekKind::Transfer { peer: x.peer.clone(), out: x.out, more: self.xfers.len() - 1 };
-        let fresh = !matches!(&self.peek, Some(p) if p.kind == kind);
-        if fresh {
+        if self.live_changed() {
             self.level.snap(frac);
         }
         self.level.to(frac, anim::LEVEL);
-        // Re-armed by every progress event (10/s); lapses 4 s after the last one.
-        if fresh || self.peek.is_none() {
-            self.peek(kind, 4000);
-        } else if let Some(p) = &mut self.peek {
-            p.until = now_ms() + 4000;
-            unsafe {
-                SetTimer(Some(self.hwnd), T_PEEK, 4000, None);
-            }
-        }
+        self.retarget();
+        self.update_tick();
     }
 
     /// Speed and time left of the transfer the peek shows: ("12.4 MB/s", "8 s left").
@@ -2591,7 +2809,7 @@ impl App {
         if self.store.settings.clipboard_history {
             self.clips.retain(|c| *c != text);
             self.clips.insert(0, text.clone());
-            self.clips.truncate(20);
+            self.clips.truncate(CLIP_MAX);
         }
         let one: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(48).collect();
         self.peek(PeekKind::Phone(one, label), ms);
@@ -2602,7 +2820,7 @@ impl App {
         self.store.shelf.retain(|x| *x != path);
         sys::spawn_thumb(path_key(&path), path.clone());
         self.store.shelf.insert(0, path.clone());
-        self.store.shelf.truncate(24);
+        self.store.shelf.truncate(store::SHELF_MAX);
         self.store.save();
         let name = std::path::Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         self.peek(PeekKind::Phone(name, format!("From {from}")), 2800);
@@ -2739,7 +2957,9 @@ impl App {
         self.prev_page = None;
         self.page = Page::Ask;
         self.pfade.snap(1.0);
+        self.field = Field::Ask;
         self.edit = Editor { focused: true, ..Default::default() };
+        self.ask.action = 0;
         self.ask.provider = self.store.settings.ask_provider;
         let k = &mut self.ask;
         (k.answer, k.busy, k.err, k.math, k.shown, k.scroll) = (String::new(), false, false, false, 0.0, 0.0);
@@ -2770,6 +2990,13 @@ impl App {
         if q.is_empty() {
             return;
         }
+        self.ask.action = 0;
+        self.ask_query(q, None);
+    }
+
+    /// Ask the chosen AI (or the calculator). `shown` replaces the question in the transcript
+    /// (AI actions send a long prompt but show "Summarize · …").
+    fn ask_query(&mut self, q: String, shown: Option<String>) {
         // The chosen AI if it has a key, else the first one that does.
         let chosen = crate::ask::Provider::from_index(self.ask.provider);
         let provider = if self.provider_cfg(chosen).0.is_empty() { self.providers_with_keys().first().copied().unwrap_or(chosen) } else { chosen };
@@ -2781,9 +3008,9 @@ impl App {
         let target = if st.translate_to.trim().is_empty() { format!("the language of the locale {}", sys::user_language()) } else { st.translate_to.trim().to_string() };
         let k = &mut self.ask;
         k.gen += 1;
-        (k.query, k.answer, k.busy, k.err, k.math, k.shown, k.scroll) = (q.clone(), String::new(), false, false, false, 0.0, 0.0);
+        (k.query, k.answer, k.busy, k.err, k.math, k.shown, k.scroll) = (shown.clone().unwrap_or_else(|| q.clone()), String::new(), false, false, false, 0.0, 0.0);
         let body = q.trim_end_matches('=').trim();
-        let mathy = !k.translate && (q.ends_with('=') || crate::calc::looks_like_math(&q));
+        let mathy = shown.is_none() && !k.translate && (q.ends_with('=') || crate::calc::looks_like_math(&q));
         if mathy {
             if let Some((amt, from, to)) = crate::calc::currency(body) {
                 k.busy = true;
@@ -2856,33 +3083,6 @@ impl App {
         }
     }
 
-    /// Fetch the forecast when the weather widget is in a slot and a location is set.
-    /// Settings changes call this often, so it only goes to the network when the
-    /// location changed, nothing is cached yet, or `force` (the 30-minute timer).
-    fn refresh_weather(&mut self, force: bool) {
-        let p = &self.store.prayer;
-        let wanted = self.store.widgets.slots.contains(&crate::store::Widget::Weather) && p.located();
-        if !wanted {
-            unsafe {
-                let _ = KillTimer(Some(self.hwnd), T_WEATHER);
-            }
-            return;
-        }
-        let at = ((p.lat * 100.0).round() as i64, (p.lng * 100.0).round() as i64);
-        let fresh = self.weather.is_some() && self.weather_req.is_some_and(|(t, l)| l == at && t.elapsed().as_secs() < 25 * 60);
-        if fresh && !force {
-            return;
-        }
-        if self.weather_req.is_some_and(|(t, l)| l == at && t.elapsed().as_secs() < 20) {
-            return; // a request for this place is already in flight
-        }
-        self.weather_req = Some((Instant::now(), at));
-        crate::weather::fetch(p.lat, p.lng);
-        unsafe {
-            SetTimer(Some(self.hwnd), T_WEATHER, 30 * 60 * 1000, None);
-        }
-    }
-
     /// New pairing key: every phone paired so far is locked out.
     pub fn reset_pairing(&mut self) {
         self.store.settings.share_key = crate::share::new_key();
@@ -2912,13 +3112,12 @@ impl App {
             self.set_share(self.store.settings.share);
         }
         self.share_sync();
-        self.refresh_weather(false);
         self.refresh_calendar(false);
         self.sync_nearby();
         sys::set_tray_icon(self.hwnd, self.store.settings.tray_icon);
-        if !self.pages().contains(&self.page) {
-            self.page = self.pages()[0];
-        }
+        anim::set_profile(self.store.settings.motion);
+        self.anim_ok = sys::animations_enabled() && self.store.settings.motion != 3;
+        self.sync_sampler();
         self.place();
         self.check_fullscreen();
         self.maybe_fetch_lyrics();
@@ -2954,8 +3153,14 @@ impl App {
                     return Some(LRESULT(0));
                 }
                 let hit = self.hit(x, y);
-                if self.edit.focused && self.wifi_pw.is_none() && !matches!(hit, Some(Act::TodoInput | Act::AskInput | Act::AskProvider)) {
-                    self.edit.focused = false;
+                // Clicking anywhere but a field leaves it (its draft stays).
+                let keeps = matches!(hit, Some(Act::TodoInput | Act::AskInput | Act::AskProvider | Act::ClipSearchFocus | Act::LauncherSearch | Act::NoteEdit | Act::AutoField(_) | Act::PkgSearch | Act::ClipFilter(_)));
+                if self.edit.focused && self.wifi_pw.is_none() && !keeps {
+                    if matches!(self.field, Field::Ask | Field::Todo) {
+                        self.edit.focused = false;
+                    } else {
+                        self.set_field(Field::None);
+                    }
                 }
                 if let Some(a) = hit {
                     self.press = Some((a, x, y));
@@ -2964,6 +3169,9 @@ impl App {
                     }
                     if let Act::QSlider(k) = a {
                         self.quick_slide(k, x);
+                    }
+                    if let Act::MixVol(i) = a {
+                        self.mix_slide(i, x, false);
                     }
                     unsafe {
                         SetCapture(self.hwnd);
@@ -2976,7 +3184,9 @@ impl App {
                     let _ = ReleaseCapture();
                 }
                 if let Some((a, _, _)) = self.press.take() {
-                    if a == Act::Seek || self.hit(x, y) == Some(a) {
+                    if let Act::MixVol(i) = a {
+                        self.mix_slide(i, x, true); // the final value always lands
+                    } else if a == Act::Seek || self.hit(x, y) == Some(a) {
                         self.activate(a, x);
                     }
                 }
@@ -2991,6 +3201,10 @@ impl App {
             // Sideways two-finger swipe (or tilt wheel): pages when open, tracks when closed.
             0x020E => {
                 let d = (wp.0 >> 16) as i16 as i32;
+                // Over a shelf strip, a sideways swipe scrolls the strip instead of changing page.
+                if self.expanded && self.strip_scroll(d as f32 * 0.9) {
+                    return Some(LRESULT(0));
+                }
                 self.swipe_acc += d;
                 if self.swipe_at.elapsed().as_millis() > 450 && self.swipe_acc.abs() >= 120 {
                     let dir = self.swipe_acc.signum();
@@ -3003,14 +3217,16 @@ impl App {
             }
             WM_MOUSEWHEEL => {
                 let d = (wp.0 >> 16) as i16 as f32 / 120.0;
-                if self.expanded && self.page == Page::Panel && self.panel_view > 0 {
+                if self.expanded && (self.strip_scroll(-d * 96.0) || self.list_scroll(-d * 52.0)) {
+                    // a shelf strip or a page's list took it
+                } else if self.expanded && self.page == Page::Panel && self.panel_view > 0 {
                     self.panel_scroll = (self.panel_scroll - d * 44.0).max(0.0);
                     self.dirty = true;
                 } else if self.expanded && self.page == Page::Ask {
                     self.ask.scroll = (self.ask.scroll - d * 40.0).max(0.0);
                     self.dirty = true;
                 } else if self.expanded && self.page == Page::Todo {
-                    let max = (self.store.todos.len() + self.upcoming_events(now_ms()).len()).saturating_sub(crate::ui::TODO_ROWS);
+                    let max = self.store.todos.len().saturating_sub(crate::ui::TODO_ROWS);
                     self.todo_scroll = (self.todo_scroll as i32 - d.signum() as i32).clamp(0, max as i32) as usize;
                     self.dirty = true;
                 } else if !self.expanded {
@@ -3061,19 +3277,13 @@ impl App {
                     s.dirty = true;
                 }
             }
-            WM_APP_WEATHER => {
-                if let Some(w) = *unsafe { take::<Option<crate::weather::Weather>>(lp) } {
-                    self.weather = Some(w); // keep the last good forecast if a refresh fails
-                }
-                self.dirty = true;
-            }
             WM_APP_CONVERTED => {
                 match *unsafe { take::<Option<String>>(lp) } {
                     Some(p) => {
                         sys::spawn_thumb(path_key(&p), p.clone());
                         self.store.shelf.retain(|x| *x != p);
                         self.store.shelf.insert(0, p.clone());
-                        self.store.shelf.truncate(24);
+                        self.store.shelf.truncate(store::SHELF_MAX);
                         self.store.save();
                         self.share_sync();
                         let name = std::path::Path::new(&p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -3111,7 +3321,7 @@ impl App {
                     }
                     Event::Sent { to, error } => {
                         self.xfers.retain(|x| x.id != LS_XFER);
-                        self.xfers_changed();
+                        self.xfer_ended(to.clone(), true, error.as_deref());
                         match error {
                             None => self.peek(PeekKind::Phone(format!("Sent to {to}"), "Done ✓".into()), 2200),
                             Some(e) => self.peek(PeekKind::Phone(e, String::new()), 3600),
@@ -3144,9 +3354,7 @@ impl App {
                             Some(x) => (x.done, x.total) = (done, total),
                             None => {
                                 self.xfers.push(Xfer { id, peer, out, done, total, start: Instant::now() });
-                                if self.page == Page::Transfers {
-                                    self.retarget(); // a row per transfer
-                                }
+                                self.retarget();
                             }
                         }
                         self.show_transfer();
@@ -3154,8 +3362,11 @@ impl App {
                     Event::Received { from, path } => self.phone_file(path, &from),
                     Event::Text { from, text } => self.phone_text(text, format!("Copied · from {from}"), 2800),
                     Event::Done { id, peer, out, error } => {
+                        let was = self.xfers.iter().any(|x| x.id == id);
                         self.xfers.retain(|x| x.id != id);
-                        self.xfers_changed();
+                        if was {
+                            self.xfer_ended(peer.clone(), out, error.as_deref());
+                        }
                         if self.qs_incoming.as_ref().is_some_and(|q| q.id == id) {
                             // the phone gave up while we were asking
                             self.qs_incoming = None;
@@ -3237,6 +3448,7 @@ impl App {
                             // Ask for it right here, in the panel.
                             self.wifi_note = None;
                             self.wifi_pw = Some(ssid);
+                            self.field = Field::Wifi;
                             self.edit = Editor { focused: true, ..Default::default() };
                             unsafe {
                                 let _ = SetForegroundWindow(self.hwnd);
@@ -3279,6 +3491,7 @@ impl App {
             }
             WM_APP_SHOT => {
                 let path = *unsafe { take::<String>(lp) };
+                self.on_screenshot(path.clone());
                 if self.kde_on && self.store.settings.phone_screens {
                     for p in self.androids() {
                         crate::kdeconnect::send_file(p.id, path.clone());
@@ -3327,7 +3540,7 @@ impl App {
                             if self.store.settings.clipboard_history {
                                 self.clips.retain(|c| *c != text);
                                 self.clips.insert(0, text);
-                                self.clips.truncate(20);
+                                self.clips.truncate(CLIP_MAX);
                             }
                         }
                     }
@@ -3354,24 +3567,6 @@ impl App {
                 self.share_sync();
                 self.dirty = true;
             }
-            WM_APP_CAMFRAME => {
-                let f = unsafe { take::<crate::camera::Frame>(lp) };
-                if self.expanded && self.page == Page::Mirror {
-                    self.cam_img = Some(Image::new(f.w, f.h, f.px));
-                    self.dirty = true;
-                } else {
-                    crate::camera::stop();
-                }
-            }
-            WM_APP_CAMERR => {
-                use crate::camera::CamError;
-                self.cam_err = Some(match *unsafe { take::<CamError>(lp) } {
-                    CamError::Blocked => "Camera access is off for desktop apps — turn it on in Windows Settings → Privacy & security → Camera.",
-                    CamError::NoCamera => "No camera found.",
-                    CamError::Busy => "The camera is busy in another app.",
-                });
-                self.dirty = true;
-            }
             WM_APP_OCR => {
                 let text = *unsafe { take::<String>(lp) };
                 let found = !text.trim().is_empty();
@@ -3393,7 +3588,19 @@ impl App {
                 }
             }
             WM_KEYDOWN if !self.edit.focused && self.pinned && wp.0 as u16 == VK_ESCAPE.0 => {
-                self.collapse();
+                // Esc closes the innermost thing first: an armed confirm, a sub-view, then the notch.
+                // It never answers a request (closing the notch declines it, as the phone expects).
+                if self.confirm.take().is_some() {
+                    self.dirty = true;
+                } else if self.page == Page::Panel && self.panel_view > 0 {
+                    self.activate(Act::PanelView(0), 0.0);
+                } else {
+                    self.collapse();
+                }
+            }
+            WM_KEYDOWN if !self.edit.focused && self.expanded && matches!(VIRTUAL_KEY(wp.0 as u16), VK_LEFT | VK_RIGHT) && matches!(self.page, Page::Shelf | Page::Screenshots) => {
+                let dir = if VIRTUAL_KEY(wp.0 as u16) == VK_RIGHT { 1.0 } else { -1.0 };
+                self.strip_scroll(dir * crate::ui::TILE_STRIDE * 3.0);
             }
             WM_ACTIVATE if (wp.0 & 0xffff) as u32 == WA_INACTIVE => {
                 if std::mem::take(&mut self.pinned) && !self.inside {
@@ -3432,7 +3639,7 @@ impl App {
                 self.react(crate::face::Expr::Dizzy, 2200); // the screens moved: whoa
             }
             WM_SETTINGCHANGE => {
-                self.anim_ok = sys::animations_enabled();
+                self.anim_ok = sys::animations_enabled() && self.store.settings.motion != 3;
                 self.update_tick();
             }
             WM_APP_MEDIA => {
@@ -3583,18 +3790,6 @@ impl App {
                 self.privacy = p;
                 self.dirty = true;
             }
-            WM_APP_GEO => {
-                if let Some((lat, lng)) = *unsafe { take::<Option<(f64, f64)>>(lp) } {
-                    self.store.prayer.lat = (lat * 1e4).round() / 1e4;
-                    self.store.prayer.lng = (lng * 1e4).round() / 1e4;
-                    self.store.save();
-                    self.apply_settings();
-                }
-                if let Some(s) = &mut self.settings_win {
-                    s.locating = false;
-                    s.dirty = true;
-                }
-            }
             WM_APP_DROP => {
                 let files = *unsafe { take::<Vec<String>>(lp) };
                 if std::mem::take(&mut self.drop_send) {
@@ -3607,7 +3802,7 @@ impl App {
                         self.store.shelf.insert(0, f);
                     }
                 }
-                self.store.shelf.truncate(24);
+                self.store.shelf.truncate(store::SHELF_MAX);
                 self.store.save();
                 self.share_sync();
                 self.dirty = true;
@@ -3620,7 +3815,7 @@ impl App {
                         if self.store.settings.clipboard_history {
                             self.clips.retain(|c| *c != t);
                             self.clips.insert(0, t.clone());
-                            self.clips.truncate(20);
+                            self.clips.truncate(CLIP_MAX);
                         }
                         let one: String = t.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(48).collect();
                         self.peek(PeekKind::Phone(one, "Copied from phone".into()), 2600);
@@ -3629,7 +3824,7 @@ impl App {
                         self.store.shelf.retain(|x| *x != p);
                         sys::spawn_thumb(path_key(&p), p.clone());
                         self.store.shelf.insert(0, p.clone());
-                        self.store.shelf.truncate(24);
+                        self.store.shelf.truncate(store::SHELF_MAX);
                         self.store.save();
                         let name = std::path::Path::new(&p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                         self.peek(PeekKind::Phone(name, "From phone".into()), 2600);
@@ -3638,6 +3833,7 @@ impl App {
                 self.share_sync();
                 self.dirty = true;
             }
+            m if self.handle_module_msg(m, wp, lp) => {}
             _ => return None,
         }
         Some(LRESULT(0))
@@ -3678,7 +3874,7 @@ impl App {
                 }
             }
         }
-        if let Some((act @ (Act::ShelfItem(_) | Act::Clip(_)), px, py)) = self.press {
+        if let Some((act @ (Act::ShelfItem(_) | Act::Clip(_) | Act::ShotOpen(_) | Act::DlOpen(_)), px, py)) = self.press {
             if (x - px).abs() + (y - py).abs() > 6.0 {
                 self.press = None;
                 unsafe {
@@ -3691,8 +3887,19 @@ impl App {
                         }
                     }
                     Act::Clip(i) => {
-                        if let Some(t) = self.clips.get(i).cloned() {
+                        if let Some(t) = self.clip_text(i) {
                             crate::defer(crate::Deferred::DragText(t));
+                        }
+                    }
+                    // Screenshots and downloads drag out like files from Explorer.
+                    Act::ShotOpen(i) => {
+                        if let Some(p) = self.shots.get(i).cloned() {
+                            crate::defer_drag(p);
+                        }
+                    }
+                    Act::DlOpen(i) => {
+                        if let Some(d) = self.dl.recent.get(i) {
+                            crate::defer_drag(d.path.clone());
                         }
                     }
                     _ => {}
@@ -3705,6 +3912,9 @@ impl App {
         }
         if let Some((Act::QSlider(k), _, _)) = self.press {
             self.quick_slide(k, x);
+        }
+        if let Some((Act::MixVol(i), _, _)) = self.press {
+            self.mix_slide(i, x, false);
         }
         let hot = if self.expanded && inside { self.hit(x, y) } else { None };
         if hot != self.hot {
@@ -3737,7 +3947,6 @@ impl App {
             T_TICK => self.dirty = true,
             T_SCHED => self.check_due(),
             T_LYRIC_DEMO => self.end_lyrics_demo(),
-            T_WEATHER => self.refresh_weather(true),
             T_CAL => self.refresh_calendar(true),
             T_FS => self.check_fullscreen(),
             T_LS => {
@@ -3781,8 +3990,13 @@ impl App {
                             let _ = KillTimer(Some(self.hwnd), T_REST);
                         }
                     }
-                    let e = self.rest_expr();
-                    self.set_expr(e, 0);
+                    if self.rest == 2 {
+                        // A yawn on the way to dozing off (it relaxes into Doze afterwards).
+                        self.set_expr(crate::face::Expr::Yawn, crate::face::Expr::Yawn.hold_ms());
+                    } else {
+                        let e = self.rest_expr();
+                        self.set_expr(e, 0);
+                    }
                     self.schedule_blink();
                     self.retarget();
                 }
@@ -3793,6 +4007,8 @@ impl App {
                     if r % 100 < 40 || self.expr != crate::face::Expr::Neutral {
                         self.blink.snap(1.0);
                         self.blink.to(0.0, anim::spring(0.24, 0.0));
+                    } else if r % 100 < 62 && self.glance_at_cursor() {
+                        // looked toward where the cursor went
                     } else {
                         let t = crate::store::local_at(now_ms());
                         let m = crate::face::Moment { hour: t.hour as u32, dow: t.dow as u32, month: t.month as u32, day: t.day as u32 };
@@ -3819,6 +4035,20 @@ impl App {
                 self.set_expr(e, 0);
             }
             T_PEEKS => self.next_demo_peek(),
+            T_CONFIRM => {
+                unsafe {
+                    let _ = KillTimer(Some(self.hwnd), T_CONFIRM);
+                }
+                self.confirm = None;
+                self.dirty = true;
+            }
+            T_NOTE_SAVE => {
+                unsafe {
+                    let _ = KillTimer(Some(self.hwnd), T_NOTE_SAVE);
+                }
+                self.store.save();
+            }
+            T_SERVERS => crate::sysmon::scan_servers(),
             T_PREVIEW => {
                 self.preview_step += 1;
                 let n = crate::face::SHOWCASE.len() as u8;
@@ -3904,6 +4134,10 @@ impl App {
                 self.peek(PeekKind::LowBattery(pct), 4000);
                 self.react(crate::face::Expr::Sad, 3200);
             }
+        } else if guid == GUID_POWER_SAVING_STATUS {
+            // Battery saver: decorative motion (waveform, breathing, wave) pauses; function never does.
+            self.saver = v != 0;
+            self.update_tick();
         } else if guid == GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS {
             let b = v.min(100) as f32 / 100.0;
             // Dragging the panel slider: Windows' echoes arrive late; ignore them so the knob
@@ -3943,7 +4177,7 @@ impl App {
         }
         self.clips.retain(|c| *c != text);
         self.clips.insert(0, text);
-        self.clips.truncate(20);
+        self.clips.truncate(CLIP_MAX);
         self.share_sync();
         self.react(crate::face::Expr::Surprised, 1400); // copied something: ooh
         self.dirty = true;
@@ -3966,21 +4200,6 @@ impl App {
         self.retarget();
         self.update_tick();
         self.dirty = true;
-    }
-}
-
-fn is_important(k: &PeekKind) -> bool {
-    matches!(k, PeekKind::Reminder(_) | PeekKind::Event(..) | PeekKind::Water | PeekKind::Focus(_) | PeekKind::Prayer(..) | PeekKind::Note(_) | PeekKind::Code(..))
-}
-
-trait HashU32 {
-    fn hash_u32(&self) -> u32;
-}
-impl<T> HashU32 for std::mem::Discriminant<T> {
-    fn hash_u32(&self) -> u32 {
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        self.hash(&mut h);
-        h.finish() as u32 & 0xffff
     }
 }
 
@@ -4134,8 +4353,8 @@ mod tests {
         a.store.settings.peeks = false;
         a.handle(WM_APP_VOLUME, WPARAM(500), LPARAM(0));
         assert_eq!(kind(&a), None);
-        a.peek(PeekKind::Water, 3000);
-        assert_eq!(kind(&a), Some(PeekKind::Water));
+        a.peek(PeekKind::Reminder("Drink".into()), 3000);
+        assert_eq!(kind(&a), Some(PeekKind::Reminder("Drink".into())));
 
         // Calendar: an event inside the reminder lead time peeks once, and lists in To-do.
         a.peek = None;
@@ -4143,15 +4362,19 @@ mod tests {
         let t0 = now_ms();
         a.events = vec![crate::calendar::Event { start: t0 + 5 * 60_000, end: t0 + 35 * 60_000, title: "Design review".into(), all_day: false, join: None }];
         a.store.settings.cal_remind_min = 10;
-        a.store.water.reminders = false; // only the event is due here
         a.check_due();
         assert_eq!(kind(&a), Some(PeekKind::Event("Design review".into(), "in 5 min".into())));
-        a.peek(PeekKind::Water, 3000);
+        a.peek(PeekKind::Reminder("Stretch".into()), 3000);
         assert_eq!(kind(&a), Some(PeekKind::Event("Design review".into(), "in 5 min".into())), "a second reminder waits");
+        // Direct input (a volume key) shows at once; the interrupted reminder comes back after it.
+        a.handle(WM_APP_VOLUME, WPARAM(300), LPARAM(0));
+        assert_eq!(kind(&a), Some(PeekKind::Volume), "direct input is immediate");
         a.end_peek();
-        assert_eq!(kind(&a), Some(PeekKind::Water), "then shows");
+        assert_eq!(kind(&a), Some(PeekKind::Event("Design review".into(), "in 5 min".into())), "the interrupted one returns");
+        a.end_peek();
+        assert_eq!(kind(&a), Some(PeekKind::Reminder("Stretch".into())), "then the queued one");
         a.peek = None;
-        a.pending = None;
+        a.queue.clear();
         a.check_due();
         assert_eq!(kind(&a), None, "a reminder fires once");
         assert_eq!(a.upcoming_events(t0).len(), 1);
@@ -4167,16 +4390,18 @@ mod tests {
         assert_eq!(a.page, first, "one step");
         a.collapse();
 
-        // Arrange pages: user order, hidden pages skipped, never empty.
-        a.store.settings.page_order = (0..8).rev().collect();
-        a.store.settings.page_show[0] = false; // hide Music
-        let p = a.pages();
-        assert_eq!(p[0], Page::Widgets, "reversed order (Prayer is off by default)");
-        assert!(!p.contains(&Page::Media));
-        a.store.settings.page_show = [false; 8];
-        assert_eq!(a.pages(), vec![Page::Media], "all hidden falls back to one page");
-        a.store.settings.page_show = [true; 8];
-        a.store.settings.page_order = (0..8).collect();
+        // Tab bar: the user's favourites in order, unknown ids and duplicates skipped, at most
+        // eight, never empty. Every module stays reachable from More.
+        let saved = a.store.settings.tabs.clone();
+        a.store.settings.tabs = ["notes", "nonsense", "shelf", "notes"].map(String::from).to_vec();
+        assert_eq!(a.pages(), vec![Page::Notes, Page::Shelf]);
+        a.store.settings.tabs.clear();
+        assert_eq!(a.pages(), vec![Page::Media], "nothing pinned falls back to one tab");
+        a.store.settings.tabs = saved;
+        assert_eq!(MODULES.len(), 23);
+        for m in MODULES {
+            assert_eq!(Page::from_id(m.id()), Some(m), "{m:?} round-trips");
+        }
 
         // Open, then close: once the animation stops, the click region must already be
         // the closed pill. A stale expanded region swallows right-clicks on the desktop.
@@ -4201,19 +4426,58 @@ mod tests {
         assert_eq!(after, a.region, "region left stale after closing (open was {open:?})");
         assert!(after.3 < open.3, "closed region {after:?} should be shorter than open {open:?}");
 
-        // Render the real compact controls. All four shortcuts must have usable hit areas
-        // inside the open notch, including when the optional camera shortcut is enabled.
-        a.store.settings.mirror_button = true;
+        // Render the real control center. All four shortcuts must have usable hit areas
+        // inside the open notch.
         a.expand();
         a.activate(Act::Panel, 0.0);
         settle(&mut a);
-        let buttons = [Act::Quick(4), Act::Quick(5), Act::OpenAsk, Act::PanelView(3)];
+        let buttons = [Act::Quick(4), Act::PanelView(4), Act::Quick(5), Act::PanelView(3)];
         let volume = a.hit_rect(Act::QSlider(1)).expect("volume slider");
         for button in buttons {
             let [_, y, w, h] = a.hit_rect(button).expect("quick action");
             assert!(y > volume[1] + volume[3] && y + h < a.h.value && w >= 56.0 && h >= 44.0);
         }
-        assert!(a.hit_rect(Act::Mirror).is_some());
+
+        // Every module draws and every one of its controls lands inside the notch.
+        for m in MODULES {
+            a.set_page(m);
+            a.retarget();
+            settle(&mut a);
+            assert!(crate::ui::draw(&mut a), "{m:?} draws");
+            a.gfx.end().expect("frame ends");
+            let (pw, ph) = a.page_size(m);
+            for (r, act) in &a.hits {
+                assert!(r[1] >= 0.0 && r[1] + r[3] <= ph + 1.0 && r[0] >= CX - pw / 2.0 - 1.0 && r[0] + r[2] <= CX + pw / 2.0 + 1.0, "{m:?}: {act:?} at {r:?} is outside the {pw}x{ph} page");
+            }
+        }
+
+        // A destructive button arms on the first click and acts on the second.
+        a.store.shelf = vec!["C:\\x.txt".into()];
+        a.activate(Act::ShelfClear, 0.0);
+        assert_eq!(a.store.shelf.len(), 1, "first click only arms");
+        assert_eq!(a.confirm, Some(Act::ShelfClear));
+        a.activate(Act::ShelfClear, 0.0);
+        assert!(a.store.shelf.is_empty(), "second click clears");
+
+        // The shelf strip scrolls to show every file (no "+N" dead end), clamped at both ends.
+        a.store.shelf = (0..40).map(|i| format!("C:\\f{i}.txt")).collect();
+        a.set_page(Page::Shelf);
+        a.retarget();
+        settle(&mut a);
+        assert!(crate::ui::draw(&mut a));
+        a.gfx.end().expect("frame ends");
+        assert!(a.strip_scroll(10_000.0), "a long shelf scrolls");
+        let end = a.shelf_x.target;
+        assert!(end > 0.0);
+        a.strip_scroll(10_000.0);
+        assert_eq!(a.shelf_x.target, end, "clamped at the end");
+        settle(&mut a);
+        assert!(crate::ui::draw(&mut a));
+        a.gfx.end().expect("frame ends");
+        assert!(a.hits.iter().any(|(_, act)| *act == Act::ShelfItem(39)), "the last file is reachable");
+        a.strip_scroll(-1e6);
+        assert_eq!(a.shelf_x.target, 0.0);
+        a.store.shelf.clear();
 
         // Render a frame with all three filled ribbons and the radial brush at the playhead.
         assert!(a.preview_lyrics());

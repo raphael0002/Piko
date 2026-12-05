@@ -18,11 +18,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::anim::{self, Spring};
-use crate::app::{App, Editor};
+use crate::app::{App, Editor, MODULES};
 use crate::gfx::*;
-use crate::prayer::{self, METHODS};
 use crate::store::{self, now_ms, WIDGETS};
 use crate::sys;
+use crate::theme::ic;
 
 const W: f32 = 880.0;
 const H: f32 = 620.0;
@@ -57,22 +57,11 @@ pub enum Key {
     ShortMin,
     LongMin,
     Rounds,
-    WaterGoal,
-    WaterSip,
-    WaterBottle,
-    WaterRemind,
-    WaterEvery,
-    WaterFrom,
-    WaterUntil,
-    PrayerOn,
-    Lat,
-    Lng,
-    Locate,
-    Method,
-    Asr,
-    PrayerRemind,
-    PrayerBefore,
-    PrayerPause,
+    Motion,
+    GameAuto,
+    CpuAlerts,
+    DownloadPeek,
+    ScreenshotPeek,
     Slot0,
     Slot1,
     ClockSearch,
@@ -95,7 +84,6 @@ pub enum Key {
     TrayIcon,
     Floating,
     Ocr,
-    MirrorButton,
     LsEnabled,
     LsForget,
     PhoneClipPeek,
@@ -118,7 +106,7 @@ pub enum Key {
     ClaudeKey,
     AiProvider,
     TranslateTo,
-    /// Show/hide or move page #n (index into `app::ALL_PAGES`).
+    /// Pin to the tab bar / move module #n (index into `app::MODULES`).
     Page(u8),
 }
 
@@ -136,7 +124,6 @@ pub enum SAct {
 enum Row {
     Toggle(Key, &'static str, &'static str),
     Step(Key, &'static str, &'static str),
-    Location,
     Button(Key, &'static str, &'static str, &'static str),
     Info(String),
     /// Text field with a live suggestion dropdown (time zones, countdown events).
@@ -147,8 +134,22 @@ enum Row {
     Text(Key, &'static str, &'static str),
 }
 
-const SECTIONS: [&str; 13] = ["General", "Appearance", "Music", "Notifications", "Focus", "Water", "Prayer", "Widgets", "Phone", "Pages", "Ask", "Calendar", "About"];
-const PAGE_NAMES: [&str; 8] = ["Music", "Today", "Shelf", "Focus", "Water", "To-do", "Widgets", "Prayer"];
+const SECTIONS: [&str; 11] = ["General", "Appearance", "Modules", "Music", "Notifications", "Focus", "Phone", "Ask", "Calendar", "Widgets", "About"];
+pub const SEC_GENERAL: u8 = 0;
+pub const SEC_APPEARANCE: u8 = 1;
+pub const SEC_MODULES: u8 = 2;
+pub const SEC_MUSIC: u8 = 3;
+pub const SEC_NOTIFY: u8 = 4;
+pub const SEC_FOCUS: u8 = 5;
+pub const SEC_PHONE: u8 = 6;
+pub const SEC_ASK: u8 = 7;
+pub const SEC_CALENDAR: u8 = 8;
+pub const SEC_WIDGETS: u8 = 9;
+pub const SEC_ABOUT: u8 = 10;
+const SECTION_ICONS: [char; 11] = [ic::SETTINGS, ic::DARK, ic::APPS, ic::MUSIC, ic::BELL, ic::TIMER, ic::PHONE, ic::SPARKLE, ic::CALENDAR, ic::WIDGETS, ic::INFO];
+/// The tab bar holds at most this many modules (the rest are one click away under More).
+pub const MAX_TABS: usize = 8;
+const MOTION_NAMES: [&str; 4] = ["Snappy", "Balanced", "Expressive", "Reduced"];
 
 pub struct SettingsWin {
     pub hwnd: HWND,
@@ -278,7 +279,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 fn rows(a: &App, section: u8) -> Vec<Row> {
     use Row::*;
     match section {
-        0 => vec![
+        SEC_GENERAL => vec![
             Toggle(Key::Autostart, "Start with Windows", "Launch Islet when you sign in"),
             Toggle(Key::TrayIcon, "Icon in the notification area", "Click for Settings, right-click for the menu"),
             Step(Key::Display, "Display", "Which screen the island lives on"),
@@ -289,63 +290,49 @@ fn rows(a: &App, section: u8) -> Vec<Row> {
             Toggle(Key::ShowClock, "Clock in the notch", "Time and battery while nothing else is showing"),
             Toggle(Key::Minimal, "Minimal notch", "A slim bar when idle, for screens with thick bezels"),
             Toggle(Key::Ocr, "Copy text from screen", "Ctrl + Alt + T, then drag over any text (offline)"),
+            Toggle(Key::GameAuto, "Game mode for full-screen apps", "Quiets the notch while you play or watch"),
         ],
-        1 => vec![
+        SEC_APPEARANCE => vec![
+            Step(Key::Motion, "Motion", "Snappy, Balanced, Expressive, or Reduced (fades only)"),
             Toggle(Key::Glass, "Frosted glass", "The open island blurs what is behind it"),
             Toggle(Key::Floating, "Floating style", "The island floats just below the top edge"),
-            Toggle(Key::MirrorButton, "Camera mirror button", "A quick look at yourself from the notch; the camera runs only while it's open"),
-            Toggle(Key::Waveform, "Animated waveform", "Live equaliser while music plays"),
-            Toggle(Key::Companion, "Resting companion", "Eyes appear when idle, doze off and wave hello"),
+            Toggle(Key::Waveform, "Animated waveform", "Live equaliser while music plays (pauses in battery saver)"),
+            Toggle(Key::Companion, "Resting companion", "A face appears when idle, reacts to your PC, dozes off and waves hello"),
             Toggle(Key::PrivacyDots, "Camera & microphone dots", "Green/orange dot while an app uses them"),
-            Button(Key::PreviewCompanion, "Preview the companion", "Eyes, a blink, dozing off, then waving hello", "Preview"),
+            Button(Key::PreviewCompanion, "Preview the companion", "Every expression, a doze, then waving hello", "Preview"),
         ],
-        2 => vec![
+        SEC_MODULES => {
+            let mut v = vec![Info(format!("Pinned modules show in the tab bar (up to {MAX_TABS}); every module is always under More."))];
+            // Pinned first, in tab order, then the rest.
+            let tabs: Vec<u8> = a.store.settings.tabs.iter().filter_map(|id| MODULES.iter().position(|m| m.id() == id).map(|i| i as u8)).collect();
+            v.extend(tabs.iter().map(|&i| Page(i)));
+            v.extend((0..MODULES.len() as u8).filter(|i| !tabs.contains(i)).map(Page));
+            v
+        }
+        SEC_MUSIC => vec![
             Toggle(Key::Lyrics, "Synced lyrics", "Fetched from lrclib.net (artist, title, duration only)"),
             Toggle(Key::LyricsCompact, "Lyrics in the collapsed notch", "The sung line follows the music"),
             Toggle(Key::TrackPeek, "Track change peek", "A short pill when a new song starts"),
             Button(Key::PreviewLyrics, "Preview lyrics", "A 12-second demo of the sung line in the collapsed notch", "Play"),
         ],
-        3 => vec![
-            Toggle(Key::Notifications, "Notification pill & Today", "A short pill when a message arrives"),
+        SEC_NOTIFY => vec![
+            Toggle(Key::Notifications, "Notifications", "A short pill when a message arrives, and the Notifications page"),
             Toggle(Key::Peeks, "System peeks", "Volume, brightness, battery, Wi-Fi, devices, keys"),
             Toggle(Key::HideOsd, "Hide Windows volume flyout", "Islet's overlay replaces it"),
             Toggle(Key::Clipboard, "Clipboard history", "Kept in memory only; skips password managers"),
+            Toggle(Key::DownloadPeek, "Finished downloads", "A peek when a download in your Downloads folder completes"),
+            Toggle(Key::ScreenshotPeek, "New screenshots", "A peek with a preview when you take one"),
+            Toggle(Key::CpuAlerts, "High CPU alert", "Peek when CPU stays above 90 % for 30 s (checks every 5 s)"),
             Button(Key::PreviewCharging, "Preview charging animation", "The peek you see when the charger goes in", "Preview"),
             Button(Key::PreviewPeeks, "Preview every peek", "Volume, brightness, keys, battery, Wi-Fi, devices, reminders…", "Play"),
         ],
-        4 => vec![
+        SEC_FOCUS => vec![
             Step(Key::FocusMin, "Focus length", ""),
             Step(Key::ShortMin, "Short break", ""),
             Step(Key::LongMin, "Long break", ""),
             Step(Key::Rounds, "Rounds before a long break", ""),
         ],
-        5 => vec![
-            Step(Key::WaterGoal, "Daily goal", ""),
-            Step(Key::WaterSip, "Glass size", "The quick-add button"),
-            Step(Key::WaterBottle, "Bottle size", ""),
-            Toggle(Key::WaterRemind, "Reminders", "A gentle tap when it's time to drink"),
-            Step(Key::WaterEvery, "Remind every", ""),
-            Step(Key::WaterFrom, "From", ""),
-            Step(Key::WaterUntil, "Until", ""),
-        ],
-        6 => {
-            let mut v = vec![
-                Toggle(Key::PrayerOn, "Prayer times", "Adds the prayer page; calculated on your PC"),
-                Location,
-                Step(Key::Method, "Calculation method", ""),
-                Step(Key::Asr, "Asr", "Hanafi uses the later shadow length"),
-                Toggle(Key::PrayerRemind, "Reminders", ""),
-                Step(Key::PrayerBefore, "Remind before", ""),
-                Toggle(Key::PrayerPause, "Pause music at prayer time", ""),
-            ];
-            let now = now_ms();
-            if let Some(t) = a.prayer_times(now) {
-                let parts: Vec<String> = [0usize, 2, 3, 4, 5].iter().filter_map(|&i| t.0[i].map(|h| format!("{} {}", prayer::NAMES[i], prayer::hm(h)))).collect();
-                v.push(Info(format!("Today: {}", parts.join(" · "))));
-            }
-            v
-        }
-        7 => vec![
+        SEC_WIDGETS => vec![
             Step(Key::Slot0, "Left widget", ""),
             Step(Key::Slot1, "Right widget", ""),
             Search(Key::ClockSearch, "World clock", "Search any city or time zone"),
@@ -353,7 +340,7 @@ fn rows(a: &App, section: u8) -> Vec<Row> {
             Step(Key::CdDay, "Countdown date", "Day by day"),
             Step(Key::CdMonth, "Move by month", ""),
         ],
-        8 => {
+        SEC_PHONE => {
             let mut v = vec![
                 Toggle(Key::Share, "Share with your phone", "Shelf and clipboard in your phone's browser — no app"),
                 Button(Key::ShareReset, "Reset pairing", "Unpairs every phone; scan the new QR to pair again", "Reset"),
@@ -416,14 +403,13 @@ fn rows(a: &App, section: u8) -> Vec<Row> {
             }
             v
         }
-        9 => a.store.settings.page_order.iter().map(|&i| Page(i)).collect(),
-        11 => vec![
+        SEC_CALENDAR => vec![
             Text(Key::IcsUrl, "Calendar link", "Secret iCal address (Google, Outlook, iCloud)"),
             Step(Key::CalRemind, "Remind before", "A tap before each event starts"),
             Button(Key::CalRefresh, "Refresh now", "Reloads every 15 minutes on its own", "Refresh"),
-            Info(if a.cal_status.is_empty() { "Events show in To-do with their times. Works with Google, Outlook and iCloud links.".into() } else { a.cal_status.clone() }),
+            Info(if a.cal_status.is_empty() { "Events show in Calendar and Meetings. Works with Google, Outlook and iCloud links.".into() } else { a.cal_status.clone() }),
         ],
-        10 => vec![
+        SEC_ASK => vec![
             Toggle(Key::AskHotkey, "Ask bar", "Ctrl + Alt + Space · math and currency work offline"),
             Step(Key::AiProvider, "Default AI", "Click the chip in the Ask bar to switch"),
             Text(Key::AiKey, "Gemini key", "aistudio.google.com · stored encrypted"),
@@ -441,8 +427,8 @@ fn rows(a: &App, section: u8) -> Vec<Row> {
         ],
         _ => vec![
             Info(format!("Islet {} — native, open-source Dynamic Island for Windows", env!("CARGO_PKG_VERSION"))),
-            Info("Runs on your PC. Network only for what you use: lyrics, weather, currency, Ask (your key), calendar, phone sharing.".into()),
-            Info("Idle cost: zero CPU — Islet only draws while something moves.".into()),
+            Info("Runs on your PC. Network only for what you use: lyrics, currency, Ask (your key), calendar, phone sharing.".into()),
+            Info("Idle cost: zero CPU — Islet only draws while something moves, and samples the system only while you look.".into()),
             Button(Key::DataFolder, "Data folder", "%APPDATA%\\Islet\\state.json", "Open"),
         ],
     }
@@ -456,7 +442,10 @@ fn flag(a: &mut App, k: Key) -> Option<&mut bool> {
         Key::Minimal => &mut s.settings.minimal,
         Key::TrayIcon => &mut s.settings.tray_icon,
         Key::Ocr => &mut s.settings.ocr,
-        Key::MirrorButton => &mut s.settings.mirror_button,
+        Key::GameAuto => &mut s.settings.game_auto,
+        Key::CpuAlerts => &mut s.settings.cpu_alerts,
+        Key::DownloadPeek => &mut s.settings.download_peek,
+        Key::ScreenshotPeek => &mut s.settings.screenshot_peek,
         Key::LsEnabled => &mut s.settings.ls_enabled,
         Key::KdeEnabled => &mut s.settings.kde_enabled,
         Key::PhoneClipPeek => &mut s.settings.phone_clip_peek,
@@ -466,7 +455,6 @@ fn flag(a: &mut App, k: Key) -> Option<&mut bool> {
         Key::QsPublic => &mut s.settings.qs_public,
         Key::AskHotkey => &mut s.settings.ask_hotkey,
         Key::Floating => &mut s.settings.floating,
-        Key::Page(i) => s.settings.page_show.get_mut(i as usize)?,
         Key::Share => &mut s.settings.share,
         Key::Hotkey => &mut s.settings.hotkey,
         Key::Glass => &mut s.settings.glass,
@@ -480,10 +468,6 @@ fn flag(a: &mut App, k: Key) -> Option<&mut bool> {
         Key::Peeks => &mut s.settings.peeks,
         Key::HideOsd => &mut s.settings.hide_native_osd,
         Key::Clipboard => &mut s.settings.clipboard_history,
-        Key::WaterRemind => &mut s.water.reminders,
-        Key::PrayerOn => &mut s.prayer.enabled,
-        Key::PrayerRemind => &mut s.prayer.remind,
-        Key::PrayerPause => &mut s.prayer.pause_media,
         _ => return None,
     })
 }
@@ -491,6 +475,9 @@ fn flag(a: &mut App, k: Key) -> Option<&mut bool> {
 fn is_on(a: &mut App, k: Key) -> bool {
     if k == Key::Autostart {
         return sys::autostart();
+    }
+    if let Key::Page(i) = k {
+        return MODULES.get(i as usize).is_some_and(|m| a.store.settings.tabs.iter().any(|t| t == m.id()));
     }
     flag(a, k).map(|f| *f).unwrap_or(false)
 }
@@ -511,39 +498,22 @@ fn step(a: &mut App, k: Key, d: i8) {
         Key::AiProvider => s.settings.ask_provider = (s.settings.ask_provider as i64 + d as i64).rem_euclid(3) as u8,
         Key::CalRemind => stepi(&mut s.settings.cal_remind_min, d, 5, 0, 60),
         Key::Page(i) => {
-            let o = &mut s.settings.page_order;
-            if let Some(at) = o.iter().position(|&x| x == i) {
+            // Move a pinned module left/right in the tab bar.
+            let Some(m) = MODULES.get(i as usize) else { return };
+            let o = &mut s.settings.tabs;
+            if let Some(at) = o.iter().position(|x| x == m.id()) {
                 let to = at as i64 + d as i64;
                 if (0..o.len() as i64).contains(&to) {
                     o.swap(at, to as usize);
                 }
             }
         }
+        Key::Motion => s.settings.motion = (s.settings.motion as i64 + d as i64).rem_euclid(4) as u8,
         Key::CloseDelay => stepi(&mut s.settings.close_delay_ms, d, 20, 60, 1500),
         Key::FocusMin => stepi(&mut s.focus.focus_min, d, 5, 5, 120),
         Key::ShortMin => stepi(&mut s.focus.short_min, d, 1, 1, 30),
         Key::LongMin => stepi(&mut s.focus.long_min, d, 5, 5, 60),
         Key::Rounds => stepi(&mut s.focus.rounds, d, 1, 1, 8),
-        Key::WaterGoal => stepi(&mut s.water.goal_ml, d, 250, 500, 6000),
-        Key::WaterSip => stepi(&mut s.water.sip_ml, d, 50, 50, 1000),
-        Key::WaterBottle => stepi(&mut s.water.bottle_ml, d, 50, 100, 2000),
-        Key::WaterEvery => stepi(&mut s.water.every_min, d, 15, 15, 240),
-        Key::WaterFrom => {
-            let mut v = s.water.start_hour as u32;
-            stepi(&mut v, d, 1, 0, (s.water.end_hour as u32).saturating_sub(1));
-            s.water.start_hour = v as u16;
-        }
-        Key::WaterUntil => {
-            let mut v = s.water.end_hour as u32;
-            stepi(&mut v, d, 1, s.water.start_hour as u32 + 1, 24);
-            s.water.end_hour = v as u16;
-        }
-        Key::Method => {
-            let i = METHODS.iter().position(|m| *m == s.prayer.method).unwrap_or(0) as i64;
-            s.prayer.method = METHODS[(i + d as i64).rem_euclid(METHODS.len() as i64) as usize];
-        }
-        Key::Asr => s.prayer.hanafi = !s.prayer.hanafi,
-        Key::PrayerBefore => stepi(&mut s.prayer.before_min, d, 5, 0, 60),
         Key::Slot0 | Key::Slot1 => {
             let slot = &mut s.widgets.slots[(k == Key::Slot1) as usize];
             let i = WIDGETS.iter().position(|w| w == slot).unwrap_or(0) as i64;
@@ -575,15 +545,7 @@ fn value(a: &App, k: Key) -> String {
         Key::ShortMin => format!("{} min", s.focus.short_min),
         Key::LongMin => format!("{} min", s.focus.long_min),
         Key::Rounds => format!("{}", s.focus.rounds),
-        Key::WaterGoal => format!("{:.2} L", s.water.goal_ml as f32 / 1000.0),
-        Key::WaterSip => format!("{} ml", s.water.sip_ml),
-        Key::WaterBottle => format!("{} ml", s.water.bottle_ml),
-        Key::WaterEvery => format!("{} min", s.water.every_min),
-        Key::WaterFrom => format!("{:02}:00", s.water.start_hour),
-        Key::WaterUntil => format!("{:02}:00", s.water.end_hour),
-        Key::Method => s.prayer.method.label().into(),
-        Key::Asr => if s.prayer.hanafi { "Hanafi" } else { "Standard" }.into(),
-        Key::PrayerBefore => if s.prayer.before_min == 0 { "At the time".into() } else { format!("{} min", s.prayer.before_min) },
+        Key::Motion => MOTION_NAMES[s.settings.motion.min(3) as usize].into(),
         Key::Slot0 => s.widgets.slots[0].label().into(),
         Key::Slot1 => s.widgets.slots[1].label().into(),
         Key::AiKey | Key::OpenAiKey | Key::ClaudeKey => {
@@ -625,8 +587,6 @@ fn value(a: &App, k: Key) -> String {
             }
             None => "—".into(),
         },
-        Key::Lat => if s.prayer.located() { format!("{:.4}", s.prayer.lat) } else { String::new() },
-        Key::Lng => if s.prayer.located() { format!("{:.4}", s.prayer.lng) } else { String::new() },
         _ => String::new(),
     }
 }
@@ -673,14 +633,6 @@ fn set_text(a: &mut App, k: Key, t: &str) -> bool {
             }
         }
         Key::TranslateTo => s.settings.translate_to = t.chars().take(40).collect(),
-        Key::Lat => match t.parse::<f64>() {
-            Ok(v) if (-90.0..=90.0).contains(&v) => s.prayer.lat = v,
-            _ => return false,
-        },
-        Key::Lng => match t.parse::<f64>() {
-            Ok(v) if (-180.0..=180.0).contains(&v) => s.prayer.lng = v,
-            _ => return false,
-        },
         _ => return false,
     }
     true
@@ -712,6 +664,20 @@ fn act(a: &mut App, p: SAct) {
             }
         }
         SAct::Toggle(Key::Autostart) => sys::set_autostart(!sys::autostart()),
+        SAct::Toggle(Key::Page(i)) => {
+            // Pin / unpin a module in the tab bar (at most MAX_TABS, never none).
+            if let Some(m) = MODULES.get(i as usize) {
+                let tabs = &mut a.store.settings.tabs;
+                if let Some(at) = tabs.iter().position(|t| t == m.id()) {
+                    if tabs.len() > 1 {
+                        tabs.remove(at);
+                    }
+                } else if tabs.len() < MAX_TABS {
+                    tabs.push(m.id().to_string());
+                }
+            }
+            a.apply_settings();
+        }
         SAct::Toggle(k) => {
             if let Some(f) = flag(a, k) {
                 *f = !*f;
@@ -739,12 +705,6 @@ fn act(a: &mut App, p: SAct) {
                 let cursor = text.len();
                 s.edit = Some((k, Editor { text, cursor, focused: true, ..Default::default() }));
             }
-        }
-        SAct::Button(Key::Locate) => {
-            if let Some(s) = &mut a.settings_win {
-                s.locating = true;
-            }
-            sys::locate();
         }
         SAct::Button(Key::DataFolder) => a.menu(5),
         SAct::Button(Key::PreviewCompanion) => a.preview_companion(),
@@ -1020,21 +980,7 @@ fn draw(a: &mut App, hits: &mut Vec<([f32; 4], SAct)>) -> Vec<(Key, bool)> {
         }
         let c = if s.section == i as u8 { WHITE } else { hex(0xFFFFFF, 0.72) };
         let (cx, cy) = (38.0, y + 18.0);
-        match i {
-            0 => g.icon('\u{E713}', cx, cy, 14.0, c),
-            1 => g.icon('\u{E790}', cx, cy, 14.0, c),
-            2 => g.icon('\u{E8D6}', cx, cy, 14.0, c),
-            3 => g.icon('\u{EA8F}', cx, cy, 14.0, c),
-            4 => g.icon('\u{E916}', cx, cy, 14.0, c),
-            5 => crate::ui::drop_icon(g, cx, cy, 7.0, c),
-            6 => g.icon('\u{E708}', cx, cy, 14.0, c),
-            7 => g.icon('\u{ECA5}', cx, cy, 14.0, c),
-            8 => g.icon('\u{E8EA}', cx, cy, 14.0, c),
-            9 => g.icon('\u{E8FD}', cx, cy, 14.0, c),
-            10 => g.icon('\u{E8F2}', cx, cy, 14.0, c),
-            11 => g.icon('\u{E787}', cx, cy, 14.0, c),
-            _ => g.icon('\u{E946}', cx, cy, 14.0, c),
-        }
+        g.icon(SECTION_ICONS[i], cx, cy, 14.0, c);
         g.text(name, 58.0, y, SIDE - 70.0, 36.0, 14.0, if s.section == i as u8 { SEMIBOLD } else { MEDIUM }, Align::Left, c);
         hit([12.0, y, SIDE - 24.0, 36.0], act);
     }
@@ -1090,7 +1036,11 @@ fn draw(a: &mut App, hits: &mut Vec<([f32; 4], SAct)>) -> Vec<(Key, bool)> {
             Row::Page(i) => {
                 let k = Key::Page(*i);
                 let on = toggles.iter().find(|(kk, _)| *kk == k).map(|t| t.1).unwrap_or(true);
-                label(PAGE_NAMES.get(*i as usize).copied().unwrap_or("Page"), if on { "Shown in the notch" } else { "Hidden" });
+                let m = MODULES[*i as usize];
+                let full = a.store.settings.tabs.len() >= MAX_TABS;
+                g.icon(crate::theme::page_icon(m), x0 + 26.0, cy, 14.0, if on { WHITE } else { DIM });
+                g.text(m.label(), x0 + 46.0, y + 8.0, cw * 0.6, 22.0, 14.0, MEDIUM, Align::Left, WHITE);
+                g.text(if on { "In the tab bar" } else if full { "Under More · tab bar full" } else { "Under More" }, x0 + 46.0, y + 28.0, cw * 0.6, 18.0, 12.0, REGULAR, Align::Left, DIM);
                 let act = SAct::Toggle(k);
                 let kv = s.knobs.get(&k).map_or(on as u8 as f32, |sp| sp.value);
                 let (tw, th) = (44.0, 26.0);
@@ -1101,8 +1051,8 @@ fn draw(a: &mut App, hits: &mut Vec<([f32; 4], SAct)>) -> Vec<(Key, bool)> {
                 let squash = if pressed(act) { 1.18 } else { 1.0 };
                 g.fill_rrect(kx - 10.0 * squash, cy - 10.0, 20.0 * squash, 20.0, 10.0, WHITE);
                 hit([tx - 6.0, y, tw + 12.0, ROW], act);
-                // move up / down
-                for (d, cx, glyph) in [(-1i8, tx - 78.0, '\u{E70E}'), (1, tx - 40.0, '\u{E70D}')] {
+                // move left / right in the tab bar (pinned only)
+                for (d, cx, glyph) in [(-1i8, tx - 78.0, ic::BACK), (1, tx - 40.0, ic::FORWARD)].into_iter().filter(|_| on) {
                     let act = SAct::Step(k, d);
                     let h = hov(act);
                     let sz = if pressed(act) { 0.86 } else { 1.0 };
@@ -1113,7 +1063,7 @@ fn draw(a: &mut App, hits: &mut Vec<([f32; 4], SAct)>) -> Vec<(Key, bool)> {
             }
             Row::Step(k, t, sub) => {
                 label(t, sub);
-                let cycler = matches!(k, Key::Method | Key::Asr | Key::Slot0 | Key::Slot1 | Key::Display | Key::AiProvider);
+                let cycler = matches!(k, Key::Motion | Key::Slot0 | Key::Slot1 | Key::Display | Key::AiProvider);
                 let vw = if cycler { 200.0 } else { 110.0 };
                 let (minus, plus) = (SAct::Step(*k, -1), SAct::Step(*k, 1));
                 let bx = right - 28.0;
@@ -1125,18 +1075,6 @@ fn draw(a: &mut App, hits: &mut Vec<([f32; 4], SAct)>) -> Vec<(Key, bool)> {
                     hit([cx - 16.0, cy - 16.0, 32.0, 32.0], act);
                 }
                 g.text(&value(a, *k), bx - vw, y, vw, ROW, 13.5, SEMIBOLD, Align::Center, WHITE);
-            }
-            Row::Location => {
-                label("Location", if s.locating { "Finding you…" } else { "Latitude, longitude" });
-                let bw = 92.0;
-                let act = SAct::Button(Key::Locate);
-                let h = hov(act);
-                g.fill_rrect(right - bw, cy - 16.0, bw, 32.0, 16.0, mix_rgba(hex(0xFFFFFF, 0.1), BLUE, 0.6 + 0.4 * h));
-                g.text("Detect", right - bw, cy - 16.0, bw, 32.0, 13.0, SEMIBOLD, Align::Center, WHITE);
-                hit([right - bw, cy - 16.0, bw, 32.0], act);
-                let fx = right - bw - 10.0 - 2.0 * 118.0 - 8.0;
-                field(s, g, Key::Lat, &value(a, Key::Lat), "Latitude", fx, cy, 118.0, &mut hit, hov(SAct::Field(Key::Lat)));
-                field(s, g, Key::Lng, &value(a, Key::Lng), "Longitude", fx + 126.0, cy, 118.0, &mut hit, hov(SAct::Field(Key::Lng)));
             }
             Row::Button(k, t, sub, btn) => {
                 label(t, sub);
@@ -1196,10 +1134,6 @@ fn draw(a: &mut App, hits: &mut Vec<([f32; 4], SAct)>) -> Vec<(Key, bool)> {
             g.text(detail, dx + dw * 0.5, iy, dw * 0.5 - 14.0, ih - 2.0, 12.0, MEDIUM, Align::Right, DIM);
             hit([dx + 4.0, iy, dw - 8.0, ih - 2.0], act);
         }
-    }
-    // Preview line for the prayer section's next time / local clock.
-    if section == 6 && !a.store.prayer.located() && a.store.prayer.enabled {
-        g.text("Set a location (or press Detect) to see today's times.", x0, y + 12.0, cw, 20.0, 12.5, MEDIUM, Align::Left, FAINT);
     }
     g.set_xf(base);
     g.alpha.set(1.0);
@@ -1300,10 +1234,6 @@ fn apply_pick(a: &mut App, k: Key, q: &str, i: usize) {
         }
         _ => {}
     }
-}
-
-fn mix_rgba(a: Rgba, b: Rgba, t: f32) -> Rgba {
-    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, a[3] + (b[3] - a[3]) * t]
 }
 
 #[allow(clippy::too_many_arguments)]

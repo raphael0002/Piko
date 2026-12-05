@@ -8,7 +8,8 @@
 mod anim;
 mod calc;
 mod calendar;
-mod camera;
+mod downloads;
+mod launcher;
 mod menu;
 mod quick;
 mod conn;
@@ -23,15 +24,16 @@ mod lyrics;
 mod media;
 mod notify;
 mod ocr;
-mod prayer;
 mod quickshare;
+mod runner;
 mod settings;
 mod share;
 mod smb;
 mod store;
 mod sys;
+mod sysmon;
+mod theme;
 mod ui;
-mod weather;
 
 use std::cell::RefCell;
 
@@ -54,6 +56,9 @@ pub enum Deferred {
     Drag(String),
     DragText(String),
     OpenSettings,
+    OpenSettingsAt(u8),
+    /// The Open dialog for files to send (modal).
+    PickFiles,
 }
 
 /// Run `f` against the app unless it is already borrowed (re-entrant message
@@ -77,6 +82,8 @@ fn run_deferred(hwnd: HWND) {
             Deferred::Drag(p) => sys::drag_out(hwnd, &p),
             Deferred::DragText(t) => sys::drag_text(hwnd, &t),
             Deferred::OpenSettings => settings::open(),
+            Deferred::OpenSettingsAt(s) => settings::open_at(s),
+            Deferred::PickFiles => sys::pick_files(hwnd),
         }
     }
 }
@@ -190,7 +197,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 if cmd == 8 {
                     settings::open();
                 } else if cmd == 11 {
-                    settings::open_at(12); // About
+                    settings::open_at(settings::SEC_ABOUT); // About
                 } else if cmd == 10 {
                     with_app(|a| a.open_ask());
                 } else {
@@ -207,7 +214,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     if let Some(state) = with_app(|a| a.menu_state()) {
                         match show_menu(hwnd, state) {
                             8 => settings::open(),
-                            11 => settings::open_at(12),
+                            11 => settings::open_at(settings::SEC_ABOUT),
                             10 => {
                                 with_app(|a| a.open_ask());
                             }

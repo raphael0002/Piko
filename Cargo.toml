@@ -20,8 +20,8 @@ windows = { version = "0.62", features = [
   "Foundation", "Foundation_Collections", "Foundation_Numerics",
   "UI", "UI_Composition", "UI_Composition_Desktop", "System", "Graphics", "Graphics_DirectX",
   "Win32_System_WinRT_Composition", "Win32_System_WinRT_Graphics_Direct2D",
-  "Media_Control", "Storage_Streams", "Media_Ocr", "Devices_Radios", "Devices_Bluetooth", "Devices_Enumeration", "Security_Credentials", "Devices_WiFi", "Media_Capture", "Media_Capture_Frames", "Media_MediaProperties", "Media_Devices", "Graphics_Imaging", "Security_Cryptography", "Globalization",
-  "Networking_Connectivity", "Web_Http", "Web_Http_Headers", "Devices_Geolocation",
+  "Media_Control", "Storage_Streams", "Media_Ocr", "Devices_Radios", "Devices_Bluetooth", "Devices_Enumeration", "Security_Credentials", "Devices_WiFi", "Graphics_Imaging", "Security_Cryptography", "Globalization",
+  "Networking_Connectivity", "Web_Http", "Web_Http_Headers",
   "UI_Notifications", "UI_Notifications_Management", "ApplicationModel",
   "Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography",
   "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11",
@@ -40,6 +40,8 @@ windows = { version = "0.62", features = [
   "Win32_Media_Audio", "Win32_Media_Audio_Endpoints",
   "Win32_Devices_FunctionDiscovery", "Win32_Devices_Properties",
   "Win32_Globalization", "Win32_Storage_FileSystem", "Win32_NetworkManagement_Dns", "Devices_Bluetooth_Advertisement", "Win32_Networking_NetworkListManager",
+  # System monitor, local servers (Developer), per-app volume.
+  "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_System_Performance",
 ] }
 # Quick Share (Android, no app): protobuf frames, AES-256-CBC for its secure channel (ring has no CBC).
 prost = { version = "0.14.6", default-features = false, features = ["derive", "std"] }
