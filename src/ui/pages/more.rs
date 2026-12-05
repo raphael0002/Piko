@@ -36,7 +36,7 @@ impl Ui<'_> {
         let (cell_w, cell_h) = (cw / per as f32, 70.0);
         let y0 = TOP + 26.0;
         let tabs = a.pages();
-        // 23 modules + Settings.
+        // Every module + Settings.
         let n = MODULES.len() + 1;
         let rows = n.div_ceil(per);
         let vh = h - y0 - 10.0;

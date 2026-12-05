@@ -277,19 +277,15 @@ fn blur_ok(a: &App) -> f32 {
     if a.anim_ok { 1.0 } else { 0.0 }
 }
 
-/// Material per state (design reference): a notch attached to the screen edge reads as
-/// hardware, so it's opaque black, and open only the faintest frost; the floating style is
-/// frosted glass. Windows' transparency effects off, or high contrast: opaque.
+/// Material per state (design reference): idle, the notch is opaque black like hardware,
+/// attached or floating alike; open, it frosts if Frosted glass is on. Windows' transparency
+/// effects off, or high contrast: opaque.
 /// Returns (tint, how much of the frosted backdrop shows).
-fn material(a: &App, rev: f32, floating: bool) -> (Rgba, f32) {
+fn material(a: &App, rev: f32) -> (Rgba, f32) {
     if !(a.store.settings.glass && a.transparency && !a.high_contrast) {
         return (BLACK, 0.0);
     }
-    if floating {
-        ([0.05, 0.05, 0.06, 0.58 + 0.06 * smooth(rev)], 1.0)
-    } else {
-        (mix(BLACK, [0.03, 0.03, 0.035, 0.9], smooth(rev)), smooth(rev))
-    }
+    (mix(BLACK, [0.03, 0.03, 0.035, 0.9], smooth(rev)), smooth(rev))
 }
 
 /// Secondary activities sit inside the closed notch, after the primary one: a hairline, then
@@ -407,7 +403,7 @@ pub fn draw(app: &mut App) -> bool {
             let squash = if a.anim_ok && a.w.target > 1.0 { ((a.w.value - a.w.target) / a.w.target).clamp(0.0, 0.03) } else { 0.0 };
             let h = h * (1.0 - squash);
             let floating = a.store.settings.floating;
-            let (tint, glass) = material(a, rev, floating);
+            let (tint, glass) = material(a, rev);
             // (the sign of the scale slot keys the shape cache on the style too)
             if let Some(key) = g.shape_changed([x0, w, h, a.r.value, if floating { -a.scale } else { a.scale }, 0.0, 0.0], tint) {
                 if let Some(geo) = outline(g, a.scale, x0, w, h, a.r.value, floating).and_then(|p| p.cast::<ID2D1Geometry>().ok()) {
@@ -1416,7 +1412,6 @@ impl Ui<'_> {
             Page::Ask => self.ask(l, w, h),
             Page::Gaming => self.gaming(l, w),
             Page::Packages => self.packages(l, w, h),
-            Page::Integrations => self.integrations(l, w, h),
             Page::Widgets => self.widgets(l, w),
             Page::More => self.more(l, w, h),
             Page::Incoming => self.incoming(l, w),

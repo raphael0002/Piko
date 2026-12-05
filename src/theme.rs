@@ -120,6 +120,16 @@ pub mod ic {
     pub const FORWARD: char = '\u{E76C}';
     pub const STOP: char = '\u{E71A}';
     pub const FLAG: char = '\u{E7C1}';
+    pub const CHEVRON_UP: char = '\u{E70E}';
+    pub const CHEVRON_DOWN: char = '\u{E70D}';
+    pub const HOME: char = '\u{E80F}';
+    pub const BRUSH: char = '\u{E771}';
+    pub const MONITOR: char = '\u{E7F4}';
+    pub const POWER: char = '\u{E7E8}';
+    pub const LOCK: char = '\u{E72E}';
+    pub const WIFI_1: char = '\u{E872}';
+    pub const WIFI_2: char = '\u{E873}';
+    pub const WIFI_3: char = '\u{E874}';
 }
 
 /// The icon for a module (tab bar, More grid, Settings).
@@ -146,7 +156,6 @@ pub fn page_icon(p: crate::app::Page) -> char {
         Ask => ic::SPARKLE,
         Gaming => ic::GAME,
         Packages => ic::PACKAGE,
-        Integrations => ic::LINK,
         Widgets => ic::WIDGETS,
         More => ic::MORE,
         Incoming | SendTo | Pair => ic::PHONE,

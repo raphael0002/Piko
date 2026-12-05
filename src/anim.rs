@@ -70,20 +70,21 @@ pub const INTERACTIVE: (f32, f32) = spring(0.15, 0.14);
 // Notch tokens (Dynamic Notch design reference): duration in seconds, bounce.
 /// `notch.expand`: idle → compact → expanded. Width runs a touch quicker so the island
 /// stretches sideways first (its overshoot is what the height squash answers).
-pub const EXPAND_W: (f32, f32) = spring(0.36, 0.16);
-pub const EXPAND: (f32, f32) = spring(0.40, 0.15);
+// Measured on the real app: these land within 1 DIP in ~0.3 s (was ~0.53 s).
+pub const EXPAND_W: (f32, f32) = spring(0.27, 0.14);
+pub const EXPAND: (f32, f32) = spring(0.30, 0.15);
 /// `notch.collapse`: any shrink back, no overshoot.
-pub const COLLAPSE: (f32, f32) = spring(0.32, 0.0);
+pub const COLLAPSE: (f32, f32) = spring(0.24, 0.0);
 /// `notch.alert`: an alert or a new live activity arrives (peeks, bubbles splitting off).
-pub const ALERT: (f32, f32) = spring(0.45, 0.26);
+pub const ALERT: (f32, f32) = spring(0.36, 0.24);
 /// `notch.hover`: hover grow / press feedback.
 pub const HOVER: (f32, f32) = spring(0.24, 0.18);
 pub const FADE: (f32, f32) = spring(0.26, 0.0);
 pub const SLOW_FADE: (f32, f32) = spring(0.42, 0.0);
 /// `content.in`: content follows the shell (scale 0.92 → 1, blur 8 → 0).
-pub const REVEAL: (f32, f32) = spring(0.28, 0.0);
+pub const REVEAL: (f32, f32) = spring(0.22, 0.0);
 /// `content.out`: content leaves before the shell shrinks.
-pub const CONTENT_OUT: (f32, f32) = spring(0.15, 0.0);
+pub const CONTENT_OUT: (f32, f32) = spring(0.10, 0.0);
 /// A bubble absorbed back into the notch: quick, no bounce, so it's gone before the shell grows.
 pub const MERGE: (f32, f32) = spring(0.16, 0.0);
 /// Volume/brightness bar: tracks the key repeat (~30 Hz) without lagging behind it.
@@ -204,7 +205,7 @@ mod tests {
         assert_eq!(profiled_with(1, EXPAND), EXPAND);
         let (k, c) = profiled_with(0, EXPAND);
         let d = std::f32::consts::TAU / k.sqrt();
-        assert!((d - 0.40 * 0.82).abs() < 0.01, "snappy is shorter: {d}");
+        assert!((d - 0.30 * 0.82).abs() < 0.01, "snappy is shorter: {d}");
         let b = 1.0 - c * d / (2.0 * std::f32::consts::TAU);
         assert!((b - 0.15 * 0.55).abs() < 0.01, "and calmer: {b}");
         // Critically damped springs never gain bounce.

@@ -333,7 +333,7 @@ fn draw(m: &Menu) {
                 let (text, tab) = label.split_once('\t').unwrap_or((label.as_str(), ""));
                 let c = if *enabled { hex(0xFFFFFF, 0.95) } else { hex(0xFFFFFF, 0.38) };
                 if *checked {
-                    g.icon('\u{E73E}', PAD + 18.0, y + ITEM / 2.0, 11.0, hex(0x0A84FF, 1.0));
+                    g.icon(crate::theme::ic::CHECK, PAD + 18.0, y + ITEM / 2.0, 11.0, hex(0x0A84FF, 1.0));
                 }
                 g.text(text, PAD + 34.0, y, W - PAD * 2.0 - 44.0, ITEM, 13.0, if *enabled { MEDIUM } else { MEDIUM }, Align::Left, c);
                 if !tab.is_empty() {

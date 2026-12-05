@@ -71,11 +71,11 @@ const T_SERVERS: usize = 24;
 const T_METER: usize = 25;
 const METER_MS: u32 = 40;
 /// Collapse: how long content gets to leave before the shell follows (reference: ~90–120 ms).
-const SHELL_DELAY: std::time::Duration = std::time::Duration::from_millis(45);
+const SHELL_DELAY: std::time::Duration = std::time::Duration::from_millis(15);
 /// Media key reserved for the lyrics preview (never produced by a real session).
 const DEMO_KEY: u64 = 0x15_1e7_de30;
 
-/// Every place the open notch can show. The first 23 are modules (tab bar / More grid);
+/// Every place the open notch can show. The first 21 are modules (tab bar / More grid);
 /// the rest are transient surfaces opened by an event.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Page {
@@ -103,7 +103,6 @@ pub enum Page {
     Ask,
     Gaming,
     Packages,
-    Integrations,
     Widgets,
     /// Every module in a grid (the tab bar holds only favourites).
     More,
@@ -117,7 +116,7 @@ pub enum Page {
 
 /// Modules in the More grid's order. Settings is its own window, reached from the
 /// gear and the last tile.
-pub const MODULES: [Page; 22] = [
+pub const MODULES: [Page; 21] = [
     Page::Media,
     Page::Calendar,
     Page::Shelf,
@@ -138,7 +137,6 @@ pub const MODULES: [Page; 22] = [
     Page::Ask,
     Page::Gaming,
     Page::Packages,
-    Page::Integrations,
     Page::Widgets,
 ];
 
@@ -166,7 +164,6 @@ impl Page {
             Page::Ask => "ai",
             Page::Gaming => "gaming",
             Page::Packages => "packages",
-            Page::Integrations => "integrations",
             Page::Widgets => "widgets",
             Page::More => "more",
             Page::Incoming => "incoming",
@@ -197,7 +194,6 @@ impl Page {
             Page::Ask => "AI",
             Page::Gaming => "Gaming",
             Page::Packages => "Packages",
-            Page::Integrations => "Integrations",
             Page::Widgets => "Widgets",
             Page::More => "All modules",
             Page::Incoming => "Incoming",
@@ -931,9 +927,10 @@ impl App {
             gfx,
             scale,
             mon,
-            w: Spring::new(0.0, 0.05),
-            h: Spring::new(0.0, 0.05),
-            r: Spring::new(BAR_H / 2.0, 0.05),
+            // Settle at a fifth of a DIP: below a pixel, so no invisible tail frames.
+            w: Spring::new(0.0, 0.2),
+            h: Spring::new(0.0, 0.2),
+            r: Spring::new(BAR_H / 2.0, 0.2),
             reveal: Spring::new(0.0, 0.002),
             cfade: Spring::new(1.0, 0.002),
             pfade: Spring::new(1.0, 0.002),
@@ -1196,7 +1193,6 @@ impl App {
             Page::Workspaces => (PAGE_W, if self.store.workspaces.is_empty() { 240.0 } else { (TOP + 26.0 + self.store.workspaces.len() as f32 * 52.0 + 10.0).clamp(160.0, 320.0) }),
             Page::Gaming => (PAGE_W, 258.0),
             Page::Packages => (PAGE_W, 296.0),
-            Page::Integrations => (PAGE_W, 320.0),
             Page::Widgets => (PAGE_W, 226.0),
             Page::More => (PAGE_W, 300.0),
             Page::Ask => (PAGE_W, self.ask_height()),
@@ -4597,7 +4593,7 @@ mod tests {
         a.store.settings.tabs.clear();
         assert_eq!(a.pages(), vec![Page::Media], "nothing pinned falls back to one tab");
         a.store.settings.tabs = saved;
-        assert_eq!(MODULES.len(), 22);
+        assert_eq!(MODULES.len(), 21);
         for m in MODULES {
             assert_eq!(Page::from_id(m.id()), Some(m), "{m:?} round-trips");
         }

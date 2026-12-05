@@ -1,8 +1,7 @@
-//! Launcher, Downloads, Screenshots, Workspaces, Packages and Integrations.
+//! Launcher, Downloads, Screenshots, Workspaces and Packages.
 
 use super::super::*;
 use crate::runner::Tag;
-use crate::settings::{SEC_ASK, SEC_CALENDAR, SEC_MUSIC, SEC_NOTIFY, SEC_PHONE};
 
 impl Ui<'_> {
     pub(in crate::ui) fn launcher(&mut self, l: f32, w: f32, h: f32) {
@@ -259,48 +258,5 @@ impl Ui<'_> {
             self.buttons_right(x + cw - 10.0, ry + 8.0, &[(if p.tab == 0 { "Update" } else { "Install" }, None, Act::PkgInstall(i), Style::Primary)]);
         }
         self.pop_clip();
-    }
-
-    pub(in crate::ui) fn integrations(&mut self, l: f32, w: f32, h: f32) {
-        let (a, g) = (self.a, self.g);
-        let x = l + PAD;
-        let cw = w - PAD * 2.0;
-        self.title(x, "Integrations", "what Islet is connected to");
-        let s = &a.store.settings;
-        let keys = a.providers_with_keys();
-        let notif_live = crate::notify::LIVE.load(std::sync::atomic::Ordering::Relaxed);
-        // (icon, name, state, ok, settings section)
-        let rows: Vec<(char, &str, String, bool, Option<u8>)> = vec![
-            (ic::MUSIC, "Media sessions", if a.media.is_some() { "Connected · something is playing".into() } else { "Ready · any player Windows knows about".into() }, true, None),
-            (ic::LYRICS, "Lyrics · LRCLIB", if s.lyrics { "On · sends artist, title and length only".into() } else { "Off".into() }, s.lyrics, Some(SEC_MUSIC)),
-            (ic::BELL, "Windows notifications", if !s.notifications { "Off".into() } else if notif_live || !a.notes.is_empty() { "Connected".into() } else { "Needs notification access in Windows Settings".into() }, s.notifications && (notif_live || !a.notes.is_empty()), Some(SEC_NOTIFY)),
-            (ic::CALENDAR, "Calendar · iCal", if s.ics_url.is_empty() { "Not connected".into() } else if a.cal_status.is_empty() { "Connected".into() } else { a.cal_status.clone() }, !s.ics_url.is_empty(), Some(SEC_CALENDAR)),
-            (ic::PHONE, "Quick Share · Android", if a.qs_on { "On".into() } else { "Off".into() }, a.qs_on, Some(SEC_PHONE)),
-            (ic::TRANSFER, "LocalSend", if a.ls_on { format!("On · {} found", a.ls_devices.len()) } else { "Off".into() }, a.ls_on, Some(SEC_PHONE)),
-            (ic::LINK, "Android link", if a.kde_on { format!("On · {} paired", s.kde_paired.len()) } else { "Off".into() }, a.kde_on, Some(SEC_PHONE)),
-            (ic::FOLDER, "iPhone folder · SMB", if s.smb_on { "Set up".into() } else { "Not set up".into() }, s.smb_on, Some(SEC_PHONE)),
-            (ic::SPARKLE, "AI · Gemini, ChatGPT, Claude", if keys.is_empty() { "No key · math and currency still work".into() } else { format!("Keys for {}", keys.iter().map(|p| p.name()).collect::<Vec<_>>().join(", ")) }, !keys.is_empty(), Some(SEC_ASK)),
-            (ic::PACKAGE, "WinGet", match a.pkgs.available { Some(true) => "Available".into(), Some(false) => "Not installed".into(), None => "Checked when you open Packages".into() }, a.pkgs.available == Some(true), None),
-            (ic::SHIELD, "Plugins", "None: Islet never runs downloaded code".into(), true, None),
-        ];
-        let (y0, vh, stride) = (TOP + 26.0, h - TOP - 38.0, 44.0);
-        let off = self.scroll(Page::Integrations, vh, rows.len() as f32 * stride - 4.0);
-        self.push_clip([x - 4.0, y0, cw + 8.0, vh]);
-        for (i, (glyph, name, state, ok, sec)) in rows.iter().enumerate() {
-            let y = y0 + i as f32 * stride - off;
-            if y + 40.0 < y0 || y > y0 + vh {
-                continue;
-            }
-            self.row_bg([x, y, cw, 40.0], None, false);
-            g.icon(*glyph, x + 20.0, y + 20.0, 13.0, if *ok { WHITE } else { DIM });
-            g.text(name, x + 40.0, y, 230.0, 40.0, 13.0, SEMIBOLD, Align::Left, WHITE);
-            g.circle(x + 282.0, y + 20.0, 3.0, if *ok { GREEN } else { FAINT });
-            g.text(state, x + 292.0, y, cw - 292.0 - if sec.is_some() { 96.0 } else { 12.0 }, 40.0, 11.5, MEDIUM, Align::Left, DIM);
-            if let Some(s) = sec {
-                self.buttons_right(x + cw - 8.0, y + 7.0, &[("Settings", None, Act::SettingsAt(*s), Style::Plain)]);
-            }
-        }
-        self.pop_clip();
-        self.scrollbar(x + cw + 6.0, y0, vh, off, rows.len() as f32 * stride - 4.0);
     }
 }

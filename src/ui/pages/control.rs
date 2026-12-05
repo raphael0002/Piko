@@ -47,33 +47,36 @@ impl Ui<'_> {
             (2, if a.mic_muted == Some(true) { ic::MIC_OFF } else { ic::MIC }, "Microphone", a.mic_muted.map(|m| !m), mic, None),
             (3, ic::SUN, "Stay awake", Some(a.awake), if a.awake { "Screen stays on".into() } else { "Off".into() }, None),
         ];
-        let rh = body / 4.0;
+        // Equal 12 DIP padding on all four sides; the four rows spread evenly between.
+        let (pad, rad) = (12.0, 13.0);
+        let pitch = (body - 2.0 * pad - 2.0 * rad) / 3.0;
+        let rh = pitch;
         for (i, (n, glyph, title, on, status, list)) in rows.iter().enumerate() {
-            let ry = top + i as f32 * rh;
-            let (cx, cy) = (x + 26.0, ry + rh / 2.0);
+            let (cx, cy) = (x + pad + rad, top + pad + rad + i as f32 * pitch);
+            let ry = cy - rh / 2.0;
             let act = Act::Quick(*n);
             let (hv, pr) = self.fb(act);
             let active = on.unwrap_or(false);
             let fill = if on.is_none() { hex(0xFFFFFF, 0.06) } else if active { BLUE } else { hex(0xFFFFFF, 0.13 + 0.07 * hv) };
             scaled(g, 1.0 - 0.1 * pr, cx, cy, || {
-                g.circle(cx, cy, 14.0, fill);
+                g.circle(cx, cy, rad, fill);
                 g.icon(*glyph, cx, cy, 13.0, if on.is_none() { FAINT } else { WHITE });
             });
             if on.is_some() {
                 self.hit([cx - 17.0, cy - 17.0, 34.0, 34.0], act);
             }
             // The name opens the list where there is one (macOS: the chevron), else toggles.
-            let tx = x + 48.0;
-            let tw = bw - 48.0 - 12.0;
+            let tx = cx + rad + 10.0;
+            let tw = x + bw - pad - tx;
             let tact = list.map(Act::PanelView).unwrap_or(act);
             let th = a.hov(tact);
             g.text(title, tx, cy - 16.0, tw, 17.0, 12.5, SEMIBOLD, Align::Left, if on.is_none() { FAINT } else { WHITE });
             g.text(status, tx, cy + 1.0, tw - 14.0, 15.0, 11.0, MEDIUM, Align::Left, if active { DIM } else { FAINT });
             if list.is_some() {
-                g.icon(ic::FORWARD, x + bw - 16.0, cy, 9.0, mix(FAINT, WHITE, th));
+                g.icon(ic::FORWARD, x + bw - pad - 4.0, cy, 9.0, mix(FAINT, WHITE, th));
             }
             if on.is_some() || list.is_some() {
-                self.hit([tx, ry + 2.0, bw - 48.0 - 4.0, rh - 4.0], tact);
+                self.hit([tx, ry + 2.0, x + bw - tx, rh - 4.0], tact);
             }
         }
         // ---- Display and Sound modules ----
@@ -167,7 +170,7 @@ impl Ui<'_> {
         let (a, g) = (self.a, self.g);
         let top = TOP - 4.0;
         let c = mix(DIM, WHITE, a.hov(Act::PanelView(0)));
-        self.round_button(x + 16.0, top + 16.0, 16.0, Act::PanelView(0), |g| g.icon('\u{E76B}', x + 16.0, top + 16.0, 13.0, c));
+        self.round_button(x + 16.0, top + 16.0, 16.0, Act::PanelView(0), |g| g.icon(ic::BACK, x + 16.0, top + 16.0, 13.0, c));
         g.text(title, x + 42.0, top, cw - 120.0, 32.0, 17.0, BOLD, Align::Left, WHITE);
         if a.panel_busy() {
             let t = clock();
@@ -186,7 +189,7 @@ impl Ui<'_> {
         }
         let c = mix(DIM, WHITE, a.hov(Act::ConnSettings));
         if action.is_some() {
-            self.round_button(x + cw - 16.0, top + 16.0, 16.0, Act::ConnSettings, |g| g.icon('\u{E713}', x + cw - 16.0, top + 16.0, 13.0, c));
+            self.round_button(x + cw - 16.0, top + 16.0, 16.0, Act::ConnSettings, |g| g.icon(ic::SETTINGS, x + cw - 16.0, top + 16.0, 13.0, c));
         }
     }
 
@@ -212,7 +215,7 @@ impl Ui<'_> {
 
     fn panel_wifi(&mut self, l: f32, w: f32) {
         let (x, cw) = (l + PAD, w - PAD * 2.0);
-        self.panel_head(x, cw, "Wi-Fi", Some((Act::WifiScan, '\u{E72C}')));
+        self.panel_head(x, cw, "Wi-Fi", Some((Act::WifiScan, ic::REFRESH)));
         let a = self.a;
         let g = self.g;
         let y0 = TOP + 38.0;
@@ -222,7 +225,7 @@ impl Ui<'_> {
             let fy = y0;
             g.fill_rrect(x, fy, cw, 44.0, 14.0, hex(0xFFFFFF, 0.1));
             g.stroke_rrect(x, fy, cw, 44.0, 14.0, 1.3, with_alpha(BLUE, 0.9));
-            g.icon('\u{E72E}', x + 22.0, fy + 22.0, 15.0, DIM);
+            g.icon(ic::LOCK, x + 22.0, fy + 22.0, 15.0, DIM);
             let dots: String = "\u{2022}".repeat(a.edit.text.len());
             let shown = if dots.is_empty() { format!("Password for {ssid}") } else { dots };
             g.text(&shown, x + 44.0, fy, cw - 120.0, 44.0, 14.0, MEDIUM, Align::Left, if a.edit.text.is_empty() { FAINT } else { WHITE });
@@ -244,10 +247,10 @@ impl Ui<'_> {
                         continue;
                     }
                     let glyph = match n.bars {
-                        0 | 1 => '\u{E872}',
-                        2 => '\u{E873}',
-                        3 => '\u{E874}',
-                        _ => '\u{E701}',
+                        0 | 1 => ic::WIFI_1,
+                        2 => ic::WIFI_2,
+                        3 => ic::WIFI_3,
+                        _ => ic::WIFI,
                     };
                     let right = if n.connected { "Connected" } else if n.secure { "\u{1F512}" } else { "Open" };
                     let right = if right == "\u{1F512}" { "Secured" } else { right };
@@ -263,7 +266,7 @@ impl Ui<'_> {
 
     fn panel_bt(&mut self, l: f32, w: f32) {
         let (x, cw) = (l + PAD, w - PAD * 2.0);
-        self.panel_head(x, cw, "Bluetooth", Some((Act::BtScan, '\u{E72C}')));
+        self.panel_head(x, cw, "Bluetooth", Some((Act::BtScan, ic::REFRESH)));
         let a = self.a;
         let g = self.g;
         let y0 = TOP + 38.0;
@@ -284,7 +287,7 @@ impl Ui<'_> {
                 (true, false) => ("Paired", "Connect \u{203A}"),
                 _ => ("Nearby", "Pair"),
             };
-            self.panel_row(x, y, cw, (y0, y0 + area), Act::BtDev(i), '\u{E702}', &d.name, sub, right, d.connected);
+            self.panel_row(x, y, cw, (y0, y0 + area), Act::BtDev(i), ic::BLUETOOTH, &d.name, sub, right, d.connected);
         }
         g.unclip();
         if let Some(note) = &a.bt_note {

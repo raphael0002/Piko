@@ -139,6 +139,8 @@ pub enum SAct {
     Result(u16),
     /// The live notch preview (click: open / close it).
     Preview,
+    /// A pop-up button (opens its menu).
+    Popup(Key),
 }
 
 enum Row {
@@ -160,6 +162,8 @@ enum Row {
     Text(Key, &'static str, &'static str),
     /// Live notch preview (its own card).
     Preview,
+    /// macOS pop-up button: the current value; a click lists the choices.
+    Popup(Key, &'static str),
 }
 
 impl Row {
@@ -172,6 +176,7 @@ impl Row {
         match self {
             Row::Toggle(k, ..) | Row::Seg(k, ..) | Row::Slider(k, _) | Row::Step(k, ..) | Row::Button(k, ..) | Row::Search(k, ..) | Row::Text(k, ..) => Some(*k),
             Row::Module(i) => Some(Key::Page(*i)),
+            Row::Popup(k, _) => Some(*k),
             _ => None,
         }
     }
@@ -180,6 +185,7 @@ impl Row {
         match self {
             Row::Toggle(_, t, _) | Row::Seg(_, t, _) | Row::Slider(_, t) | Row::Step(_, t, _) | Row::Button(_, t, ..) | Row::Search(_, t, _) | Row::Text(_, t, _) => Some(t),
             Row::Module(i) => MODULES.get(*i as usize).map(|m| m.label()),
+            Row::Popup(_, t) => Some(t),
             _ => None,
         }
     }
@@ -194,11 +200,11 @@ struct PageDef {
 }
 
 const PAGES: [PageDef; 17] = [
-    PageDef { name: "Home", icon: '\u{E80F}', tile: 0x5B6170 },
-    PageDef { name: "Appearance", icon: '\u{E790}', tile: 0x7C4DDB },
-    PageDef { name: "Motion", icon: ic::GAUGE, tile: 0xE8651A },
+    PageDef { name: "Home", icon: ic::HOME, tile: 0x5B6170 },
+    PageDef { name: "Appearance", icon: ic::BRUSH, tile: 0x7C4DDB },
+    PageDef { name: "Motion", icon: ic::BOLT, tile: 0xE8651A },
     PageDef { name: "Behaviour", icon: ic::SLIDERS, tile: 0x0E9384 },
-    PageDef { name: "Position & displays", icon: '\u{E7F4}', tile: 0x2F6FED },
+    PageDef { name: "Position & displays", icon: ic::MONITOR, tile: 0x2F6FED },
     PageDef { name: "Media", icon: ic::MUSIC, tile: 0xD6336C },
     PageDef { name: "Notifications", icon: ic::BELL, tile: 0xE5484D },
     PageDef { name: "System indicators", icon: ic::VOLUME, tile: 0x2E9E4F },
@@ -209,7 +215,7 @@ const PAGES: [PageDef; 17] = [
     PageDef { name: "Clipboard", icon: ic::CLIPBOARD, tile: 0x64748B },
     PageDef { name: "Ask & AI", icon: ic::SPARKLE, tile: 0x9C36B5 },
     PageDef { name: "Widgets", icon: ic::WIDGETS, tile: 0xF08C00 },
-    PageDef { name: "Startup & data", icon: '\u{E7E8}', tile: 0x15803D },
+    PageDef { name: "Startup & data", icon: ic::POWER, tile: 0x15803D },
     PageDef { name: "About", icon: ic::INFO, tile: 0x8A909C },
 ];
 
@@ -391,6 +397,8 @@ pub struct SettingsWin {
     preview: Spring,
     /// A row to pulse (page, row index, since): where a search result landed.
     pulse: Option<(u8, usize, Instant)>,
+    /// A pop-up menu to run after the current message: (key, anchor x, y in DIPs).
+    popup: Option<(Key, f32, f32)>,
     backdrop_ok: bool,
     last: Instant,
 }
@@ -492,6 +500,7 @@ pub fn open() {
             drag: None,
             preview: Spring::new(0.0, 0.002),
             pulse: None,
+            popup: None,
             backdrop_ok,
             last: Instant::now(),
         };
@@ -521,10 +530,60 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         return LRESULT(0);
     }
-    if let Some(Some(r)) = crate::with_app_pub(|a| handle(a, msg, wp, lp)) {
+    let r = crate::with_app_pub(|a| handle(a, msg, wp, lp)).flatten();
+    run_popup(hwnd);
+    if let Some(r) = r {
         return r;
     }
     unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+}
+
+/// A pop-up button's menu. Runs outside the app borrow: the menu has its own message loop.
+fn run_popup(hwnd: HWND) {
+    let Some(Some((k, x, y, scale))) = crate::with_app_pub(|a| a.settings_win.as_mut().and_then(|s| s.popup.take().map(|(k, x, y)| (k, x, y, s.scale)))) else { return };
+    let Some((opts, cur)) = crate::with_app_pub(|a| popup_opts(a, k)) else { return };
+    let entries = opts.into_iter().enumerate().map(|(i, o)| crate::menu::Entry::check(i as u32 + 1, o, i == cur)).collect();
+    let mut pt = POINT { x: (x * scale) as i32, y: (y * scale) as i32 };
+    unsafe {
+        let _ = windows::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut pt);
+    }
+    let id = crate::menu::show_at(hwnd, entries, pt);
+    crate::with_app_pub(|a| {
+        if id > 0 {
+            popup_set(a, k, (id - 1) as usize);
+            a.apply_settings();
+        }
+        if let Some(s) = &mut a.settings_win {
+            s.dirty = true;
+        }
+    });
+}
+
+/// A pop-up's choices and the current one.
+fn popup_opts(a: &App, k: Key) -> (Vec<String>, usize) {
+    match k {
+        Key::Display => {
+            let n = sys::monitors().len().max(1);
+            ((0..n).map(|i| if i == 0 { "Main display".to_string() } else { format!("Display {}", i + 1) }).collect(), (a.store.settings.display as usize).min(n - 1))
+        }
+        Key::Slot0 | Key::Slot1 => {
+            let cur = a.store.widgets.slots[(k == Key::Slot1) as usize];
+            (WIDGETS.iter().map(|w| w.label().to_string()).collect(), WIDGETS.iter().position(|w| *w == cur).unwrap_or(0))
+        }
+        _ => (Vec::new(), 0),
+    }
+}
+
+fn popup_set(a: &mut App, k: Key, i: usize) {
+    match k {
+        Key::Display => a.store.settings.display = i as u32,
+        Key::Slot0 | Key::Slot1 => {
+            if let Some(w) = WIDGETS.get(i) {
+                a.store.widgets.slots[(k == Key::Slot1) as usize] = *w;
+            }
+        }
+        _ => {}
+    }
 }
 
 // ---------------- model ----------------
@@ -534,74 +593,70 @@ fn rows(a: &App, page: u8) -> Vec<Row> {
     match page {
         SEC_HOME => vec![
             Preview,
-            Info(home_status(a)),
             Head("Quick settings"),
-            Seg(Key::Motion, "Animation style", "How lively the notch feels"),
+            Seg(Key::Motion, "Animation style", ""),
             Slider(Key::HoverDelay, "Open delay"),
-            Toggle(Key::HideFs, "Hide in full-screen apps", "Games, videos and presentations"),
-            Toggle(Key::Lyrics, "Synced lyrics", "Fetched from lrclib.net"),
-            Info("Ctrl + Alt + N opens the notch · Ctrl + Alt + Space asks · Ctrl + Alt + T copies text from the screen.".into()),
+            Toggle(Key::HideFs, "Hide in full-screen apps", ""),
+            Toggle(Key::Lyrics, "Synced lyrics", ""),
         ],
         SEC_APPEARANCE => vec![
             Preview,
             Head("Notch"),
-            Toggle(Key::Floating, "Floating style", "Floats just below the top edge, frosted"),
-            Toggle(Key::Glass, "Frosted glass", "The open notch blurs what's behind it"),
-            Toggle(Key::ShowClock, "Clock when idle", "Time and battery while nothing else shows"),
-            Toggle(Key::Minimal, "Minimal notch", "A slim bar when idle, for thick bezels"),
-            Toggle(Key::Companion, "Resting companion", "A face that dozes off and waves hello"),
-            Button(Key::PreviewCompanion, "Companion preview", "Every expression, a doze, then hello", "Preview"),
+            Toggle(Key::Floating, "Floating style", ""),
+            Toggle(Key::Glass, "Frosted glass when open", ""),
+            Toggle(Key::ShowClock, "Clock when idle", ""),
+            Toggle(Key::Minimal, "Minimal notch", "A slim bar when idle"),
+            Toggle(Key::Companion, "Resting companion", ""),
+            Button(Key::PreviewCompanion, "Companion", "", "Preview"),
             Head("Settings window"),
-            Seg(Key::Theme, "Theme", "Dark by default"),
-            Seg(Key::Backdrop, "Backdrop", "Mica tints with your wallpaper; Acrylic shows what's behind"),
+            Seg(Key::Theme, "Theme", ""),
+            Seg(Key::Backdrop, "Backdrop", ""),
         ],
         SEC_MOTION => vec![
             Preview,
             Head("Animation"),
-            Seg(Key::Motion, "Animation style", "Applies to every spring in the notch"),
-            Toggle(Key::Waveform, "Animated equaliser", "Follows the music; still in battery saver"),
-            Info("Reduced turns movement into short fades, and is used whenever Windows' Animation effects are off.".into()),
+            Seg(Key::Motion, "Animation style", ""),
+            Toggle(Key::Waveform, "Animated equaliser", ""),
         ],
         SEC_BEHAVIOUR => vec![
             Head("Opening and closing"),
             Slider(Key::HoverDelay, "Open delay"),
             Slider(Key::CloseDelay, "Close delay"),
-            Info("A short open delay ignores a pointer passing over; the close delay is the grace period after it leaves.".into()),
             Head("Keyboard"),
-            Toggle(Key::Hotkey, "Notch shortcut", "Ctrl + Alt + N opens and closes it"),
-            Toggle(Key::AskHotkey, "Ask bar", "Ctrl + Alt + Space"),
-            Toggle(Key::Ocr, "Copy text from screen", "Ctrl + Alt + T, then drag over any text"),
+            Toggle(Key::Hotkey, "Open the notch", "Ctrl + Alt + N"),
+            Toggle(Key::AskHotkey, "Ask", "Ctrl + Alt + Space"),
+            Toggle(Key::Ocr, "Copy text from the screen", "Ctrl + Alt + T"),
         ],
         SEC_DISPLAYS => vec![
             Head("Placement"),
-            Step(Key::Display, "Show on", ""),
-            Toggle(Key::HideFs, "Hide in full-screen apps", "Games, videos and presentations"),
-            Toggle(Key::GameAuto, "Game mode in full screen", "Only important alerts while you play or watch"),
+            Popup(Key::Display, "Show on"),
+            Toggle(Key::HideFs, "Hide in full-screen apps", ""),
+            Toggle(Key::GameAuto, "Game mode in full screen", "Only important alerts"),
             Head("Privacy"),
-            Toggle(Key::PrivacyDots, "Camera and microphone dots", "Green or orange while an app uses them"),
+            Toggle(Key::PrivacyDots, "Camera and microphone dots", ""),
         ],
         SEC_MUSIC => vec![
             Head("Lyrics"),
-            Toggle(Key::Lyrics, "Synced lyrics", "Fetched from lrclib.net (artist, title, length only)"),
-            Toggle(Key::LyricsCompact, "Lyrics in the closed notch", "The sung line follows the music"),
-            Button(Key::PreviewLyrics, "Lyrics preview", "12 seconds of the sung line in the closed notch", "Play"),
+            Toggle(Key::Lyrics, "Synced lyrics", "From lrclib.net"),
+            Toggle(Key::LyricsCompact, "Lyrics in the closed notch", ""),
+            Button(Key::PreviewLyrics, "Lyrics", "", "Preview"),
             Head("Now playing"),
-            Toggle(Key::TrackPeek, "Track change", "A short pill when a new song starts"),
-            Toggle(Key::Waveform, "Animated equaliser", "Follows the music; still in battery saver"),
+            Toggle(Key::TrackPeek, "Show track changes", ""),
+            Toggle(Key::Waveform, "Animated equaliser", ""),
         ],
         SEC_NOTIFY => vec![
             Head("Notifications"),
-            Toggle(Key::Notifications, "App notifications", "Messages peek out of the notch"),
-            Toggle(Key::DownloadPeek, "Finished downloads", "When a file in Downloads completes"),
-            Toggle(Key::ScreenshotPeek, "New screenshots", "With a preview of the shot"),
-            Button(Key::PreviewPeeks, "Peek preview", "Volume, brightness, keys, battery, reminders…", "Play"),
+            Toggle(Key::Notifications, "App notifications", ""),
+            Toggle(Key::DownloadPeek, "Finished downloads", ""),
+            Toggle(Key::ScreenshotPeek, "New screenshots", ""),
+            Button(Key::PreviewPeeks, "Alerts", "", "Preview"),
         ],
         SEC_INDICATORS => vec![
             Head("System indicators"),
-            Toggle(Key::Peeks, "Volume, brightness and battery", "Also Wi-Fi, devices and keys"),
-            Toggle(Key::HideOsd, "Hide Windows' volume flyout", "The notch's indicator replaces it"),
-            Toggle(Key::CpuAlerts, "High CPU alert", "When CPU stays above 90 % for 30 s"),
-            Button(Key::PreviewCharging, "Charging preview", "The peek when the charger goes in", "Preview"),
+            Toggle(Key::Peeks, "Volume, brightness and battery", ""),
+            Toggle(Key::HideOsd, "Replace the Windows volume flyout", ""),
+            Toggle(Key::CpuAlerts, "High CPU alert", ""),
+            Button(Key::PreviewCharging, "Charging", "", "Preview"),
         ],
         SEC_FOCUS => vec![
             Head("Focus timer"),
@@ -612,14 +667,14 @@ fn rows(a: &App, page: u8) -> Vec<Row> {
         ],
         SEC_WIDGETS => vec![
             Head("Widgets"),
-            Step(Key::Slot0, "Left widget", ""),
-            Step(Key::Slot1, "Right widget", ""),
+            Popup(Key::Slot0, "Left widget"),
+            Popup(Key::Slot1, "Right widget"),
             Head("World clock"),
-            Search(Key::ClockSearch, "City", "Search any city or time zone"),
+            Search(Key::ClockSearch, "City", ""),
             Head("Countdown"),
-            Search(Key::CdSearch, "Event", "Pick an event or type your own"),
-            Step(Key::CdDay, "Date", "Day by day"),
-            Step(Key::CdMonth, "Move by month", ""),
+            Search(Key::CdSearch, "Event", ""),
+            Step(Key::CdDay, "Date", ""),
+            Step(Key::CdMonth, "Month", ""),
         ],
         SEC_MODULES => {
             let mut v = vec![Head("Tab bar")];
@@ -627,54 +682,54 @@ fn rows(a: &App, page: u8) -> Vec<Row> {
             let tabs: Vec<u8> = a.store.settings.tabs.iter().filter_map(|id| MODULES.iter().position(|m| m.id() == id).map(|i| i as u8)).collect();
             v.extend(tabs.iter().map(|&i| Module(i)));
             v.extend((0..MODULES.len() as u8).filter(|i| !tabs.contains(i)).map(Module));
-            v.push(Info(format!("Up to {MAX_TABS} modules sit in the tab bar; every module is always one click away under More.")));
             v
         }
         SEC_PHONE => phone_rows(a),
         SEC_CLIPBOARD => vec![
             Head("Clipboard"),
-            Toggle(Key::Clipboard, "Clipboard history", "Search, pin and drag out what you copied"),
-            Info("Kept in memory only, never on disk, and gone when Islet quits. Password managers are skipped.".into()),
+            Toggle(Key::Clipboard, "Clipboard history", "Kept in memory only"),
         ],
-        SEC_CALENDAR => vec![
-            Head("Calendar"),
-            Text(Key::IcsUrl, "Calendar link", "Secret iCal address (Google, Outlook, iCloud)"),
-            Slider(Key::CalRemind, "Remind before"),
-            Button(Key::CalRefresh, "Refresh", "Reloads every 15 minutes on its own", "Refresh"),
-            Info(if a.cal_status.is_empty() { "Events show in Calendar and Meetings.".into() } else { a.cal_status.clone() }),
-        ],
-        SEC_ASK => vec![
-            Head("Ask bar"),
-            Toggle(Key::AskHotkey, "Ask bar", "Ctrl + Alt + Space · math and currency work offline"),
-            Seg(Key::AiProvider, "Default AI", "Click the chip in the Ask bar to switch"),
-            Head("Keys"),
-            Text(Key::AiKey, "Gemini key", "aistudio.google.com · stored encrypted"),
-            Text(Key::OpenAiKey, "ChatGPT key", "platform.openai.com · stored encrypted"),
-            Text(Key::ClaudeKey, "Claude key", "console.anthropic.com · stored encrypted"),
-            Head("Options"),
-            Text(Key::AiModel, "Model", "For the default AI"),
-            Text(Key::TranslateTo, "Translate into", "Empty = your Windows language"),
-            Info(if !a.ask.key_check.is_empty() {
-                a.ask.key_check.clone()
-            } else if a.providers_with_keys().is_empty() {
-                "No key: Ask still does math (12*4=) and currency (100usd to idr=). Tab switches to Translate.".into()
-            } else {
-                format!("Keys saved for {}, encrypted for your Windows account.", a.providers_with_keys().iter().map(|p| p.name()).collect::<Vec<_>>().join(", "))
-            }),
-        ],
+        SEC_CALENDAR => {
+            let mut v = vec![
+                Head("Calendar"),
+                Text(Key::IcsUrl, "Calendar link", "iCal address from Google, Outlook or iCloud"),
+                Slider(Key::CalRemind, "Remind me"),
+                Button(Key::CalRefresh, "Events", "", "Refresh"),
+            ];
+            if !a.cal_status.is_empty() {
+                v.push(Info(a.cal_status.clone()));
+            }
+            v
+        }
+        SEC_ASK => {
+            let mut v = vec![
+                Head("Ask"),
+                Toggle(Key::AskHotkey, "Ask", "Ctrl + Alt + Space"),
+                Seg(Key::AiProvider, "Default AI", ""),
+                Head("API keys"),
+                Text(Key::AiKey, "Gemini", ""),
+                Text(Key::OpenAiKey, "ChatGPT", ""),
+                Text(Key::ClaudeKey, "Claude", ""),
+                Head("Options"),
+                Text(Key::AiModel, "Model", ""),
+                Text(Key::TranslateTo, "Translate into", ""),
+            ];
+            if !a.ask.key_check.is_empty() {
+                v.push(Info(a.ask.key_check.clone()));
+            }
+            v
+        }
         SEC_STARTUP => vec![
             Head("Startup"),
-            Toggle(Key::Autostart, "Start with Windows", "Opens when you sign in"),
-            Toggle(Key::TrayIcon, "Icon in the notification area", "Click for Settings, right-click for the menu"),
+            Toggle(Key::Autostart, "Start with Windows", ""),
+            Toggle(Key::TrayIcon, "Icon in the notification area", ""),
             Head("Data"),
-            Button(Key::DataFolder, "Data folder", "%APPDATA%\\Islet\\state.json", "Open"),
-            Info("Settings save as you change them, to this PC only.".into()),
+            Button(Key::DataFolder, "Data folder", "", "Open"),
         ],
         _ => vec![
             Head("Islet"),
-            Button(Key::DataFolder, "Version", env!("CARGO_PKG_VERSION"), "Data folder"),
-            Info("A native Dynamic Island for Windows. It runs on your PC and uses the network only for what you turn on: lyrics, currency, Ask (your key), calendar and phone sharing.".into()),
-            Info("Idle cost: no CPU. Islet draws only while something moves and samples the system only while you look.".into()),
+            Info(format!("Version {}", env!("CARGO_PKG_VERSION"))),
+            Info("A Dynamic Island for Windows. Everything stays on this PC.".into()),
         ],
     }
 }
@@ -682,76 +737,46 @@ fn rows(a: &App, page: u8) -> Vec<Row> {
 fn phone_rows(a: &App) -> Vec<Row> {
     use Row::*;
     let s = &a.store.settings;
-    let mut v = vec![
-        Head("Phone browser"),
-        Toggle(Key::Share, "Share with your phone", "Shelf and clipboard in your phone's browser, no app"),
-        Button(Key::ShareReset, "Pairing", "Unpairs every phone; scan the new QR to pair again", "Reset"),
-    ];
+    let mut v = vec![Head("Phone browser"), Toggle(Key::Share, "Share with your phone", "Scan the QR under Shelf → Phone")];
     if a.share_url.is_some() {
-        v.push(Button(Key::ShareShortcuts, "iPhone Shortcuts", "Copies the address and key your Shortcuts use", "Copy"));
+        v.push(Button(Key::ShareShortcuts, "iPhone Shortcuts", "", "Copy setup"));
     }
-    v.push(Info(match &a.share_url {
-        Some(u) => format!("Serving on {}. The QR is under Shelf → Phone. Files save to Downloads\\Islet.", u.trim_start_matches("http://").split('/').next().unwrap_or("")),
-        None if s.share => "Couldn't start: no network, or ports 47800–47809 are busy.".into(),
-        None => "Only phones that scanned the QR can connect, on your local network.".into(),
-    }));
+    v.push(Button(Key::ShareReset, "Paired phones", "", "Reset"));
+    if s.share && a.share_url.is_none() {
+        v.push(Info("Couldn't start: no network, or ports 47800–47809 are busy.".into()));
+    }
     v.push(Head("Quick Share"));
-    v.push(Toggle(Key::QsEnabled, "Quick Share (Android, no app)", "Android's own share sheet, same Wi-Fi"));
-    v.push(Toggle(Key::QsVisible, "Visible to nearby phones", "Every transfer asks first, with a code to check"));
-    v.push(Toggle(Key::QsPublic, "Also on Public networks", "Off: hidden on cafés, airports and other Public networks"));
-    let on = crate::sys::send_to_installed();
-    v.push(Button(Key::QsSendTo, "Explorer's Send to menu", "Right-click a file → Send to → Quick Share (Islet)", if on { "Remove" } else { "Add" }));
+    v.push(Toggle(Key::QsEnabled, "Quick Share", "Android share sheet, same Wi-Fi"));
+    v.push(Toggle(Key::QsVisible, "Visible to nearby phones", ""));
+    v.push(Toggle(Key::QsPublic, "Also on public networks", ""));
+    v.push(Button(Key::QsSendTo, "Send to menu in Explorer", "", if crate::sys::send_to_installed() { "Remove" } else { "Add" }));
     if s.qs_enabled && s.qs_visible && crate::quickshare::hidden_by_public() {
-        v.push(Info("Hidden now: Windows calls this network Public. If it's your home network, make it Private in Windows Settings → Network.".into()));
+        v.push(Info("Hidden on this network because Windows marks it Public.".into()));
     }
     v.push(Head("LocalSend"));
-    v.push(Toggle(Key::LsEnabled, "Nearby sharing (LocalSend)", "Files, photos and text with the free LocalSend app"));
+    v.push(Toggle(Key::LsEnabled, "LocalSend", ""));
     if s.ls_enabled && !s.ls_trusted.is_empty() {
-        v.push(Button(Key::LsForget, "Trusted phones", "They send without asking", "Forget all"));
-    }
-    if s.ls_enabled {
-        let found: Vec<String> = a.ls_devices.iter().map(|d| d.alias.clone()).collect();
-        v.push(Info(if found.is_empty() {
-            "Open LocalSend on your phone (same Wi-Fi) and it finds this PC.".into()
-        } else {
-            format!("Found {}. Right-click a shelf file or clip → Send to…", found.join(", "))
-        }));
+        v.push(Button(Key::LsForget, "Trusted phones", "", "Forget"));
     }
     v.push(Head("Android link"));
-    v.push(Button(Key::KdePairQr, "Pair an Android phone", "Islet Companion: clipboard, notifications, files", "Show QR"));
     v.push(Toggle(Key::KdeEnabled, "Android link", "Islet Companion or KDE Connect"));
-    v.push(Toggle(Key::PhoneScreens, "Screenshots to your phone", "New screenshots go to paired phones"));
-    v.push(Toggle(Key::PhoneClipPeek, "Clipboard syncs in the notch", "Off: copies sync quietly"));
-    v.push(Button(Key::KdeAlwaysOn, "Always-on phone clipboard", "Every copy on the phone, even with Islet closed (USB once)", "Enable"));
+    v.push(Button(Key::KdePairQr, "Pair a phone", "", "Show QR"));
+    v.push(Toggle(Key::PhoneScreens, "Send screenshots to the phone", ""));
+    v.push(Toggle(Key::PhoneClipPeek, "Show clipboard syncs", ""));
+    v.push(Button(Key::KdeAlwaysOn, "Always-on clipboard", "", "Enable"));
     if s.kde_enabled && !s.kde_paired.is_empty() {
-        v.push(Button(Key::KdeForget, "Paired phones", "Unpair to stop syncing", "Unpair all"));
-        let names: Vec<String> = s
-            .kde_paired
-            .iter()
-            .map(|p| {
-                let on = a.kde_phones.iter().any(|c| c.id == p[0]);
-                format!("{}{}", p[1], if on { " (connected)" } else { "" })
-            })
-            .collect();
-        v.push(Info(format!("Paired: {}.", names.join(", "))));
+        v.push(Button(Key::KdeForget, "Paired phones", "", "Unpair all"));
     }
     v.push(Head("iPhone"));
     if s.smb_on {
-        v.push(Button(Key::SmbCopy, "iPhone folder password", "Inbox → shelf; Outbox → iPhone", "Copy"));
-        v.push(Button(Key::SmbRemove, "iPhone folder", "Removes the account and share; files stay", "Remove"));
+        v.push(Button(Key::SmbCopy, "Folder password", "", "Copy"));
+        v.push(Button(Key::SmbRemove, "iPhone folder", "", "Remove"));
         let ip = crate::share::lan_ip().map_or_else(|| "this-pc".to_string(), |i| i.to_string());
-        v.push(Info(format!("iPhone Files → Connect to Server → smb://{ip} · name {}", crate::smb::USER)));
+        v.push(Info(format!("In Files on the iPhone: Connect to Server → smb://{ip} · name {}", crate::smb::USER)));
     } else {
-        v.push(Button(Key::SmbSetup, "iPhone folder (no app)", "Files on iPhone connects to this PC; asks for administrator once", "Set up"));
+        v.push(Button(Key::SmbSetup, "iPhone folder", "Connect from the Files app", "Set up"));
     }
     v
-}
-
-fn home_status(a: &App) -> String {
-    let s = &a.store.settings;
-    let display = if s.display == 0 { "Main display".to_string() } else { format!("Display {}", s.display + 1) };
-    let open = if s.hover_delay_ms == 0 { "Opens on hover".to_string() } else { format!("Opens after {} ms", s.hover_delay_ms) };
-    format!("{} motion · {} · {}{}", MOTION_NAMES[s.motion.min(3) as usize], display, open, if s.floating { " · Floating" } else { "" })
 }
 
 /// A setting that doesn't apply right now: why (it stays visible, greyed out).
@@ -764,7 +789,6 @@ fn disabled(a: &App, k: Key) -> Option<&'static str> {
         Key::PhoneScreens | Key::PhoneClipPeek | Key::KdeAlwaysOn if !s.kde_enabled => Some("Turn on Android link to use this"),
         Key::HideOsd if !s.peeks => Some("Turn on the indicators to use this"),
         Key::ShareReset | Key::ShareShortcuts if !s.share => Some("Turn on Share with your phone to use this"),
-        Key::Glass if s.floating => Some("Floating style is always frosted"),
         _ => None,
     }
 }
@@ -978,7 +1002,7 @@ fn value(a: &App, k: Key) -> String {
     match k {
         Key::Display => {
             let n = sys::monitors().len();
-            if s.settings.display == 0 { "Main display".into() } else { format!("Display {} of {n}", s.settings.display + 1) }
+            if s.settings.display == 0 || n < 2 { "Main display".into() } else { format!("Display {}", s.settings.display + 1) }
         }
         Key::Slot0 => s.widgets.slots[0].label().into(),
         Key::Slot1 => s.widgets.slots[1].label().into(),
@@ -1252,6 +1276,13 @@ fn act(a: &mut App, p: SAct) {
             }
         }
         SAct::Slide(_) => {} // handled while dragging
+        SAct::Popup(k) => {
+            if let Some(s) = &mut a.settings_win {
+                if let Some(r) = s.hits.iter().rev().find(|h| h.1 == SAct::Popup(k)).map(|h| h.0) {
+                    s.popup = Some((k, r[0], r[1] + r[3] + 4.0));
+                }
+            }
+        }
         SAct::Step(k, d) => {
             step(a, k, d);
             a.apply_settings();
@@ -1656,15 +1687,16 @@ fn row_height(g: &Gfx, r: &Row, cw: f32) -> f32 {
         Row::Head(_) => 38.0,
         Row::Info(t) => g.text_wrapped(t, 0.0, 0.0, cw - 8.0, 12.5, REGULAR, WHITE, false) + 14.0,
         Row::Preview => 184.0,
-        Row::Slider(..) => 72.0,
+        Row::Slider(..) => 64.0,
+        Row::Popup(..) => 44.0,
         Row::Toggle(_, _, s) | Row::Step(_, _, s) | Row::Button(_, _, s, _) | Row::Search(_, _, s) | Row::Text(_, _, s) | Row::Seg(_, _, s) => {
             if s.is_empty() {
-                50.0
+                44.0
             } else {
-                62.0
+                56.0
             }
         }
-        Row::Module(_) => 62.0,
+        Row::Module(_) => 56.0,
     }
 }
 
@@ -1709,23 +1741,20 @@ struct Drawn {
     results: usize,
 }
 
-/// A Windows 11 toggle switch (40 × 20) at its left edge `x`, centred on `cy`.
+/// A macOS-style switch (38 × 22) at its left edge `x`, centred on `cy`: accent track when on,
+/// a white knob with a soft shadow that stretches while pressed.
 #[allow(clippy::too_many_arguments)]
 fn switch(g: &Gfx, p: &Pal, x: f32, cy: f32, kv: f32, hv: f32, pressed: bool, off: bool) {
-    let (tw, th) = (40.0, 20.0);
+    let (tw, th) = (38.0, 22.0);
     let k = kv.clamp(0.0, 1.0);
     let dim = if off { 0.4 } else { 1.0 };
-    let track_off = if p.light { hex(0x000000, 0.02 + 0.03 * hv) } else { hex(0xFFFFFF, 0.04 + 0.04 * hv) };
+    let track_off = if p.light { hex(0x000000, 0.09 + 0.03 * hv) } else { hex(0xFFFFFF, 0.14 + 0.05 * hv) };
     g.fill_rrect(x, cy - th / 2.0, tw, th, th / 2.0, alpha(mix(track_off, p.accent, k), dim));
-    if k < 0.99 {
-        g.stroke_rrect(x + 0.5, cy - th / 2.0 + 0.5, tw - 1.0, th - 1.0, (th - 1.0) / 2.0, 1.0, alpha(p.sub, (1.0 - k) * dim));
-    }
-    // Knob grows on hover and stretches while pressed (Windows 11 behaviour).
-    let kr = 6.0 + 1.0 * hv;
-    let stretch = if pressed { 3.0 } else { 0.0 };
-    let kx = x + 10.0 + 20.0 * kv;
-    let knob = mix(p.sub, WHITE, k);
-    g.fill_rrect(kx - kr - stretch * (1.0 - k), cy - kr, kr * 2.0 + stretch, kr * 2.0, kr, alpha(knob, dim));
+    let kr = th / 2.0 - 2.0;
+    let stretch = if pressed { 4.0 } else { 0.0 };
+    let kx = x + 2.0 + (tw - 4.0 - 2.0 * kr - stretch) * kv;
+    g.fill_rrect(kx, cy - kr + 0.8, kr * 2.0 + stretch, kr * 2.0, kr, alpha(hex(0x000000, 0.22), dim));
+    g.fill_rrect(kx, cy - kr, kr * 2.0 + stretch, kr * 2.0, kr, alpha(WHITE, dim.max(0.75)));
 }
 
 /// The live notch preview: a desktop with the notch at the top, in the current style, opening
@@ -1747,8 +1776,7 @@ fn draw_preview(a: &App, s: &SettingsWin, g: &Gfx, x: f32, y: f32, w: f32, h: f3
     let r = if floating { (ph / 2.0).min(16.0 + 12.0 * v) } else { (9.0 + 15.0 * v.clamp(0.0, 1.2)).min(ph / 2.0) };
     let px = x + w / 2.0 - pw / 2.0;
     if floating {
-        g.fill_rrect(px, top, pw, ph, r, hex(0x2E3138, 0.94));
-        g.stroke_rrect(px + 0.5, top + 0.5, pw - 1.0, ph - 1.0, r, 1.0, hex(0xFFFFFF, 0.14));
+        g.fill_rrect(px, top, pw, ph, r, hex(0x000000, 1.0));
     } else {
         g.fill_rrect(px, top - r, pw, ph + r, r, hex(0x000000, 1.0));
     }
@@ -1785,7 +1813,7 @@ fn field(s: &SettingsWin, g: &Gfx, p: &Pal, k: Key, val: &str, ph: &str, x: f32,
     let editing = s.edit.as_ref().filter(|(ek, _)| *ek == k);
     let (y, fh) = (cy - 16.0, 32.0);
     g.fill_rrect(x, y, w, fh, 6.0, if editing.is_some() { p.ctl_sel } else { mix(p.ctl, p.ctl_sel, h * 0.4) });
-    g.stroke_rrect(x + 0.5, y + 0.5, w - 1.0, fh - 1.0, 6.0, 1.0, p.card_line);
+    g.stroke_rrect(x + 0.5, y + 0.5, w - 1.0, fh - 1.0, 5.5, 1.0, p.card_line);
     if editing.is_some() {
         g.fill_rect(x + 4.0, y + fh - 2.0, w - 8.0, 2.0, p.accent);
     }
@@ -1854,7 +1882,7 @@ fn draw(a: &mut App, hits: &mut Vec<([f32; 4], SAct)>) -> Drawn {
         let (bx, by, bw, bh) = (14.0, 12.0, SIDE - 28.0, 36.0);
         let hq = hov(SAct::Query);
         g.fill_rrect(bx, by, bw, bh, 8.0, if s.qfocus { p.ctl_sel } else { mix(p.ctl, p.ctl_sel, hq * 0.5) });
-        g.stroke_rrect(bx + 0.5, by + 0.5, bw - 1.0, bh - 1.0, 8.0, 1.0, p.card_line);
+        g.stroke_rrect(bx + 0.5, by + 0.5, bw - 1.0, bh - 1.0, 7.5, 1.0, p.card_line);
         if s.qfocus {
             g.fill_rect(bx + 6.0, by + bh - 2.0, bw - 12.0, 2.0, p.accent);
         }
@@ -1884,7 +1912,6 @@ fn draw(a: &mut App, hits: &mut Vec<([f32; 4], SAct)>) -> Drawn {
         if !searching {
             let sy = s.side_sel.value + off;
             g.fill_rrect(x0, sy, iw, SROW - 2.0, 6.0, p.sel);
-            g.fill_rrect(x0, sy + 8.0, 3.0, SROW - 18.0, 1.5, p.accent);
         }
         for (name, y) in heads {
             g.text(name, x0 + 10.0, y + off, iw, 22.0, 12.0, SEMIBOLD, Align::Left, p.faint);
@@ -1900,8 +1927,8 @@ fn draw(a: &mut App, hits: &mut Vec<([f32; 4], SAct)>) -> Drawn {
             }
             let d = &PAGES[pg as usize];
             let ty = y + (SROW - 2.0 - 24.0) / 2.0;
-            g.fill_rrect(x0 + 10.0, ty, 24.0, 24.0, 6.0, hex(d.tile, 1.0));
-            g.icon(d.icon, x0 + 22.0, ty + 12.0, 12.5, WHITE);
+            g.fill_rrect(x0 + 10.0, ty, 24.0, 24.0, 6.5, hex(d.tile, 1.0));
+            g.icon(d.icon, x0 + 22.0, ty + 12.0, 13.5, WHITE);
             g.text(d.name, x0 + 44.0, y, iw - 50.0, SROW - 2.0, 13.5, if cur { SEMIBOLD } else { REGULAR }, Align::Left, p.text);
             if y + SROW > top && y < wh {
                 hit([x0, y.max(top), iw, SROW - 2.0], act);
@@ -1927,7 +1954,7 @@ fn draw(a: &mut App, hits: &mut Vec<([f32; 4], SAct)>) -> Drawn {
     }
     let view = wh - HEAD;
     let max = (s.content_h - view + 28.0).max(0.0);
-    let scroll = s.scroll.value;
+    let scroll = (s.scroll.value * sc).round() / sc; // whole pixels: crisp text and card edges
     g.clip(px0, HEAD, ww - px0, view);
     let layered = g.push_fade(px0, HEAD, ww - px0, view, 28.0, (scroll / 28.0).clamp(0.0, 1.0), ((max - scroll) / 28.0).clamp(0.0, 1.0));
     let y0 = HEAD + 6.0 - scroll;
@@ -1947,8 +1974,7 @@ fn draw(a: &mut App, hits: &mut Vec<([f32; 4], SAct)>) -> Drawn {
             g.text("Try “dark”, “fullscreen”, “lyrics” or “shortcut”. Esc clears the search.", cx0, ry, cw, 22.0, 12.5, REGULAR, Align::Left, p.faint);
             out.content_h = 80.0;
         } else {
-            g.fill_rrect(cx0, ry, cw, n as f32 * rh, 10.0, p.card);
-            g.stroke_rrect(cx0 + 0.5, ry + 0.5, cw - 1.0, n as f32 * rh - 1.0, 10.0, 1.0, p.card_line);
+            g.fill_rrect(cx0, ry, cw, n as f32 * rh, 12.0, p.card);
             for (i, fd) in found.iter().enumerate() {
                 let y = ry + i as f32 * rh;
                 if y + rh < HEAD || y > wh {
@@ -1963,8 +1989,8 @@ fn draw(a: &mut App, hits: &mut Vec<([f32; 4], SAct)>) -> Drawn {
                     g.fill_rect(cx0 + 56.0, y, cw - 72.0, 1.0, p.line);
                 }
                 let d = &PAGES[fd.page as usize];
-                g.fill_rrect(cx0 + 16.0, y + rh / 2.0 - 12.0, 24.0, 24.0, 6.0, hex(d.tile, 1.0));
-                g.icon(d.icon, cx0 + 28.0, y + rh / 2.0, 12.5, WHITE);
+                g.fill_rrect(cx0 + 16.0, y + rh / 2.0 - 12.0, 24.0, 24.0, 6.5, hex(d.tile, 1.0));
+                g.icon(d.icon, cx0 + 28.0, y + rh / 2.0, 13.5, WHITE);
                 g.text(&fd.title, cx0 + 56.0, y + 10.0, cw - 180.0, 20.0, 14.0, MEDIUM, Align::Left, p.text);
                 g.text(&fd.crumb, cx0 + 56.0, y + 30.0, cw - 180.0, 18.0, 12.0, REGULAR, Align::Left, p.sub);
                 hitv([cx0, y, cw - 80.0, rh], act);
@@ -1993,8 +2019,7 @@ fn draw(a: &mut App, hits: &mut Vec<([f32; 4], SAct)>) -> Drawn {
             if y + ch < HEAD || y > wh {
                 continue;
             }
-            g.fill_rrect(cx0, y, cw, *ch, 10.0, p.card);
-            g.stroke_rrect(cx0 + 0.5, y + 0.5, cw - 1.0, ch - 1.0, 10.0, 1.0, p.card_line);
+            g.fill_rrect(cx0, y, cw, *ch, 12.0, p.card);
         }
         let right = cx0 + cw - 18.0;
         let mut prev_card = false;
@@ -2018,12 +2043,11 @@ fn draw(a: &mut App, hits: &mut Vec<([f32; 4], SAct)>) -> Drawn {
             let off = row.key().and_then(|k| disabled(a, k));
             let dimmed = |c: Rgba| if off.is_some() { alpha(c, 0.45) } else { c };
             let label = |t: &str, sub: &str| {
-                let sub = off.unwrap_or(sub);
                 if sub.is_empty() {
-                    g.text(t, cx0 + 16.0, y, cw * 0.6, rh, 14.0, REGULAR, Align::Left, dimmed(p.text));
+                    g.text(t, cx0 + 16.0, y, cw * 0.6, rh, 13.5, REGULAR, Align::Left, dimmed(p.text));
                 } else {
-                    g.text(t, cx0 + 16.0, y + 11.0, cw * 0.62, 20.0, 14.0, REGULAR, Align::Left, dimmed(p.text));
-                    g.text(sub, cx0 + 16.0, y + 31.0, cw * 0.62, 18.0, 12.0, REGULAR, Align::Left, dimmed(p.sub));
+                    g.text(t, cx0 + 16.0, y + 9.0, cw * 0.62, 20.0, 13.5, REGULAR, Align::Left, dimmed(p.text));
+                    g.text(sub, cx0 + 16.0, y + 29.0, cw * 0.62, 18.0, 12.0, REGULAR, Align::Left, dimmed(p.sub));
                 }
             };
             let cy = y + rh / 2.0;
@@ -2042,9 +2066,7 @@ fn draw(a: &mut App, hits: &mut Vec<([f32; 4], SAct)>) -> Drawn {
                     let act = SAct::Toggle(*k);
                     let on = out.toggles.iter().find(|(kk, _)| kk == k).is_some_and(|t| t.1);
                     let kv = s.knobs.get(k).map_or(on as u8 as f32, |sp| sp.value);
-                    let tx = right - 40.0;
-                    g.text(if on { "On" } else { "Off" }, tx - 56.0, y, 46.0, rh, 13.0, REGULAR, Align::Right, dimmed(p.sub));
-                    switch(g, &p, tx, cy, kv, hov(act), pressed(act), off.is_some());
+                    switch(g, &p, right - 38.0, cy, kv, hov(act), pressed(act), off.is_some());
                     hitv([cx0, y, cw, rh], act);
                 }
                 Row::Module(i) => {
@@ -2053,11 +2075,11 @@ fn draw(a: &mut App, hits: &mut Vec<([f32; 4], SAct)>) -> Drawn {
                     let m = MODULES[*i as usize];
                     let full = a.store.settings.tabs.len() >= MAX_TABS;
                     g.icon(crate::theme::page_icon(m), cx0 + 28.0, cy, 14.0, if on { p.text } else { p.sub });
-                    g.text(m.label(), cx0 + 52.0, y + 11.0, cw * 0.5, 20.0, 14.0, REGULAR, Align::Left, p.text);
-                    g.text(if on { "In the tab bar" } else if full { "Under More · tab bar full" } else { "Under More" }, cx0 + 52.0, y + 31.0, cw * 0.5, 18.0, 12.0, REGULAR, Align::Left, p.sub);
+                    g.text(m.label(), cx0 + 52.0, y + 9.0, cw * 0.5, 20.0, 13.5, REGULAR, Align::Left, p.text);
+                    g.text(if on { "In the tab bar" } else if full { "Under More · tab bar full" } else { "Under More" }, cx0 + 52.0, y + 29.0, cw * 0.5, 18.0, 12.0, REGULAR, Align::Left, p.sub);
                     let act = SAct::Toggle(k);
                     let kv = s.knobs.get(&k).map_or(on as u8 as f32, |sp| sp.value);
-                    let tx = right - 40.0;
+                    let tx = right - 38.0;
                     switch(g, &p, tx, cy, kv, hov(act), pressed(act), false);
                     hitv([tx - 8.0, y, 56.0, rh], act);
                     for (d, bx, glyph) in [(-1i8, tx - 76.0, ic::BACK), (1, tx - 40.0, ic::FORWARD)].into_iter().filter(|_| on) {
@@ -2107,10 +2129,10 @@ fn draw(a: &mut App, hits: &mut Vec<([f32; 4], SAct)>) -> Drawn {
                 Row::Slider(k, t) => {
                     let v = slider_get(a, *k);
                     let (lo, hi, _) = slider_spec(*k);
-                    g.text(t, cx0 + 16.0, y + 10.0, cw * 0.6, 20.0, 14.0, REGULAR, Align::Left, dimmed(p.text));
-                    g.text(&slider_text(*k, v), right - 160.0, y + 10.0, 160.0, 20.0, 13.0, SEMIBOLD, Align::Right, dimmed(p.sub));
+                    g.text(t, cx0 + 16.0, y + 8.0, cw * 0.6, 20.0, 13.5, REGULAR, Align::Left, dimmed(p.text));
+                    g.text(&slider_text(*k, v), right - 160.0, y + 8.0, 160.0, 20.0, 13.0, SEMIBOLD, Align::Right, dimmed(p.sub));
                     let (tx, tw) = (cx0 + 16.0, cw - 34.0);
-                    let ty = y + 46.0;
+                    let ty = y + 42.0;
                     let f = (v - lo) as f32 / (hi - lo).max(1) as f32;
                     let act = SAct::Slide(*k);
                     let h = hov(act);
@@ -2121,21 +2143,37 @@ fn draw(a: &mut App, hits: &mut Vec<([f32; 4], SAct)>) -> Drawn {
                     g.circle(kx, ty, 10.0, dimmed(if p.light { hex(0xFFFFFF, 1.0) } else { hex(0x45454A, 1.0) }));
                     g.stroke_circle(kx, ty, 10.0, 1.0, p.card_line);
                     g.circle(kx, ty, if dragging { 4.5 } else { 5.0 + 1.5 * h }, dimmed(p.accent));
-                    hitv([tx - 9.0, y + 28.0, tw + 18.0, 36.0], act);
+                    hitv([tx - 9.0, y + 24.0, tw + 18.0, 36.0], act);
                 }
                 Row::Step(k, t, sub) => {
                     label(t, sub);
-                    let vw = 190.0;
-                    let (minus, plus) = (SAct::Step(*k, -1), SAct::Step(*k, 1));
-                    let bx = right - 14.0;
-                    for (act, cx, glyph) in [(plus, bx, ic::FORWARD), (minus, bx - vw - 32.0, ic::BACK)] {
-                        let h = hov(act);
-                        let sz = if pressed(act) { 0.88 } else { 1.0 };
-                        g.fill_rrect(cx - 14.0 * sz, cy - 14.0 * sz, 28.0 * sz, 28.0 * sz, 6.0, mix(p.ctl, p.ctl_sel, h));
-                        g.icon(glyph, cx, cy, 10.0 * sz, p.text);
-                        hitv([cx - 16.0, cy - 16.0, 32.0, 32.0], act);
+                    // macOS stepper: the value, then one capsule split into back / forward.
+                    let (sw, sh) = (60.0, 26.0);
+                    let sx = right - sw;
+                    g.fill_rrect(sx, cy - sh / 2.0, sw, sh, sh / 2.0, p.ctl);
+                    g.fill_rect(sx + sw / 2.0 - 0.5, cy - 7.0, 1.0, 14.0, p.line);
+                    for (i, (act, glyph)) in [(SAct::Step(*k, -1), ic::BACK), (SAct::Step(*k, 1), ic::FORWARD)].into_iter().enumerate() {
+                        let hx = sx + i as f32 * sw / 2.0;
+                        let h = if pressed(act) { 1.0 } else { hov(act) };
+                        if h > 0.01 {
+                            g.fill_rrect(hx + 2.0, cy - sh / 2.0 + 2.0, sw / 2.0 - 4.0, sh - 4.0, (sh - 4.0) / 2.0, alpha(p.ctl_sel, h));
+                        }
+                        g.icon(glyph, hx + sw / 4.0, cy, 9.0, p.text);
+                        hitv([hx, cy - 16.0, sw / 2.0, 32.0], act);
                     }
-                    g.text(&value(a, *k), bx - vw - 16.0, y, vw, rh, 13.5, SEMIBOLD, Align::Center, p.text);
+                    g.text(&value(a, *k), sx - 232.0, y, 220.0, rh, 13.0, REGULAR, Align::Right, p.sub);
+                }
+                Row::Popup(k, t) => {
+                    label(t, "");
+                    let act = SAct::Popup(*k);
+                    let v = value(a, *k);
+                    let (bw, bh) = ((g.measure(&v, 13.0, MEDIUM) + 44.0).max(140.0), 28.0);
+                    let bx = right - bw;
+                    g.fill_rrect(bx, cy - bh / 2.0, bw, bh, 7.0, mix(p.ctl, p.ctl_sel, 0.35 + 0.65 * hov(act)));
+                    g.text(&v, bx + 12.0, cy - bh / 2.0, bw - 40.0, bh, 13.0, MEDIUM, Align::Left, p.text);
+                    g.icon(ic::CHEVRON_UP, bx + bw - 16.0, cy - 3.5, 7.0, p.sub);
+                    g.icon(ic::CHEVRON_DOWN, bx + bw - 16.0, cy + 3.5, 7.0, p.sub);
+                    hitv([bx, cy - bh / 2.0, bw, bh], act);
                 }
                 Row::Button(k, t, sub, btn) => {
                     label(t, sub);
@@ -2184,7 +2222,7 @@ fn draw(a: &mut App, hits: &mut Vec<([f32; 4], SAct)>) -> Drawn {
         let dh = if n == 0 { 40.0 } else { n as f32 * ih + 8.0 };
         g.fill_rrect(dx - 2.0, dy + 4.0, dw + 4.0, dh + 4.0, 10.0, hex(0x000000, if p.light { 0.12 } else { 0.35 }));
         g.fill_rrect(dx, dy, dw, dh, 9.0, p.pop);
-        g.stroke_rrect(dx, dy, dw, dh, 9.0, 1.0, p.card_line);
+        g.stroke_rrect(dx + 0.5, dy + 0.5, dw - 1.0, dh - 1.0, 8.5, 1.0, p.card_line);
         if n == 0 {
             let hint = if q.trim().is_empty() { "Start typing…" } else { "No matches" };
             g.text(hint, dx + 14.0, dy, dw - 28.0, 40.0, 13.0, REGULAR, Align::Left, p.faint);
