@@ -1677,8 +1677,13 @@ pub fn frame(a: &mut App, _dt: f32) {
 // ---------------- layout ----------------
 
 /// The content column's width for a window `w` DIPs wide (max 1000, per Windows' guidance).
+/// Cards grow with the window up to a readable width, then stay centred in the pane.
 fn content_width(w: f32) -> f32 {
-    (w - SIDE - 72.0).clamp(300.0, 1000.0)
+    (w - SIDE - 72.0).clamp(300.0, 820.0)
+}
+
+fn content_x(w: f32) -> f32 {
+    SIDE + ((w - SIDE - content_width(w)) / 2.0).max(36.0)
 }
 
 fn row_height(g: &Gfx, r: &Row, cw: f32) -> f32 {
@@ -1854,11 +1859,8 @@ fn draw(a: &mut App, hits: &mut Vec<([f32; 4], SAct)>) -> Drawn {
     }
     let (ww, wh) = (s.w, s.h);
     let see_through = s.backdrop_ok && sys::transparency_enabled();
-    let mut p = pal(a.store.settings.settings_light, see_through);
-    if see_through && a.store.settings.settings_backdrop == 1 {
-        // Acrylic shows the windows behind; a tint keeps text contrast (as Windows' own acrylic does).
-        p.base[3] = if p.light { 0.45 } else { 0.55 };
-    }
+    // No extra tint over the backdrop: the client shows exactly the material the title bar shows.
+    let p = pal(a.store.settings.settings_light, see_through);
     let sc = s.scale;
     if let Some(geo) = g
         .geometry(|k| unsafe {
@@ -1939,7 +1941,7 @@ fn draw(a: &mut App, hits: &mut Vec<([f32; 4], SAct)>) -> Drawn {
     let px0 = SIDE;
     g.fill_rrect(px0, 0.0, ww - px0 + 16.0, wh + 16.0, 10.0, p.pane);
     g.fill_rect(px0, 10.0, 1.0, wh - 10.0, alpha(p.line, 0.6));
-    let cx0 = px0 + 36.0;
+    let cx0 = content_x(ww);
     let cw = content_width(ww);
     let f = s.pfade.value.clamp(0.0, 1.0);
     g.alpha.set(f);
