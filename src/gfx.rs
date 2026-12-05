@@ -107,7 +107,7 @@ pub struct Gfx {
     base: Cell<Matrix3x2>,
     px: Cell<(u32, u32)>,
     /// Last outline key: skip rebuilding the composition path when nothing moved.
-    shape_key: Cell<[f32; 9]>,
+    shape_key: Cell<[f32; 11]>,
     /// DirectWrite layouts reused across frames (text rarely changes).
     layouts: RefCell<HashMap<(String, u32, i32, u8, bool, u32, u32), IDWriteTextLayout>>,
     /// Where the compositor bars should be this frame (set during drawing).
@@ -293,7 +293,7 @@ impl Gfx {
                 xf: Cell::new(Matrix3x2::identity()),
                 base: Cell::new(Matrix3x2::identity()),
                 px: Cell::new((px_w, px_h)),
-                shape_key: Cell::new([f32::NAN; 9]),
+                shape_key: Cell::new([f32::NAN; 11]),
                 layouts: RefCell::new(HashMap::new()),
                 bars_at: Cell::new(None),
             })
@@ -316,15 +316,15 @@ impl Gfx {
 
     /// Update the island outline (pixel units), its tint and how much frosted
     /// glass shows through. All three land in the same composition commit.
-    /// `key` identifies the outline (x, w, h, r, scale) + tint. Compared with the
-    /// last *applied* key, so many tiny steps still add up to a rebuild.
-    pub fn shape_changed(&self, key: [f32; 5], tint: Rgba) -> Option<[f32; 9]> {
-        let k = [key[0], key[1], key[2], key[3], key[4], tint[0], tint[1], tint[2], tint[3]];
+    /// `key` identifies the outline (x, w, h, r, scale, two bubble splits) + tint. Compared
+    /// with the last *applied* key, so many tiny steps still add up to a rebuild.
+    pub fn shape_changed(&self, key: [f32; 7], tint: Rgba) -> Option<[f32; 11]> {
+        let k = [key[0], key[1], key[2], key[3], key[4], key[5], key[6], tint[0], tint[1], tint[2], tint[3]];
         let old = self.shape_key.get();
         old.iter().zip(k.iter()).any(|(a, b)| (a - b).abs() > 0.01 || a.is_nan()).then_some(k)
     }
 
-    pub fn shape_applied(&self, key: [f32; 9]) {
+    pub fn shape_applied(&self, key: [f32; 11]) {
         self.shape_key.set(key);
     }
 
@@ -466,6 +466,51 @@ impl Gfx {
             build(&sink);
             sink.Close().ok()?;
             g.cast().ok()
+        }
+    }
+
+    /// Union of two shapes (the notch and a bubble splitting off it).
+    pub fn union(&self, a: &ID2D1Geometry, b: &ID2D1Geometry) -> Option<ID2D1Geometry> {
+        unsafe {
+            let g = self.factory.CreatePathGeometry().ok()?;
+            let sink = g.Open().ok()?;
+            a.CombineWithGeometry(b, D2D1_COMBINE_MODE_UNION, None, 0.25, &sink).ok()?;
+            sink.Close().ok()?;
+            g.cast().ok()
+        }
+    }
+
+    /// Stroke with a vertical gradient (glass rim light: bright on top, fading down).
+    pub fn stroke_gradient(&self, g: &ID2D1PathGeometry, width: f32, top: f32, bottom: f32, c0: Rgba, c1: Rgba) {
+        let dc = self.dc();
+        let rt: &ID2D1RenderTarget = &dc;
+        let col = |[r, g, b, a]: Rgba| D2D1_COLOR_F { r, g, b, a };
+        let stops = [D2D1_GRADIENT_STOP { position: 0.0, color: col(c0) }, D2D1_GRADIENT_STOP { position: 1.0, color: col(c1) }];
+        unsafe {
+            if let Ok(stops) = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) {
+                let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: v2(0.0, top), endPoint: v2(0.0, bottom) };
+                if let Ok(brush) = rt.CreateLinearGradientBrush(&props, None, &stops) {
+                    brush.SetOpacity(self.alpha.get());
+                    dc.DrawGeometry(g, &brush, width, &self.cap);
+                }
+            }
+        }
+    }
+
+    /// Fill a rectangle with a vertical gradient (scroll-edge fades).
+    pub fn fill_rect_gradient(&self, x: f32, y: f32, w: f32, h: f32, c0: Rgba, c1: Rgba) {
+        let dc = self.dc();
+        let rt: &ID2D1RenderTarget = &dc;
+        let col = |[r, g, b, a]: Rgba| D2D1_COLOR_F { r, g, b, a };
+        let stops = [D2D1_GRADIENT_STOP { position: 0.0, color: col(c0) }, D2D1_GRADIENT_STOP { position: 1.0, color: col(c1) }];
+        unsafe {
+            if let Ok(stops) = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) {
+                let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: v2(0.0, y), endPoint: v2(0.0, y + h) };
+                if let Ok(brush) = rt.CreateLinearGradientBrush(&props, None, &stops) {
+                    brush.SetOpacity(self.alpha.get());
+                    dc.FillRectangle(&rect(x, y, w, h), &brush);
+                }
+            }
         }
     }
 

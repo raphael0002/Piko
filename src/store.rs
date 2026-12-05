@@ -154,6 +154,9 @@ pub struct Settings {
     pub download_peek: bool,
     /// Peek with a preview when a screenshot is saved.
     pub screenshot_peek: bool,
+    /// Settings migrations already applied (0 = a file from before they existed).
+    #[serde(default)]
+    pub rev: u32,
 }
 
 /// Default tab bar: the everyday modules (the rest live under More).
@@ -175,7 +178,7 @@ impl Default for Settings {
             notifications: true,
             hotkey: true,
             hide_fullscreen: true,
-            hover_delay_ms: 0,
+            hover_delay_ms: 180,
             close_delay_ms: 80,
             display: 0,
             share: false,
@@ -215,6 +218,7 @@ impl Default for Settings {
             cpu_alerts: false,
             download_peek: true,
             screenshot_peek: true,
+            rev: 1,
         }
     }
 }
@@ -432,8 +436,13 @@ impl Store {
         match serde_json::from_str::<Store>(text.trim_start_matches('\u{feff}')) {
             Ok(mut s) => {
                 // Old defaults -> new snappier defaults (only if never customised).
-                if s.settings.hover_delay_ms == 70 {
-                    s.settings.hover_delay_ms = 0;
+                // Hover intent (design reference: 150–250 ms) so passing the pointer to a browser
+                // tab doesn't open the notch. Replaces the old instant/70 ms defaults.
+                if s.settings.rev < 1 {
+                    if matches!(s.settings.hover_delay_ms, 0 | 70) {
+                        s.settings.hover_delay_ms = 180;
+                    }
+                    s.settings.rev = 1;
                 }
                 // Retired widgets (prayer, water, weather) become current ones.
                 for (i, slot) in s.widgets.slots.iter_mut().enumerate() {

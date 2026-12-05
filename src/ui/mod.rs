@@ -30,8 +30,6 @@ pub const TAB_STRIDE: f32 = 40.0;
 /// Shelf / screenshot strips: tile pitch, and how many files fit one row before it goes two-row.
 pub const TILE_STRIDE: f32 = 84.0;
 pub const SHELF_ONE_ROW: usize = 7;
-/// Width a secondary live-activity chip adds to the closed notch.
-pub const CHIP_W: f32 = 30.0;
 const PANEL_TOP: f32 = TOP - 4.0;
 const PANEL_GAP: f32 = 9.0;
 const PANEL_SLIDER_H: f32 = 40.0;
@@ -244,6 +242,148 @@ fn outline(g: &Gfx, s: f32, x0: f32, w: f32, h: f32, r: f32, floating: bool) -> 
     })
 }
 
+/// Blur transitions only with full motion (reduced motion keeps plain cross-fades).
+fn blur_ok(a: &App) -> f32 {
+    if a.anim_ok { 1.0 } else { 0.0 }
+}
+
+/// Material per state (design reference): a notch attached to the screen edge reads as
+/// hardware, so it's opaque black, and open only the faintest frost; the floating style is
+/// frosted glass. Windows' transparency effects off, or high contrast: opaque.
+/// Returns (tint, how much of the frosted backdrop shows).
+fn material(a: &App, rev: f32, floating: bool) -> (Rgba, f32) {
+    if !(a.store.settings.glass && a.transparency && !a.high_contrast) {
+        return (BLACK, 0.0);
+    }
+    if floating {
+        ([0.05, 0.05, 0.06, 0.58 + 0.06 * smooth(rev)], 1.0)
+    } else {
+        (mix(BLACK, [0.03, 0.03, 0.035, 0.9], smooth(rev)), smooth(rev))
+    }
+}
+
+/// Bubble `i` of the minimal presentation, for a notch whose right edge is `x1`:
+/// (centre x, centre y, radius). `s` is how far it has split: 0 tucked inside the notch,
+/// 1 detached beside it.
+pub fn bubble(x1: f32, h: f32, i: usize, s: f32) -> (f32, f32, f32) {
+    let r = ((h - 6.0) / 2.0).max(6.0);
+    let gap = 9.0;
+    let home = x1 - r - 2.0;
+    let out = x1 + gap + r + i as f32 * (2.0 * r + gap);
+    (home + (out - home) * s, h / 2.0, r)
+}
+
+/// A neck joins a bubble to what it split from while they're closer than this (DIPs). Less
+/// than the detached gap, so the neck pinches off just before the bubble settles.
+const NECK: f32 = 8.0;
+
+/// The notch outline plus the bubbles splitting off it, joined by thinning necks while they're
+/// close (the Dynamic Island's gooey split), in pixels for the composition layer.
+#[allow(clippy::too_many_arguments)]
+fn notch_shape(g: &Gfx, s: f32, x0: f32, w: f32, h: f32, r: f32, floating: bool, splits: [f32; 2]) -> Option<ID2D1Geometry> {
+    let mut geo: ID2D1Geometry = outline(g, s, x0, w, h, r, floating)?.cast().ok()?;
+    let p = |x: f32, y: f32| v2(x * s, y * s);
+    let x1 = x0 + w;
+    let mut edge = x1;
+    for (i, sp) in splits.into_iter().enumerate() {
+        if sp < 0.01 {
+            continue;
+        }
+        let (cx, cy, br) = bubble(x1, h, i, sp);
+        let circle = g.geometry(|k| unsafe {
+            k.BeginFigure(p(cx - br, cy), D2D1_FIGURE_BEGIN_FILLED);
+            let arc = |to: windows_numerics::Vector2| D2D1_ARC_SEGMENT { point: to, size: D2D_SIZE_F { width: br * s, height: br * s }, rotationAngle: 0.0, sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE, arcSize: D2D1_ARC_SIZE_SMALL };
+            k.AddArc(&arc(p(cx + br, cy)));
+            k.AddArc(&arc(p(cx - br, cy)));
+            k.EndFigure(D2D1_FIGURE_END_CLOSED);
+        })?;
+        geo = g.union(&geo, &circle.cast().ok()?)?;
+        let (xa, xb) = (edge - 2.0, cx - br + 2.0);
+        let dist = (cx - br) - edge;
+        if dist < NECK && xb > xa {
+            // Thickness falls off as the bubble pulls away; the middle pinches like a liquid.
+            let t = 2.0 * br * 0.8 * (1.0 - dist.max(0.0) / NECK).powi(2);
+            if t > 0.6 {
+                let mid = (xa + xb) / 2.0;
+                if let Some(neck) = g.geometry(|k| unsafe {
+                    k.BeginFigure(p(xa, cy - t / 2.0), D2D1_FIGURE_BEGIN_FILLED);
+                    k.AddQuadraticBezier(&D2D1_QUADRATIC_BEZIER_SEGMENT { point1: p(mid, cy - t * 0.12), point2: p(xb, cy - t / 2.0) });
+                    k.AddLine(p(xb, cy + t / 2.0));
+                    k.AddQuadraticBezier(&D2D1_QUADRATIC_BEZIER_SEGMENT { point1: p(mid, cy + t * 0.12), point2: p(xa, cy + t / 2.0) });
+                    k.EndFigure(D2D1_FIGURE_END_CLOSED);
+                }) {
+                    geo = g.union(&geo, &neck.cast().ok()?)?;
+                }
+            }
+        }
+        edge = cx + br;
+    }
+    Some(geo)
+}
+
+/// The activity's colour for the closed notch's key line (None: no line).
+fn key_color(a: &App) -> Option<Rgba> {
+    if let Some(p) = &a.peek {
+        return match &p.kind {
+            PeekKind::Power { charging: true, .. } => Some(GREEN),
+            PeekKind::LowBattery(_) => Some(RED),
+            PeekKind::Code(..) | PeekKind::Phone(..) => Some(BLUE),
+            PeekKind::Reminder(_) | PeekKind::Focus(_) => Some(ORANGE),
+            PeekKind::Event(..) => Some(BLUE),
+            PeekKind::Track => a.art.as_ref().map(|_| a.accent),
+            PeekKind::Status(_, t, ..) => Some(tone_color(*t)),
+            _ => None,
+        };
+    }
+    match a.live().first()? {
+        Live::Transfer | Live::Download => Some(BLUE),
+        Live::Run | Live::Stopwatch => Some(CYAN),
+        Live::Timer => Some(YELLOW),
+        Live::Focus => Some(if matches!(a.focus.phase, Phase::Short | Phase::Long) { GREEN } else { ORANGE }),
+        Live::Meeting | Live::Game => Some(GREEN),
+        Live::Lyric | Live::Media => a.art.as_ref().map(|_| a.accent),
+    }
+}
+
+/// Edges of the notch, drawn into the content (which is clipped to the shape, so a 2 DIP
+/// stroke shows as a 1 DIP inner line):
+/// * high contrast: a solid white border, always;
+/// * attached and closed: a hairline key line down the sides and along the bottom in the
+///   activity's colour (never along the top, which melts into the screen edge);
+/// * floating glass: a rim light, bright along the top and fading downward.
+#[allow(clippy::too_many_arguments)]
+fn edges(a: &App, g: &Gfx, x0: f32, w: f32, h: f32, rev: f32, floating: bool, glass: f32) {
+    let r = a.r.value;
+    if a.high_contrast {
+        if let Some(o) = outline(g, 1.0, x0, w, h, r, floating) {
+            g.stroke_geom(&o, 3.0, WHITE);
+        }
+        return;
+    }
+    if floating && glass > 0.01 {
+        if let Some(o) = outline(g, 1.0, x0, w, h, r, true) {
+            g.stroke_gradient(&o, 2.0, 0.0, h, hex(0xFFFFFF, 0.22), hex(0xFFFFFF, 0.02));
+        }
+    }
+    let k = (1.0 - rev * 2.5).clamp(0.0, 1.0) * a.cfade.value.clamp(0.0, 1.0);
+    let Some(c) = key_color(a).filter(|_| k > 0.01 && !floating) else { return };
+    let f = FLARE.min(h * 0.45);
+    let r = r.min(h - f).min(w / 2.0).max(0.0);
+    let q = r * 0.448;
+    let x1 = x0 + w;
+    if let Some(line) = g.geometry(|s| unsafe {
+        s.BeginFigure(v2(x0, f), D2D1_FIGURE_BEGIN_HOLLOW);
+        s.AddLine(v2(x0, h - r));
+        s.AddBezier(&D2D1_BEZIER_SEGMENT { point1: v2(x0, h - q), point2: v2(x0 + q, h), point3: v2(x0 + r, h) });
+        s.AddLine(v2(x1 - r, h));
+        s.AddBezier(&D2D1_BEZIER_SEGMENT { point1: v2(x1 - q, h), point2: v2(x1, h - q), point3: v2(x1, h - r) });
+        s.AddLine(v2(x1, f));
+        s.EndFigure(D2D1_FIGURE_END_OPEN);
+    }) {
+        g.stroke_geom(&line, 2.0, with_alpha(c, 0.55 * k));
+    }
+}
+
 /// Draw one frame. Returns false if the surface couldn't be opened.
 pub fn draw(app: &mut App) -> bool {
     let mut hits = std::mem::take(&mut app.hits);
@@ -257,32 +397,37 @@ pub fn draw(app: &mut App) -> bool {
             let (w, h) = (a.w.value.max(0.5), a.h.value.max(0.5));
             let rev = a.reveal.value.clamp(0.0, 1.0);
             let x0 = CX - w / 2.0 + a.wobble.value;
-            let glass = a.store.settings.glass;
-            // Solid black when compact (the hardware-notch look); smoked frosted glass when open.
-            let tint = if glass { mix(BLACK, [0.05, 0.05, 0.06, 0.62], smooth(rev)) } else { BLACK };
+            // Expand stretch: while the width overshoots its target, the height gives a little
+            // (at most 3 %) and recovers with the same spring. Never with reduced motion.
+            let squash = if a.anim_ok && a.w.target > 1.0 { ((a.w.value - a.w.target) / a.w.target).clamp(0.0, 0.03) } else { 0.0 };
+            let h = h * (1.0 - squash);
             let floating = a.store.settings.floating;
+            let (tint, glass) = material(a, rev, floating);
+            let splits = [a.split[0].value.clamp(0.0, 1.3), a.split[1].value.clamp(0.0, 1.3)];
             // (the sign of the scale slot keys the shape cache on the style too)
-            if let Some(key) = g.shape_changed([x0, w, h, a.r.value, if floating { -a.scale } else { a.scale }], tint) {
-                if let Some(geo) = outline(g, a.scale, x0, w, h, a.r.value, floating).and_then(|o| o.cast::<ID2D1Geometry>().ok()) {
-                    if g.set_shape(&geo, tint, if glass { smooth(rev) } else { 0.0 }).is_ok() {
+            if let Some(key) = g.shape_changed([x0, w, h, a.r.value, if floating { -a.scale } else { a.scale }, splits[0], splits[1]], tint) {
+                if let Some(geo) = notch_shape(g, a.scale, x0, w, h, a.r.value, floating, splits) {
+                    if g.set_shape(&geo, tint, glass).is_ok() {
                         g.shape_applied(key);
                     }
                 }
             }
             if w > 1.0 && h > 1.0 {
+                edges(a, g, x0, w, h, rev, floating, glass);
                 let ca = (1.0 - rev * 2.5).clamp(0.0, 1.0) * a.cfade.value.clamp(0.0, 1.0);
                 if ca > 0.003 {
                     g.alpha.set(ca);
-                    g.blurred((1.0 - ca) * 6.0, || compact(a, g, x0, w, h));
+                    g.blurred((1.0 - ca) * 6.0 * blur_ok(a), || compact(a, g, x0, w, h));
                 }
                 let ea = ((rev - 0.22) / 0.78).clamp(0.0, 1.0);
                 if ea > 0.003 {
                     let e = smooth(ea);
                     let (tw, th) = a.page_size(a.page);
                     let l = CX - tw / 2.0;
-                    let base = g.push_xf(0.93 + 0.07 * e, CX, 0.0, 0.0, -10.0 * (1.0 - e));
+                    // content.in: content follows the shell, scale 0.92 → 1 and blur 8 → 0.
+                    let base = g.push_xf(0.92 + 0.08 * e, CX, 0.0, 0.0, -8.0 * (1.0 - e));
                     let mut ui = Ui { a, g, hits: &mut hits, live: a.expanded && ea > 0.6, clip: None, tip: None };
-                    g.blurred((1.0 - e) * 12.0, || {
+                    g.blurred((1.0 - e) * 8.0 * blur_ok(a), || {
                         g.alpha.set(e);
                         ui.header(l, tw);
                         let pf = a.pfade.value.clamp(0.0, 1.0);
@@ -291,11 +436,11 @@ pub fn draw(app: &mut App) -> bool {
                             let (pw, ph) = a.page_size(pp);
                             let live = std::mem::replace(&mut ui.live, false);
                             g.alpha.set(e * (1.0 - pf));
-                            scaled(g, 1.0 + 0.04 * pf, CX, TOP, || g.blurred(pf * 10.0, || ui.page(pp, CX - pw / 2.0, pw, ph)));
+                            scaled(g, 1.0 + 0.04 * pf, CX, TOP, || g.blurred(pf * 10.0 * blur_ok(a), || ui.page(pp, CX - pw / 2.0, pw, ph)));
                             ui.live = live;
                         }
                         g.alpha.set(e * pf);
-                        scaled(g, 0.96 + 0.04 * pf, CX, TOP, || g.blurred((1.0 - pf) * 10.0, || ui.page(a.page, l, tw, th)));
+                        scaled(g, 0.96 + 0.04 * pf, CX, TOP, || g.blurred((1.0 - pf) * 10.0 * blur_ok(a), || ui.page(a.page, l, tw, th)));
                         g.alpha.set(e);
                         ui.draw_tip();
                     });
@@ -470,11 +615,15 @@ fn compact(a: &App, g: &Gfx, x0: f32, w: f32, h: f32) {
     if let Some(p) = &a.peek {
         return peek(a, g, &p.kind, x0, w, h);
     }
-    let chips = a.chips();
-    // Secondary activities sit at the right edge; the primary uses what's left.
-    let x1 = x0 + w - chips.len() as f32 * CHIP_W;
-    for (i, c) in chips.iter().enumerate() {
-        chip(a, g, *c, x1 + i as f32 * CHIP_W + CHIP_W / 2.0 - 4.0, cy);
+    // Secondary activities live in the bubbles split off to the right (minimal presentation);
+    // their content fades in as they detach and out as they merge back.
+    let x1 = x0 + w;
+    for i in 0..2 {
+        let s = a.split[i].value;
+        if let (true, Some(l)) = (s > 0.05, a.bubble_live[i]) {
+            let (bx, by, _) = bubble(x1, h, i, s.min(1.0));
+            faded(g, ((s - 0.35) / 0.65).clamp(0.0, 1.0), || chip(a, g, l, bx, by));
+        }
     }
     privacy_dots(a, g, x0 + w, cy);
     if a.previewing() {
@@ -1213,6 +1362,19 @@ mod tests {
         assert_eq!(super::ago(now - 5 * 60_000, now), "5 min ago");
         assert_eq!(super::ago(now - 3 * 3_600_000, now), "3 h ago");
         assert_eq!(super::ago(now - 2 * 86_400_000, now), "2 d ago");
+    }
+
+    #[test]
+    fn bubbles_split_off_the_notch() {
+        let (x1, h) = (500.0, 30.0);
+        let (cx, cy, r) = super::bubble(x1, h, 0, 0.0);
+        assert!(cx + r <= x1, "tucked inside the notch before it splits");
+        assert_eq!(cy, h / 2.0);
+        assert!(r * 2.0 < h, "smaller than the notch, so it reads as detached");
+        let (c0, _, r0) = super::bubble(x1, h, 0, 1.0);
+        let (c1, _, r1) = super::bubble(x1, h, 1, 1.0);
+        assert!(c0 - r0 >= x1 + super::NECK, "the neck has pinched off once detached");
+        assert!(c1 - r1 > c0 + r0, "bubbles don't overlap");
     }
 
     #[test]

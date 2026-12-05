@@ -1027,6 +1027,32 @@ pub fn animations_enabled() -> bool {
     on.as_bool()
 }
 
+/// Windows high contrast theme is on (Settings → Accessibility → Contrast themes).
+pub fn high_contrast() -> bool {
+    let mut hc = HIGHCONTRASTW { cbSize: std::mem::size_of::<HIGHCONTRASTW>() as u32, ..Default::default() };
+    unsafe {
+        SystemParametersInfoW(SPI_GETHIGHCONTRAST, hc.cbSize, Some(&mut hc as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)).is_ok() && hc.dwFlags.contains(HCF_HIGHCONTRASTON)
+    }
+}
+
+/// Windows "Transparency effects" (Settings → Personalization → Colors). Off = opaque surfaces.
+pub fn transparency_enabled() -> bool {
+    let mut v = 1u32;
+    let mut size = 4u32;
+    unsafe {
+        let r = RegGetValueW(
+            HKEY_CURRENT_USER,
+            windows::core::w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+            windows::core::w!("EnableTransparency"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut v as *mut _ as *mut _),
+            Some(&mut size),
+        );
+        r != ERROR_SUCCESS || v != 0
+    }
+}
+
 // ---------------- displays ----------------
 
 /// Monitors with the primary first, then Windows' enumeration order.

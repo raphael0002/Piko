@@ -67,6 +67,8 @@ const T_NOTE_SAVE: usize = 22;
 const T_CONFIRM: usize = 23;
 /// Developer page: refresh the listening servers while it's open.
 const T_SERVERS: usize = 24;
+/// Collapse: how long content gets to leave before the shell follows (reference: ~90–120 ms).
+const SHELL_DELAY: std::time::Duration = std::time::Duration::from_millis(90);
 /// Media key reserved for the lyrics preview (never produced by a real session).
 const DEMO_KEY: u64 = 0x15_1e7_de30;
 
@@ -817,6 +819,17 @@ pub struct App {
     game_auto_on: bool,
     /// Battery saver is on (decorative motion pauses).
     pub saver: bool,
+    /// Windows accessibility: high contrast (solid border, no glass) and transparency effects.
+    pub high_contrast: bool,
+    pub transparency: bool,
+    /// Closing: the shell waits until this instant for the content to leave first.
+    hold_shell: Option<Instant>,
+    /// Minimal presentation: up to two activities split off the notch as bubbles. How far each
+    /// has split (0 inside the notch, 1 detached) and what it shows (kept while it merges back).
+    pub split: [Spring; 2],
+    pub bubble_live: [Option<Live>; 2],
+    /// Open on this page (a bubble was clicked) instead of the primary activity's.
+    expand_to: Option<Page>,
     /// System monitor sampling interval asked of the sampler thread (0 = stopped).
     sampler_ms: u32,
     /// App icons already requested (so a re-render doesn't ask again).
@@ -904,7 +917,7 @@ impl App {
         let scale = monitor_scale(mon);
         let gfx = Gfx::new(hwnd, (MAX_W * scale).ceil() as u32, (MAX_H * scale).ceil() as u32)?;
         let store = Store::load();
-        anim::set_profile(store.settings.motion);
+        anim::set_profile(if sys::animations_enabled() { store.settings.motion } else { 3 });
         let page = Page::from_id(&store.last_page).unwrap_or(Page::Media);
         let mut a = Self {
             hwnd,
@@ -1036,6 +1049,12 @@ impl App {
             game: false,
             game_auto_on: false,
             saver: sys::battery_saver(),
+            high_contrast: sys::high_contrast(),
+            transparency: sys::transparency_enabled(),
+            hold_shell: None,
+            split: [Spring::new(0.0, 0.002), Spring::new(0.0, 0.002)],
+            bubble_live: [None, None],
+            expand_to: None,
             sampler_ms: 0,
             icon_req: Default::default(),
             mix_at: Instant::now(),
@@ -1222,10 +1241,19 @@ impl App {
         self.media.as_ref().is_some_and(|m| m.playing)
     }
 
+    /// Windows' "Animation effects" off means Reduced, whatever the profile.
+    fn apply_motion(&mut self) {
+        let os = sys::animations_enabled();
+        anim::set_profile(if os { self.store.settings.motion } else { 3 });
+        self.anim_ok = os && self.store.settings.motion != 3;
+    }
+
     pub fn target(&self) -> (f32, f32, f32) {
         if self.expanded {
             let (w, h) = self.page_size(self.page);
-            (w, h, 34.0)
+            // Open corners stop being a capsule (reference: 20–28 DIP); cards inside use 14,
+            // concentric at a 14 DIP inset.
+            (w, h, 28.0)
         } else {
             let (w, h) = self.compact_size();
             (w, h, h / 2.0)
@@ -1513,15 +1541,29 @@ impl App {
         let (pw, ph) = if self.expanded {
             (anim::EXPAND_W, anim::EXPAND)
         } else if self.inside && self.peek.is_none() && growing {
-            (anim::LIFT, anim::LIFT)
+            (anim::HOVER, anim::HOVER)
         } else if self.peek.is_some() && growing {
-            (anim::PEEK, anim::PEEK)
+            (anim::ALERT, anim::ALERT)
         } else {
             (anim::COLLAPSE, anim::COLLAPSE)
         };
-        self.w.to(tw, pw);
-        self.h.to(th, ph);
-        self.r.to(tr, ph);
+        // Bubbles: secondary activities split off with the alert spring, merge back without bounce.
+        let chips = self.chips();
+        for i in 0..2 {
+            match chips.get(i) {
+                Some(l) => {
+                    self.bubble_live[i] = Some(*l);
+                    self.split[i].to(1.0, anim::ALERT);
+                }
+                None => self.split[i].to(0.0, anim::COLLAPSE),
+            }
+        }
+        // While closing, the shell holds until the content has started to leave.
+        if self.hold_shell.is_none() {
+            self.w.to(tw, pw);
+            self.h.to(th, ph);
+            self.r.to(tr, ph);
+        }
         let id = self.compact_identity();
         if id != self.compact_id {
             self.compact_id = id;
@@ -1539,10 +1581,10 @@ impl App {
             self.tab_x.to(ti, anim::BOUNCY);
         }
         self.play_morph.to(if self.playing() { 1.0 } else { 0.0 }, anim::SNAPPY);
+        // Reduced motion still moves (critically damped, see anim::profiled); only the
+        // decorative pop of a changed activity is skipped.
         if !self.anim_ok {
-            for s in [&mut self.w, &mut self.h, &mut self.r, &mut self.reveal, &mut self.cfade, &mut self.pfade, &mut self.tab_x, &mut self.pop] {
-                s.snap(s.target);
-            }
+            self.pop.snap(1.0);
         }
         self.update_region(false);
         self.update_tick();
@@ -1559,12 +1601,14 @@ impl App {
         };
         let w = (w + FLARE * 2.0 + 2.0).min(MAX_W);
         let h = (h + 1.0).min(MAX_H);
+        // Bubbles extend the region to the right only (never a dead strip on the left).
+        let ext = self.bubble_extent(exact);
         let s = self.scale;
-        let rect = (((CX - w / 2.0) * s).floor() as i32, 0, ((CX + w / 2.0) * s).ceil() as i32, (h * s).ceil() as i32);
+        let rect = (((CX - w / 2.0) * s).floor() as i32, 0, ((CX + w / 2.0 + ext).min(MAX_W) * s).ceil() as i32, (h * s).ceil() as i32);
         if rect == self.region {
             return;
         }
-        let grows = rect.0 < self.region.0 || rect.3 > self.region.3;
+        let grows = rect.0 < self.region.0 || rect.2 > self.region.2 || rect.3 > self.region.3;
         if !exact && !grows && self.region.2 > 0 {
             return; // keep the bigger region until the animation settles
         }
@@ -1577,21 +1621,50 @@ impl App {
 
     pub fn shape_rect(&self) -> [f32; 4] {
         let w = self.w.value;
-        [CX - w / 2.0 - FLARE + self.wobble.value, 0.0, w + FLARE * 2.0, self.h.value]
+        [CX - w / 2.0 - FLARE + self.wobble.value, 0.0, w + FLARE * 2.0 + self.bubble_extent(false), self.h.value]
+    }
+
+    /// How far the bubbles reach right of the notch: where they're going (`settled`) or the
+    /// larger of that and where they are now.
+    pub fn bubble_extent(&self, settled: bool) -> f32 {
+        let h = if settled { self.h.target } else { self.h.value.max(self.h.target) };
+        let x1 = 0.0;
+        (0..2)
+            .map(|i| {
+                let s = if settled { self.split[i].target } else { self.split[i].value.max(self.split[i].target) };
+                if s < 0.01 {
+                    return 0.0;
+                }
+                let (cx, _, r) = crate::ui::bubble(x1, h, i, s.max(0.0));
+                (cx + r + 2.0).max(0.0)
+            })
+            .fold(0.0, f32::max)
+    }
+
+    /// Which bubble (if any) is at x (DIPs in the window), for a click on the closed notch.
+    fn bubble_at(&self, x: f32) -> Option<usize> {
+        let x1 = CX + self.w.value / 2.0 + self.wobble.value;
+        (0..2).find(|&i| {
+            let s = self.split[i].value;
+            let (cx, _, r) = crate::ui::bubble(x1, self.h.value, i, s);
+            s > 0.6 && (x - cx).abs() <= r + 3.0
+        })
     }
 
     // ---------------- frame loop ----------------
 
-    fn springs(&mut self) -> [&mut Spring; 16] {
+    fn springs(&mut self) -> [&mut Spring; 18] {
+        let [s0, s1] = &mut self.split;
         [
             &mut self.w, &mut self.h, &mut self.r, &mut self.reveal, &mut self.cfade, &mut self.pfade, &mut self.level,
             &mut self.wobble, &mut self.lscroll, &mut self.tab_x, &mut self.pop, &mut self.play_morph, &mut self.blink,
-            &mut self.zfloat, &mut self.shelf_x, &mut self.shots_x,
+            &mut self.zfloat, &mut self.shelf_x, &mut self.shots_x, s0, s1,
         ]
     }
 
     pub fn needs_frame(&mut self) -> bool {
         self.dirty
+            || self.hold_shell.is_some()
             || self.springs().iter().any(|s| !s.settled())
             || self.scrolls.values().any(|s| !s.settled())
             || self.fx.values().any(|f| !f.hover.settled() || !f.press.settled())
@@ -1657,6 +1730,10 @@ impl App {
     }
 
     pub fn frame(&mut self) {
+        if self.hold_shell.is_some_and(|t| Instant::now() >= t) {
+            self.hold_shell = None;
+            self.retarget();
+        }
         if tracing() {
             let r = self.frame_reasons();
             trace_slow(0xFFFE, r, 0.0);
@@ -1786,8 +1863,11 @@ impl App {
         if self.expanded || self.hidden {
             return;
         }
-        // Open where the eye already is: the peek's page, else the primary live activity's.
-        if let Some(p) = &self.peek {
+        // Open where the eye already is: a clicked bubble, the peek's page, else the primary
+        // live activity's.
+        if let Some(p) = self.expand_to.take() {
+            self.page = p;
+        } else if let Some(p) = &self.peek {
             if let Some(to) = peek_page(&p.kind) {
                 self.page = to;
             }
@@ -1796,6 +1876,7 @@ impl App {
         }
         self.peek = None;
         self.expanded = true;
+        self.hold_shell = None;
         self.reveal.to(1.0, anim::REVEAL);
         self.pfade.snap(1.0);
         self.prev_page = None;
@@ -1830,7 +1911,9 @@ impl App {
         self.press = None;
         self.hot = None;
         self.confirm = None;
-        self.reveal.to(0.0, anim::FADE);
+        // Content out first (content.out), then the shell (released in `frame`).
+        self.reveal.to(0.0, anim::CONTENT_OUT);
+        self.hold_shell = Some(Instant::now() + SHELL_DELAY);
         self.page_closed(self.page);
         self.retarget();
         self.next_queued();
@@ -3122,8 +3205,7 @@ impl App {
         self.refresh_calendar(false);
         self.sync_nearby();
         sys::set_tray_icon(self.hwnd, self.store.settings.tray_icon);
-        anim::set_profile(self.store.settings.motion);
-        self.anim_ok = sys::animations_enabled() && self.store.settings.motion != 3;
+        self.apply_motion();
         self.sync_sampler();
         self.place();
         self.check_fullscreen();
@@ -3156,6 +3238,12 @@ impl App {
             }
             WM_LBUTTONDOWN => {
                 if !self.expanded {
+                    // A bubble opens its own activity's page.
+                    if let Some(p) = self.bubble_at(x).and_then(|i| self.bubble_live[i]).map(|l| l.page().unwrap_or(self.run_page())) {
+                        self.peek = None;
+                        self.page = p;
+                        self.expand_to = Some(p);
+                    }
                     self.expand();
                     return Some(LRESULT(0));
                 }
@@ -3646,8 +3734,11 @@ impl App {
                 self.react(crate::face::Expr::Dizzy, 2200); // the screens moved: whoa
             }
             WM_SETTINGCHANGE => {
-                self.anim_ok = sys::animations_enabled() && self.store.settings.motion != 3;
+                self.apply_motion();
+                self.high_contrast = sys::high_contrast();
+                self.transparency = sys::transparency_enabled();
                 self.update_tick();
+                self.dirty = true;
             }
             WM_APP_MEDIA => {
                 let snap = *unsafe { take::<Option<Snap>>(lp) };
@@ -4485,6 +4576,35 @@ mod tests {
         a.strip_scroll(-1e6);
         assert_eq!(a.shelf_x.target, 0.0);
         a.store.shelf.clear();
+
+        // Minimal presentation: a second activity splits off as a bubble beside the closed
+        // notch, the click region grows to the right to cover it (never to the left), a click
+        // on it opens its page, and it merges back when the notch opens.
+        a.collapse();
+        a.runs.clear(); // the Packages page started a real WinGet check above
+        settle(&mut a);
+        let before = a.region;
+        a.focus.toggle(&a.store.focus.clone(), now_ms());
+        a.stopwatch.toggle(Instant::now());
+        a.retarget();
+        settle(&mut a);
+        assert_eq!(a.chips(), vec![Live::Stopwatch]);
+        assert!(a.split[0].value > 0.99, "bubble detached");
+        assert!(a.region.2 > before.2 + (a.h.value * a.scale) as i32, "region covers the bubble: {:?} vs {before:?}", a.region);
+        let pill_left = ((CX - a.w.target / 2.0 - FLARE - 1.0) * a.scale).floor() as i32;
+        assert!(a.region.0 >= pill_left - 1, "no dead strip left of the notch: {:?} vs {pill_left}", a.region);
+        let x1 = CX + a.w.value / 2.0;
+        let (bx, _, _) = crate::ui::bubble(x1, a.h.value, 0, 1.0);
+        assert_eq!(a.bubble_at(bx), Some(0));
+        assert_eq!(a.bubble_at(CX), None);
+        a.expand_to = Some(Page::Focus);
+        a.expand();
+        assert_eq!(a.page, Page::Focus);
+        assert!(a.chips().is_empty() && a.split[0].target == 0.0, "bubbles merge back when open");
+        a.collapse();
+        a.focus.reset();
+        a.stopwatch.reset();
+        a.expand(); // the media check below draws the open notch
 
         // Render a frame with all three filled ribbons and the radial brush at the playhead.
         assert!(a.preview_lyrics());
