@@ -544,6 +544,9 @@ pub struct DockCfg {
     /// Minimized windows get a live thumbnail of their own at the end of the dock instead of going
     /// into their app's icon (Muelle's "show minimized windows").
     pub show_minimized: bool,
+    /// With a dock on every display, each shows only the windows on its own display (pins stay on
+    /// all of them), as Muelle's "dock apps: this display".
+    pub per_display: bool,
     pub recent: Vec<String>,
 }
 
@@ -610,6 +613,7 @@ impl Default for DockCfg {
             smart_hide: false,
             show_recents: false,
             show_minimized: false,
+            per_display: false,
             recent: Vec::new(),
         }
     }

@@ -1248,14 +1248,30 @@ pub fn rebuild(a: &mut App) {
     let cfg = &a.store.dock;
     let names = &a.apps;
     let Some(ds) = a.dock.as_mut() else { return };
-    let slots = compute_slots(ds, cfg, names, &badges);
-    let live: HashSet<&str> = slots.iter().map(|s| s.key.as_str()).collect();
+    // One row for every dock, or, with "each display's own windows", one per dock from the windows
+    // on its display.
+    let rows: Vec<Vec<Slot>> = if cfg.mode == 2 && cfg.per_display && ds.wins.len() > 1 {
+        let all = std::mem::take(&mut ds.running);
+        let mons: Vec<HMONITOR> = ds.wins.iter().map(|d| d.mon).collect();
+        let rows = mons
+            .iter()
+            .map(|m| {
+                ds.running = all.iter().filter(|w| unsafe { MonitorFromWindow(w.hwnd, MONITOR_DEFAULTTONEAREST) } == *m).cloned().collect();
+                compute_slots(ds, cfg, names, &badges)
+            })
+            .collect();
+        ds.running = all;
+        rows
+    } else {
+        vec![compute_slots(ds, cfg, names, &badges); ds.wins.len().max(1)]
+    };
+    let live: HashSet<String> = rows.iter().flatten().map(|s| s.key.clone()).collect();
     ds.attention.retain(|k| live.contains(k.as_str()));
     if ds.focus.as_ref().is_some_and(|f| !live.contains(f.1.as_str())) {
         ds.focus = None;
     }
-    for d in &mut ds.wins {
-        apply_slots(d, slots.clone());
+    for (d, slots) in ds.wins.iter_mut().zip(rows) {
+        apply_slots(d, slots);
     }
     // Live tiles redraw every half minute (the clock's hands, the date at midnight).
     if let Some(d) = ds.wins.first().filter(|d| d.slots.iter().any(|s| matches!(s.live, 1 | 2))) {
@@ -3536,7 +3552,18 @@ pub fn dodge(a: &mut App) {
     let cfg = a.store.dock.clone();
     let on = cfg.on && cfg.dodge && !cfg.autohide;
     let fg = unsafe { GetForegroundWindow() };
-    dodge_hooks(on || genie_on(a), fg);
+    dodge_hooks(on || genie_on(a) || (cfg.per_display && cfg.mode == 2), fg);
+    // "Each display's own windows": a window dragged to another display moves to that dock.
+    if cfg.per_display && cfg.mode == 2 {
+        thread_local! {
+            static WHERE: std::cell::Cell<(isize, isize)> = const { std::cell::Cell::new((0, 0)) };
+        }
+        let now = (fg.0 as isize, unsafe { MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) }.0 as isize);
+        let was = WHERE.replace(now);
+        if was.0 == now.0 && was.1 != now.1 {
+            refresh(a);
+        }
+    }
     // Smart hide: also when the window in front merely reaches over the shelf.
     let covered = |d: &Dock| cfg.smart_hide && crate::sys::covers(d.mon, fg, d.hwnd, d.shelf_screen());
     let wants: Vec<bool> = a.dock.as_ref().map(|ds| ds.wins.iter().map(|d| on && (crate::sys::maximized_on(d.mon, fg, d.hwnd) || covered(d))).collect()).unwrap_or_default();

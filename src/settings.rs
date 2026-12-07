@@ -151,6 +151,7 @@ pub enum Key {
     DockGenieSpeed,
     DockRecents,
     DockShowMin,
+    DockPerDisplay,
     DockMiddle,
     DockMagStyle,
     DockSmoothing,
@@ -877,6 +878,9 @@ fn rows(a: &App, page: u8) -> Vec<Row> {
                 if d.mode == 0 {
                     v.push(Popup(Key::DockDisplay, "Show on"));
                 }
+                if d.mode == 2 {
+                    v.push(Toggle(Key::DockPerDisplay, "Each display's own windows", "A dock shows the open apps on its display; pinned apps stay on every dock"));
+                }
             }
             v.push(Head("Behaviour"));
             v.push(Seg(Key::DockAutohide, "Hide automatically", if d.autohide { "Point at the edge to show it" } else if d.dodge && d.smart_hide { "While the app in front covers it; point at the edge to show it" } else if d.dodge { "While the app in front is maximized; point at the edge to show it" } else { "" }));
@@ -1132,6 +1136,7 @@ fn keywords(k: Key) -> &'static str {
         Key::DockGenie | Key::DockGenieSpeed => "genie minimize minimise restore window animation effect suck lamp magic",
         Key::DockRecents => "recent apps closed recently used history",
         Key::DockShowMin => "minimized minimised windows thumbnails right section",
+        Key::DockPerDisplay => "monitor display screen each own windows apps multiple",
         Key::DockMiddle => "middle click wheel button close new window",
         Key::DockMagStyle => "magnification style wave hop lens smooth zoom",
         Key::DockSmoothing => "pointer smoothing trackpad jitter mouse",
@@ -1202,6 +1207,7 @@ fn flag(a: &mut App, k: Key) -> Option<&mut bool> {
         Key::DockGenie => &mut s.dock.genie,
         Key::DockRecents => &mut s.dock.show_recents,
         Key::DockShowMin => &mut s.dock.show_minimized,
+        Key::DockPerDisplay => &mut s.dock.per_display,
         _ => return None,
     })
 }
@@ -1867,7 +1873,7 @@ fn dock_key(k: Key) -> bool {
     matches!(
         k,
         Key::DockOn | Key::DockEdge | Key::DockDisplay | Key::DockMode | Key::DockTheme | Key::DockTile | Key::DockMagnify | Key::DockMax | Key::DockGlass | Key::DockDots | Key::DockLabels | Key::DockBadges | Key::DockOnlyRunning | Key::DockDimMin | Key::DockAutohide | Key::DockReveal | Key::DockHideFs | Key::DockBounceLaunch | Key::DockFront | Key::DockHotkey | Key::DockReset | Key::DockThemeCopy
-            | Key::DockPreviews | Key::DockBounceAttn | Key::DockHideStyle | Key::DockMiddle | Key::DockMagStyle | Key::DockSmoothing | Key::DockBounceCount | Key::DockBounceStyle | Key::DockMotion | Key::DockPack | Key::DockProfile | Key::DockWave | Key::DockLift | Key::DockMagSpeed | Key::DockSpeed | Key::DockBounceHeight | Key::DockIconsReset | Key::DockProfileNew | Key::DockProfileDelete | Key::DockResetLook | Key::DockResetMotion | Key::DockAlong | Key::DockGap | Key::DockSpacing | Key::DockIcon | Key::DockGenie | Key::DockGenieSpeed | Key::DockRecents | Key::DockShowMin
+            | Key::DockPreviews | Key::DockBounceAttn | Key::DockHideStyle | Key::DockMiddle | Key::DockMagStyle | Key::DockSmoothing | Key::DockBounceCount | Key::DockBounceStyle | Key::DockMotion | Key::DockPack | Key::DockProfile | Key::DockWave | Key::DockLift | Key::DockMagSpeed | Key::DockSpeed | Key::DockBounceHeight | Key::DockIconsReset | Key::DockProfileNew | Key::DockProfileDelete | Key::DockResetLook | Key::DockResetMotion | Key::DockAlong | Key::DockGap | Key::DockSpacing | Key::DockIcon | Key::DockGenie | Key::DockGenieSpeed | Key::DockRecents | Key::DockShowMin | Key::DockPerDisplay
     )
 }
 
