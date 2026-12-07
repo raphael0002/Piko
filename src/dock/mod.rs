@@ -76,6 +76,9 @@ const TASKBAR_MS: u32 = 2_000;
 const T_RESCAN: usize = 9;
 /// Polls whether the Alt+Tab switcher is still open (it says nothing when it closes).
 const T_SWITCH: usize = 10;
+/// Copies the window in front for its close animation (`flight::face`).
+const T_FACE: usize = 11;
+const FACE_EVERY_MS: u32 = 2500;
 /// Hold this long on an open app for its window previews.
 const PREVIEW_MS: u32 = 600;
 
@@ -144,13 +147,19 @@ fn motion_timing(profile: u8, speed: f32, duration: f32, bounce: f32) -> (f32, f
 fn grow(cfg: &DockCfg) -> (f32, f32) {
     if cfg.mag_style == 2 {
         sp(0.30 / cfg.mag_speed, 0.35)
+    } else if cfg.mag_style == 4 {
+        sp_still(ELASTIC_SECS / cfg.mag_speed)
     } else {
         sp_still(0.16 / cfg.mag_speed)
     }
 }
 fn shrink(cfg: &DockCfg) -> (f32, f32) {
-    sp_still(0.24 / cfg.mag_speed)
+    sp_still(if cfg.mag_style == 4 { ELASTIC_SECS } else { 0.24 } / cfg.mag_speed)
 }
+
+/// Muelle's magnification spring, the same both ways: critically damped at ω = 28 rad/s, which is
+/// a SwiftUI duration of 2π / 28.
+const ELASTIC_SECS: f32 = std::f32::consts::TAU / 28.0;
 
 /// Pointer smoothing time constants (s): off, light, strong.
 fn smooth_tau(smoothing: u8) -> f32 {
@@ -537,6 +546,8 @@ pub struct Docks {
     jump: Vec<jumplist::Task>,
     /// Genie flights in the air (one at a time; see `flight`).
     flights: Vec<flight::Flight>,
+    /// Windows' close animations Perch plays for calmed windows (`flight::closed`).
+    closings: Vec<flight::Closing>,
     /// Alt+Tab is open: a hidden dock is up to show the open apps until it closes.
     switching: bool,
     /// The selection Alt+Tab is on, worked out from the keys (see `Follow`).
@@ -650,7 +661,7 @@ impl Dock {
 
 impl Docks {
     fn new() -> Self {
-        Self { wins: Vec::new(), running: Vec::new(), ids: HashMap::new(), order: Vec::new(), expanded: HashMap::new(), attention: HashSet::new(), bin_full: None, user_hidden: false, focus: None, shellhook: 0, job: None, tk: theme::APPLE, pack: None, preview: None, jump: Vec::new(), flights: Vec::new(), switching: false, follow: None, last_front: HWND::default() }
+        Self { wins: Vec::new(), running: Vec::new(), ids: HashMap::new(), order: Vec::new(), expanded: HashMap::new(), attention: HashSet::new(), bin_full: None, user_hidden: false, focus: None, shellhook: 0, job: None, tk: theme::APPLE, pack: None, preview: None, jump: Vec::new(), flights: Vec::new(), closings: Vec::new(), switching: false, follow: None, last_front: HWND::default() }
     }
 
     fn win_of(&self, hwnd: HWND) -> Option<usize> {
@@ -1227,7 +1238,12 @@ fn refresh_without(a: &mut App, gone: Option<HWND>) {
     // and where each one is gets noted (a minimizing window no longer says).
     let hwnds: Vec<HWND> = ds.running.iter().map(|w| w.hwnd).collect();
     if genie {
-        flight::calm(&hwnds);
+        if flight::calm(&hwnds) {
+            // Windows only just shown keep their open animation; they are calmed in a moment.
+            if let Some(d) = ds.wins.first() {
+                rescan_soon_hwnd(d.hwnd);
+            }
+        }
         hwnds.iter().for_each(|h| flight::remember(*h));
         flight::prune();
     } else {
@@ -1710,7 +1726,7 @@ fn request_icons(a: &mut App) {
 // ---------------- frame ----------------
 
 pub fn needs_frame(a: &App) -> bool {
-    a.dock.as_ref().is_some_and(|ds| !ds.flights.is_empty() || ds.wins.iter().any(|d| d.needs_frame()))
+    a.dock.as_ref().is_some_and(|ds| !ds.flights.is_empty() || !ds.closings.is_empty() || ds.wins.iter().any(|d| d.needs_frame()))
 }
 
 pub fn frame(a: &mut App) {
@@ -2262,6 +2278,7 @@ fn on_msg(a: &mut App, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<L
                 }
                 T_HIDE if !d.tracking && d.drag.is_none() && ds.focus.is_none() && !ds.switching => reveal(d, false, cfg.slide),
                 T_SWITCH => switcher(a),
+                T_FACE => face_tick(a, hwnd),
                 T_LAUNCH => {
                     for f in d.fx.values_mut() {
                         if let Some(b) = f.bounce.as_mut().filter(|b| b.cycles == u32::MAX) {
@@ -3062,6 +3079,36 @@ pub fn restore_start(a: &mut App, h: HWND) {
     }
 }
 
+/// Copies the window in front for its close animation, then again in a while (only if the user
+/// did something meanwhile; see `flight::face`).
+fn face_tick(a: &mut App, hwnd: HWND) {
+    if genie_on(a) {
+        flight::face(unsafe { GetForegroundWindow() }, false);
+        unsafe { SetTimer(Some(hwnd), T_FACE, FACE_EVERY_MS, None) };
+    }
+}
+
+/// A window of the app in front was hidden: closed, most likely. Perch plays its close animation
+/// (it is calmed, so Windows doesn't), under the dock on its display.
+fn window_hidden(a: &mut App, h: HWND) {
+    let anim = genie_on(a);
+    let c = &a.store.dock;
+    // Windows' own close takes ~0.2 s; the motion speed re-times it like every dock animation.
+    let seconds = (0.2 / c.motion_speed.max(0.25)).clamp(0.08, 0.6);
+    let Some(ds) = a.dock.as_mut() else {
+        flight::uncalm(h);
+        return;
+    };
+    if ds.flights.iter().any(|f| f.hwnd == h) {
+        return;
+    }
+    let mon = unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) };
+    let behind = ds.wins.iter().find(|d| d.mon == mon).or(ds.wins.first()).map(|d| d.hwnd);
+    if let Some(c) = flight::closed(h, behind, seconds).filter(|_| anim) {
+        ds.closings.push(c);
+    }
+}
+
 /// An app's taskbar progress bar changed: the docks redraw.
 pub fn progress_changed(a: &mut App) {
     taskband::painted();
@@ -3073,6 +3120,8 @@ pub fn progress_changed(a: &mut App) {
 /// Advances the genie. The compositor flies the strips; only the ends are handled here.
 fn step_flights(a: &mut App) {
     let Some(ds) = a.dock.as_mut() else { return };
+    let now = Instant::now();
+    ds.closings.retain(|c| c.step(now));
     if ds.flights.is_empty() {
         return;
     }
@@ -3625,6 +3674,22 @@ pub const WM_DOCK_DODGE: u32 = WM_APP + 93;
 static DODGE_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 unsafe extern "system" fn dodge_event(_: HWINEVENTHOOK, event: u32, hwnd: HWND, id_object: i32, id_child: i32, _: u32, _: u32) {
+    // The foreground app's own (see `dodge_hooks`): copies for the close animation, and closes.
+    match event {
+        // A mouse press may be on the close button; a move ends somewhere new.
+        EVENT_SYSTEM_CAPTURESTART | EVENT_SYSTEM_MOVESIZEEND => {
+            flight::face(unsafe { GetForegroundWindow() }, true);
+            return;
+        }
+        EVENT_SYSTEM_CAPTUREEND | EVENT_SYSTEM_MOVESIZESTART | EVENT_OBJECT_SHOW | EVENT_OBJECT_DESTROY => return,
+        EVENT_OBJECT_HIDE => {
+            if id_object == OBJID_WINDOW.0 && id_child == 0 && crate::with_app_pub(|a| window_hidden(a, hwnd)).is_none() {
+                flight::uncalm(hwnd);
+            }
+            return;
+        }
+        _ => {}
+    }
     if event == EVENT_SYSTEM_MINIMIZESTART {
         // The genie, right here when the App is free: the window has already vanished, and every
         // millisecond until its stand-in shows is a flash of the desktop.
@@ -3648,8 +3713,8 @@ unsafe extern "system" fn dodge_event(_: HWINEVENTHOOK, event: u32, hwnd: HWND, 
 }
 
 thread_local! {
-    /// (minimize hook, location hook, the process it watches).
-    static DODGE_HOOKS: std::cell::Cell<(isize, isize, u32)> = const { std::cell::Cell::new((0, 0, 0)) };
+    /// (minimize hook, the foreground process's location, hide and mouse-capture hooks, that process).
+    static DODGE_HOOKS: std::cell::Cell<(isize, [isize; 3], u32)> = const { std::cell::Cell::new((0, [0; 3], 0)) };
 }
 
 /// Hooks for `dodge` and the genie: minimize everywhere (rare), and moves only in the foreground
@@ -3664,8 +3729,8 @@ fn dodge_hooks(on: bool, fg: HWND) {
     let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
     if !on {
         unhook(min);
-        unhook(loc);
-        DODGE_HOOKS.set((0, 0, 0));
+        loc.into_iter().for_each(unhook);
+        DODGE_HOOKS.set((0, [0; 3], 0));
         return;
     }
     if min == 0 {
@@ -3674,8 +3739,15 @@ fn dodge_hooks(on: bool, fg: HWND) {
     let mut p = 0u32;
     unsafe { GetWindowThreadProcessId(fg, Some(&mut p)) };
     if p != pid {
-        unhook(loc);
-        loc = if p == 0 { 0 } else { unsafe { SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, None, Some(dodge_event), p, 0, flags) }.0 as isize };
+        loc.into_iter().for_each(unhook);
+        let hook = |from: u32, to: u32| if p == 0 { 0 } else { unsafe { SetWinEventHook(from, to, None, Some(dodge_event), p, 0, flags) }.0 as isize };
+        loc = [
+            hook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE),
+            // Hidden (closing) windows, for the close animation; mouse presses and the end of a
+            // move, to copy the window for it.
+            hook(EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE),
+            hook(EVENT_SYSTEM_CAPTURESTART, EVENT_SYSTEM_MOVESIZEEND),
+        ];
         pid = p;
     }
     DODGE_HOOKS.set((min, loc, pid));
@@ -3688,6 +3760,17 @@ pub fn dodge(a: &mut App) {
     let on = cfg.on && cfg.dodge && !cfg.autohide;
     let fg = unsafe { GetForegroundWindow() };
     dodge_hooks(on || genie_on(a) || (cfg.per_display && cfg.mode == 2), fg);
+    {
+        // A new window in front: copy it for its close animation once it has painted.
+        thread_local! {
+            static FRONT: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+        }
+        if FRONT.replace(fg.0 as isize) != fg.0 as isize && genie_on(a) {
+            if let Some(d) = a.dock.as_ref().and_then(|ds| ds.wins.first()) {
+                unsafe { SetTimer(Some(d.hwnd), T_FACE, 300, None) };
+            }
+        }
+    }
     // "Each display's own windows": a window dragged to another display moves to that dock.
     if cfg.per_display && cfg.mode == 2 {
         thread_local! {

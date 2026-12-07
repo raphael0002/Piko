@@ -558,8 +558,14 @@ pub struct DockCfg {
     /// settings saved before it, so those docks get it once.
     #[serde(default)]
     pub muelle_look: bool,
+    /// Which of Muelle's later settings the dock has had (`MUELLE_REV`).
+    #[serde(default)]
+    pub muelle_rev: u8,
     pub recent: Vec<String>,
 }
+
+/// Muelle settings revision: docks that moved to its look before its motion was added get that once.
+const MUELLE_REV: u8 = 1;
 
 /// How much of its cell an icon fills by default (the Mac's proportion).
 pub const ICON_FILL: f32 = 0.86;
@@ -630,6 +636,7 @@ impl Default for DockCfg {
             show_downloads: false,
             downloads_item: None,
             muelle_look: false,
+            muelle_rev: 0,
             recent: Vec::new(),
         };
         c.use_muelle_look();
@@ -763,12 +770,23 @@ impl DockCfg {
         self.spacing = 48.0 + 12.0 - self.icon / ICON_FILL;
         (self.max, self.wave, self.mag_style, self.magnify) = (77.0, 3.0, 4, true);
         self.muelle_look = true;
+        self.use_muelle_motion();
+    }
+
+    /// Muelle's motion: icons bounce half their height; auto-hide slides at its "Fast" speed
+    /// (ω = 36 rad/s, ~0.18 s; Perch's slide takes 0.3 s at 1.0).
+    fn use_muelle_motion(&mut self) {
+        self.bounce_height = 0.5;
+        self.slide = 0.6;
+        self.muelle_rev = MUELLE_REV;
     }
 
     /// Values from a hand-edited or older file pulled into their ranges.
     pub fn clamp(&mut self) {
         if !self.muelle_look {
             self.use_muelle_look();
+        } else if self.muelle_rev < MUELLE_REV {
+            self.use_muelle_motion();
         }
         // The first dock's untouched defaults (56 / 112 / 0.33) → the Mac proportions.
         if (self.tile, self.max, self.radius) == (56.0, 112.0, 0.33) {
@@ -1484,6 +1502,10 @@ mod tests {
         old.set_theme("Apple");
         old.clamp();
         assert_eq!(old.theme, "Apple", "only once: a theme chosen later stays");
+        assert_eq!((old.bounce_height, old.slide), (0.5, 0.6), "Muelle's motion too");
+        let mut earlier: DockCfg = serde_json::from_str(r#"{"muelle_look": true, "theme": "Apple", "slide": 1.0}"#).unwrap();
+        earlier.clamp();
+        assert_eq!((earlier.theme.as_str(), earlier.slide, earlier.muelle_rev), ("Apple", 0.6, MUELLE_REV), "a dock from before the motion gets only that");
         let j = serde_json::to_string(&DockItem { id: 1, kind: DockKind::RecycleBin, label: None }).unwrap();
         assert!(j.contains("recycle_bin"), "{j}");
     }

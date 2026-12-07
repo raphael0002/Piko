@@ -611,6 +611,17 @@ impl Gfx {
         unsafe { self.dc().PopLayer() };
     }
 
+    /// Makes everything already drawn inside `g` transparent again (what is under the content layer
+    /// shows: a shadow drawn first stays outside the glass it belongs to).
+    pub fn clear_geom(&self, g: &ID2D1PathGeometry) {
+        let dc = self.dc();
+        unsafe {
+            dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+            dc.FillGeometry(g, self.paint([0.0; 4]), None);
+            dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+        }
+    }
+
     pub fn fill_geom(&self, g: &ID2D1PathGeometry, c: Rgba) {
         unsafe { self.dc().FillGeometry(g, self.paint(c), None) };
     }

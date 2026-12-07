@@ -91,6 +91,11 @@ pub fn draw(d: &Dock, cfg: &DockCfg, tk: &Tokens, thumbs: &HashMap<u64, Image>, 
             g.alpha.set(1.0);
         }
         if let Some(body) = super::rrect_path(g, 1.0, sr[0], sr[1], sr[2], sr[3], radius) {
+            if lk.glass > 0.0 {
+                // The shadow is the glass's, under it: it must not darken the glass itself (Muelle's
+                // sits under an opaque blurred backdrop, so it only ever shows outside).
+                g.clear_geom(&body);
+            }
             g.fill_geom(&body, [lk.tint[0], lk.tint[1], lk.tint[2], lk.tint[3] * shown]);
             if tk.sheen > 0.0 && !st.high_contrast {
                 // Light falling on the glass from above, gone by the middle.

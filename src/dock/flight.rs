@@ -280,7 +280,12 @@ thread_local! {
     static RECTS: RefCell<HashMap<isize, RECT>> = RefCell::new(HashMap::new());
     /// Copies of minimized windows, oldest first, to fly them back out.
     static SNAPS: RefCell<Vec<(isize, Snapshot)>> = const { RefCell::new(Vec::new()) };
+    /// When each window was first seen shown (see `calm`).
+    static SEEN: RefCell<HashMap<isize, Instant>> = RefCell::new(HashMap::new());
 }
+
+/// How long a newly shown window keeps its transitions: Windows' open animation takes ~250 ms.
+const OPENING: Duration = Duration::from_millis(500);
 
 /// Turns a window's DWM transitions (minimize, maximize, restore, close animations) on or off.
 /// Works across processes; `false` if Windows refused.
@@ -294,15 +299,25 @@ fn alive(h: isize) -> bool {
 }
 
 /// Switches Windows' own transitions off for the dock's `windows`, so the genie is their only
-/// minimize animation. The cost: they also lose the system's maximize and close animations while
-/// the genie is on (Muelle's trade too).
-pub fn calm(windows: &[HWND]) {
-    let Ok(mut calmed) = CALMED.lock() else { return };
+/// minimize animation. They lose Windows' maximize and close animations with it (Muelle's trade);
+/// Perch plays its own close (`closed`), and a window only just shown is left alone until Windows'
+/// open animation has played (switching transitions off cuts it short). `true` if some were left
+/// for later: look again in a moment.
+pub fn calm(windows: &[HWND]) -> bool {
+    let Ok(mut calmed) = CALMED.lock() else { return false };
     calmed.retain(|&h| alive(h));
     STUBBORN.with(|s| s.borrow_mut().retain(|&h| alive(h)));
+    let now = Instant::now();
+    SEEN.with(|s| s.borrow_mut().retain(|&h, _| alive(h)));
+    let mut later = false;
     for h in windows {
         let k = h.0 as isize;
         if calmed.contains(&k) || STUBBORN.with(|s| s.borrow().contains(&k)) {
+            continue;
+        }
+        let first = SEEN.with(|s| *s.borrow_mut().entry(k).or_insert(now));
+        if now.duration_since(first) < OPENING {
+            later = true;
             continue;
         }
         if transitions(*h, false) {
@@ -311,6 +326,7 @@ pub fn calm(windows: &[HWND]) {
             STUBBORN.with(|s| s.borrow_mut().insert(k));
         }
     }
+    later
 }
 
 /// Gives one window its transitions back (it is restored without the genie).
@@ -333,6 +349,7 @@ pub fn release_all() {
         }
     }
     let _ = SNAPS.try_with(|s| s.try_borrow_mut().map(|mut s| s.clear()));
+    let _ = FACE.try_with(|f| f.try_borrow_mut().map(|mut f| f.take()));
 }
 
 /// From the watchdog, after Perch died without cleaning up: every app window gets its own
@@ -825,6 +842,226 @@ fn foreground() -> HWND {
     unsafe { GetForegroundWindow() }
 }
 
+// ---------------- closing ----------------
+//
+// A calmed window has lost Windows' close animation, and once it is hidden there is nothing left
+// of it to animate. So the window in front is copied now and then (when it comes to the front,
+// on a mouse press — it may be on the close button —, after a move, and every few seconds if the
+// user did something), each copy put on a hidden overlay of its own, ready: when the window hides,
+// the overlay shows on the next frame and the copy shrinks a little as it fades, like Windows'.
+
+/// Posted by the copying worker when a copy is ready.
+pub const WM_DOCK_FACE: u32 = WM_APP + 94;
+/// Copies at most this often…
+const FACE_GAP: Duration = Duration::from_millis(350);
+/// …and one older than this is not shown: the window may look different by now.
+const FACE_MAX_AGE: Duration = Duration::from_secs(8);
+/// How far the copy shrinks as it fades (Windows 11's close).
+const CLOSE_SCALE: f32 = 0.94;
+
+/// The window in front, copied and ready to fade.
+struct Face {
+    hwnd: isize,
+    /// Its rectangle when copied (a window moved since is not faded where it no longer is).
+    window: RECT,
+    at: Instant,
+    overlay: HWND,
+    comp: Compositor,
+    _target: DesktopWindowTarget,
+    visual: windows::UI::Composition::SpriteVisual,
+}
+
+impl Drop for Face {
+    fn drop(&mut self) {
+        destroy(self.overlay);
+    }
+}
+
+/// A copy being made.
+struct Shot {
+    hwnd: isize,
+    window: RECT,
+    visible: RECT,
+    screen: RECT,
+    round: f32,
+    rx: Receiver<Option<Px>>,
+}
+
+thread_local! {
+    static FACE: RefCell<Option<Face>> = const { RefCell::new(None) };
+    static SHOT: RefCell<Option<Shot>> = const { RefCell::new(None) };
+    /// The last copy started: which window, when, and the input tick then.
+    static LAST_FACE: std::cell::Cell<Option<(isize, Instant, u32)>> = const { std::cell::Cell::new(None) };
+}
+
+fn last_input() -> u32 {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut li = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    unsafe { GetLastInputInfo(&mut li) }.as_bool().then_some(li.dwTime).unwrap_or(0)
+}
+
+/// What is drawn of `h`, without its invisible resize borders.
+fn frame_bounds(h: HWND) -> Option<RECT> {
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
+    let mut r = RECT::default();
+    unsafe { DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut RECT as *mut _, std::mem::size_of::<RECT>() as u32) }.ok()?;
+    (!is_empty(r)).then_some(r)
+}
+
+/// Copies window `h` for its close animation, if it is calmed and on screen. Skipped if copied
+/// less than `FACE_GAP` ago, and unless `fresh`, if it is the same window and the user has done
+/// nothing since (its copy is likely still right).
+pub fn face(h: HWND, fresh: bool) {
+    unsafe {
+        if !flies(h) || IsIconic(h).as_bool() || !IsWindowVisible(h).as_bool() {
+            return;
+        }
+    }
+    let k = h.0 as isize;
+    let input = last_input();
+    if let Some((was, at, tick)) = LAST_FACE.get() {
+        if at.elapsed() < FACE_GAP || (!fresh && was == k && tick == input) {
+            return;
+        }
+    }
+    if SHOT.with(|s| s.borrow().is_some()) {
+        return;
+    }
+    let mut window = RECT::default();
+    if unsafe { GetWindowRect(h, &mut window) }.is_err() {
+        return;
+    }
+    let Some(screen) = monitor_rect(unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) }) else { return };
+    let visible = intersect(frame_bounds(h).unwrap_or(window), screen);
+    if is_empty(visible) {
+        return;
+    }
+    let Some(permit) = CapturePermit::acquire() else { return };
+    // Windows 11 rounds a window's corners (8 px at 100 %) unless it fills the screen.
+    let round = if unsafe { IsZoomed(h) }.as_bool() { 0.0 } else { 8.0 * unsafe { GetDpiForWindow(h) } as f32 / 96.0 };
+    let (tx, rx) = channel();
+    let worker = std::thread::Builder::new().name("perch-close-copy".into()).spawn(move || {
+        let image = capture(visible);
+        drop(permit);
+        let _ = tx.send(image);
+        crate::sys::post_raw(WM_DOCK_FACE, 0, 0);
+    });
+    if worker.is_ok() {
+        LAST_FACE.set(Some((k, Instant::now(), input)));
+        SHOT.with(|s| *s.borrow_mut() = Some(Shot { hwnd: k, window, visible, screen, round, rx }));
+    }
+}
+
+/// A copy is ready: it goes on a hidden overlay of its own, replacing the last one.
+pub fn face_ready() {
+    let Some(shot) = SHOT.with(|s| s.borrow_mut().take()) else { return };
+    let image = match shot.rx.try_recv() {
+        Ok(Some(image)) => image,
+        Err(TryRecvError::Empty) => {
+            SHOT.with(|s| *s.borrow_mut() = Some(shot));
+            return;
+        }
+        _ => return,
+    };
+    let h = HWND(shot.hwnd as *mut _);
+    // Hidden or moved while it was copied: the copy may show what is behind it.
+    let mut now = RECT::default();
+    if unsafe { !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() || GetWindowRect(h, &mut now).is_err() } || now != shot.window {
+        return;
+    }
+    let made = (|| -> Option<Face> {
+        let comp = crate::gfx::compositor().ok()?;
+        let (overlay, target, root) = create_overlay(&comp, shot.screen)?;
+        let build = || -> Result<windows::UI::Composition::SpriteVisual> {
+            let surface = crate::gfx::image_surface(image.w, image.h, &image.bgra)?;
+            let brush = comp.CreateSurfaceBrushWithSurface(&surface)?;
+            brush.SetStretch(CompositionStretch::Fill)?;
+            let visual = comp.CreateSpriteVisual()?;
+            let (w, h) = (image.w as f32, image.h as f32);
+            visual.SetSize(Vector2 { X: w, Y: h })?;
+            visual.SetOffset(Vector3 { X: (shot.visible.left - shot.screen.left) as f32, Y: (shot.visible.top - shot.screen.top) as f32, Z: 0.0 })?;
+            visual.SetCenterPoint(Vector3 { X: w / 2.0, Y: h / 2.0, Z: 0.0 })?;
+            visual.SetBrush(&brush)?;
+            if shot.round > 0.0 {
+                let shape = comp.CreateRoundedRectangleGeometry()?;
+                shape.SetSize(Vector2 { X: w, Y: h })?;
+                shape.SetCornerRadius(Vector2 { X: shot.round, Y: shot.round })?;
+                visual.SetClip(&comp.CreateGeometricClipWithGeometry(&shape)?)?;
+            }
+            root.Children()?.InsertAtTop(&visual)?;
+            Ok(visual)
+        };
+        match build() {
+            Ok(visual) => Some(Face { hwnd: shot.hwnd, window: shot.window, at: Instant::now(), overlay, comp, _target: target, visual }),
+            Err(_) => {
+                destroy(overlay);
+                None
+            }
+        }
+    })();
+    if made.is_some() {
+        FACE.with(|f| *f.borrow_mut() = made);
+    }
+}
+
+/// A close animation playing; its overlay goes when it is dropped.
+pub struct Closing {
+    _face: Face,
+    until: Instant,
+}
+
+impl Closing {
+    /// Still playing.
+    pub fn step(&self, now: Instant) -> bool {
+        now < self.until
+    }
+}
+
+/// Window `h` was hidden (closed, or put away to the tray). It gets its transitions back, so when
+/// it is shown again Windows opens it with its own animation; and if it is the window last copied,
+/// that copy shrinks a little and fades where it was, under `behind` (the dock stays on top).
+pub fn closed(h: HWND, behind: Option<HWND>, seconds: f32) -> Option<Closing> {
+    let k = h.0 as isize;
+    let was_calm = flies(h);
+    SEEN.with(|s| s.borrow_mut().remove(&k));
+    if was_calm {
+        uncalm(h);
+    }
+    if SHOT.with(|s| s.borrow().as_ref().is_some_and(|s| s.hwnd == k)) {
+        SHOT.with(|s| s.borrow_mut().take()); // what it copies now is what is behind it
+    }
+    let face = FACE.with(|f| f.borrow_mut().take_if(|f| f.hwnd == k))?;
+    // Minimized first (to the tray): the genie took it. Moved since its copy: not where it was.
+    let mut now = RECT::default();
+    let moved = unsafe { GetWindowRect(h, &mut now) }.is_ok() && now != face.window;
+    if !was_calm || moved || unsafe { IsIconic(h) }.as_bool() || face.at.elapsed() > FACE_MAX_AGE {
+        return None;
+    }
+    let play = || -> Result<()> {
+        let c = &face.comp;
+        let ease = c.CreateCubicBezierEasingFunction(Vector2 { X: 0.4, Y: 0.0 }, Vector2 { X: 1.0, Y: 1.0 })?;
+        let duration = TimeSpan { Duration: (seconds * 1e7) as i64 };
+        let fade = c.CreateScalarKeyFrameAnimation()?;
+        fade.InsertKeyFrame(0.0, 1.0)?;
+        fade.InsertKeyFrameWithEasingFunction(1.0, 0.0, &ease)?;
+        fade.SetDuration(duration)?;
+        let shrink = c.CreateVector3KeyFrameAnimation()?;
+        shrink.InsertKeyFrame(0.0, Vector3 { X: 1.0, Y: 1.0, Z: 1.0 })?;
+        shrink.InsertKeyFrameWithEasingFunction(1.0, Vector3 { X: CLOSE_SCALE, Y: CLOSE_SCALE, Z: 1.0 }, &ease)?;
+        shrink.SetDuration(duration)?;
+        face.visual.StartAnimation(h!("Opacity"), &fade)?;
+        face.visual.StartAnimation(h!("Scale"), &shrink)
+    };
+    play().ok()?;
+    match behind {
+        Some(b) => show_overlay(face.overlay, b),
+        None => unsafe {
+            let _ = SetWindowPos(face.overlay, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        },
+    }
+    Some(Closing { _face: face, until: Instant::now() + Duration::from_secs_f32(seconds) + Duration::from_millis(50) })
+}
+
 impl Flight {
     /// A window has started minimizing (it is already off the screen): put its stand-in up where
     /// it was and fly it into `slot` (screen pixels) once the screen copy arrives.
@@ -1275,6 +1512,57 @@ mod tests {
         assert_eq!(back, image);
     }
 
+    /// The close animation with a window this test owns: once calmed it is copied onto a hidden
+    /// overlay; hidden, it gets its transitions back (Windows opens it again with its own
+    /// animation) and the copy fades on screen, then everything is gone.
+    #[test]
+    #[ignore = "needs an interactive desktop and DWM; shows a small window fading out"]
+    fn native_a_hidden_window_fades_out_and_gets_its_transitions_back() {
+        unsafe {
+            let win = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("STATIC"), w!("Perch close test"), WS_OVERLAPPEDWINDOW, 140, 140, 320, 200, None, None, None, None).expect("window");
+            let _ = ShowWindow(win, SW_SHOWNOACTIVATE);
+            let pump = || {
+                let mut m = MSG::default();
+                while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                    let _ = TranslateMessage(&m);
+                    DispatchMessageW(&m);
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            pump();
+            face(win, true);
+            assert!(SHOT.with(|s| s.borrow().is_none()), "not copied while it has its own close animation");
+            calm(&[win]);
+            std::thread::sleep(OPENING);
+            calm(&[win]);
+            assert!(flies(win));
+            face(win, true);
+            let t = Instant::now();
+            while FACE.with(|f| f.borrow().as_ref().is_none_or(|f| f.hwnd != win.0 as isize)) {
+                assert!(t.elapsed() < Duration::from_secs(3), "the copy arrives");
+                pump();
+                face_ready(); // the worker's message goes to Perch's main window, absent here
+            }
+            let overlay = FACE.with(|f| f.borrow().as_ref().map(|f| f.overlay)).unwrap();
+            assert!(!IsWindowVisible(overlay).as_bool(), "ready, hidden");
+            face(win, false);
+            assert!(SHOT.with(|s| s.borrow().is_none()), "not copied again so soon");
+            let _ = ShowWindow(win, SW_HIDE);
+            let c = closed(win, None, 0.2).expect("it fades");
+            assert!(!flies(win), "its own transitions are back");
+            assert!(IsWindowVisible(overlay).as_bool(), "the copy is on screen");
+            let t = Instant::now();
+            while c.step(Instant::now()) {
+                assert!(t.elapsed() < Duration::from_secs(2), "the fade ends");
+                pump();
+            }
+            drop(c);
+            assert!(!IsWindow(Some(overlay)).as_bool(), "nothing left on screen");
+            assert!(closed(win, None, 0.2).is_none(), "once");
+            let _ = DestroyWindow(win);
+        }
+    }
+
     /// The whole genie on the real compositor, with windows this test owns: a minimize flies,
     /// keeps its copy, the copy flies back out and asks for the restore once, and nothing is left
     /// on screen afterwards.
@@ -1300,6 +1588,9 @@ mod tests {
             for _ in 0..10 {
                 pump();
             }
+            assert!(calm(&[win]), "a window only just shown keeps its open animation");
+            assert!(!flies(win));
+            std::thread::sleep(OPENING);
             calm(&[win]);
             assert!(flies(win), "a window of our own can lose its transitions");
             remember(win);
