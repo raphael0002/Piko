@@ -605,7 +605,11 @@ impl Dock {
 
     /// Screen rect [x, y, w, h] (pixels) of slot `i`'s icon, for menus and screen readers.
     pub fn slot_screen(&self, i: usize) -> [f32; 4] {
-        let l = &self.lay;
+        self.slot_screen_in(&self.lay, i)
+    }
+
+    /// `slot_screen` in layout `l`.
+    fn slot_screen_in(&self, l: &Lay, i: usize) -> [f32; 4] {
         if i >= l.x.len() {
             return [0.0; 4];
         }
@@ -755,6 +759,10 @@ pub fn sync(a: &mut App) {
     }
     if a.store.dock.items.is_empty() && !a.store.dock.seeded {
         seed(&mut a.store.dock);
+        a.store.save();
+    }
+    let dl = if a.store.dock.show_downloads && a.store.dock.downloads_item.is_none() { downloads_dir() } else { None };
+    if reconcile_downloads(&mut a.store.dock, dl) {
         a.store.save();
     }
     if a.store.dock.taskbar_saved.is_none() {
@@ -1203,6 +1211,10 @@ fn refresh(a: &mut App) {
 fn refresh_without(a: &mut App, gone: Option<HWND>) {
     let has_bin = a.store.dock.items.iter().any(|i| i.kind == DockKind::RecycleBin);
     let genie = genie_on(a);
+    apps::OTHER_DESKTOPS.store(a.store.dock.show_other_desktops, std::sync::atomic::Ordering::Relaxed);
+    if a.dock.is_some() && sync_pins(&mut a.store.dock) {
+        a.store.save();
+    }
     let Some(ds) = a.dock.as_mut() else { return };
     let old = std::mem::replace(&mut ds.running, apps::app_windows(&mut ds.ids));
     if let Some(g) = gone {
@@ -1253,10 +1265,10 @@ pub fn rebuild(a: &mut App) {
     let rows: Vec<Vec<Slot>> = if cfg.mode == 2 && cfg.per_display && ds.wins.len() > 1 {
         let all = std::mem::take(&mut ds.running);
         let mons: Vec<HMONITOR> = ds.wins.iter().map(|d| d.mon).collect();
-        let rows = mons
-            .iter()
-            .map(|m| {
-                ds.running = all.iter().filter(|w| unsafe { MonitorFromWindow(w.hwnd, MONITOR_DEFAULTTONEAREST) } == *m).cloned().collect();
+        let rows = by_display(&all, &mons, |h| unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) })
+            .into_iter()
+            .map(|running| {
+                ds.running = running;
                 compute_slots(ds, cfg, names, &badges)
             })
             .collect();
@@ -1279,6 +1291,90 @@ pub fn rebuild(a: &mut App) {
     }
     request_icons(a);
     uia::changed(a);
+}
+
+/// The windows on each of `mons`, in order (`mon_of` says where a window is).
+fn by_display(all: &[apps::WinApp], mons: &[HMONITOR], mon_of: impl Fn(HWND) -> HMONITOR) -> Vec<Vec<apps::WinApp>> {
+    mons.iter().map(|m| all.iter().filter(|w| mon_of(w.hwnd) == *m).cloned().collect()).collect()
+}
+
+/// Pins made or removed on the Windows taskbar since the dock last looked come to the dock, as in
+/// Muelle (Start's "Pin to taskbar" still works while Perch hides it). The first look only notes
+/// them: the dock was seeded from them already. `true` if the dock changed.
+fn apply_pins(cfg: &mut DockCfg, current: Vec<String>) -> bool {
+    let Some(previous) = cfg.taskbar_pins.replace(current.clone()) else { return true };
+    if previous == current {
+        return false;
+    }
+    let has = |cfg: &DockCfg, id: &str| cfg.items.iter().any(|it| matches!(&it.kind, DockKind::App { app } if app.eq_ignore_ascii_case(id)));
+    for id in current.iter().filter(|id| !previous.contains(id)) {
+        if !has(cfg, id) {
+            // With the apps, before the trailing files, folders and the Recycle Bin.
+            let at = cfg.items.iter().rposition(|i| matches!(i.kind, DockKind::App { .. } | DockKind::Group { .. })).map_or(0, |p| p + 1);
+            cfg.add(at, DockKind::App { app: id.clone() });
+        }
+    }
+    for id in previous.iter().filter(|id| !current.contains(id)) {
+        cfg.items.retain(|it| !matches!(&it.kind, DockKind::App { app } if app.eq_ignore_ascii_case(id)));
+    }
+    true
+}
+
+/// The taskbar pin folder's listing (names and times): reading the shortcuts only when it changes.
+fn pins_signature() -> Vec<(std::ffi::OsString, Option<std::time::SystemTime>)> {
+    let Some(base) = std::env::var_os("APPDATA") else { return Vec::new() };
+    let dir = std::path::PathBuf::from(base).join("Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar");
+    let mut v: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| (e.file_name(), e.metadata().ok().and_then(|m| m.modified().ok()))).collect();
+    v.sort();
+    v
+}
+
+/// `apply_pins` when the taskbar's pins changed. `true` if the dock changed.
+fn sync_pins(cfg: &mut DockCfg) -> bool {
+    thread_local! {
+        static SEEN: std::cell::RefCell<Option<Vec<(std::ffi::OsString, Option<std::time::SystemTime>)>>> = const { std::cell::RefCell::new(None) };
+    }
+    let sig = pins_signature();
+    if SEEN.with(|s| s.borrow().as_ref() == Some(&sig)) && cfg.taskbar_pins.is_some() {
+        return false;
+    }
+    SEEN.with(|s| *s.borrow_mut() = Some(sig));
+    apply_pins(cfg, taskbar_pins())
+}
+
+/// "Downloads on the dock": adds the Downloads folder (a stack) before the Recycle Bin, removes the
+/// one it added when turned off, and turns itself off if that tile was removed by hand. A Downloads
+/// tile the user added themselves is never touched. `true` if the dock changed.
+fn reconcile_downloads(cfg: &mut DockCfg, path: Option<String>) -> bool {
+    let present = |cfg: &DockCfg, id: u32| cfg.items.iter().any(|i| i.id == id);
+    match (cfg.show_downloads, cfg.downloads_item) {
+        (true, None) => {
+            let Some(path) = path else { return false };
+            let at = cfg.items.iter().position(|i| i.kind == DockKind::RecycleBin).unwrap_or(cfg.items.len());
+            cfg.downloads_item = Some(cfg.add(at, DockKind::File { path }));
+            true
+        }
+        (true, Some(id)) if !present(cfg, id) => {
+            (cfg.show_downloads, cfg.downloads_item) = (false, None);
+            true
+        }
+        (false, Some(id)) => {
+            cfg.items.retain(|i| i.id != id);
+            cfg.downloads_item = None;
+            true
+        }
+        _ => false,
+    }
+}
+
+fn downloads_dir() -> Option<String> {
+    use windows::Win32::UI::Shell::{FOLDERID_Downloads, SHGetKnownFolderPath, KNOWN_FOLDER_FLAG};
+    unsafe {
+        let p = SHGetKnownFolderPath(&FOLDERID_Downloads, KNOWN_FOLDER_FLAG(0), None).ok()?;
+        let s = p.to_string().ok();
+        windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as _));
+        s
+    }
 }
 
 /// Recently closed apps: an unpinned app whose last window just went joins the front of
@@ -1504,7 +1600,7 @@ fn add_minimized(slots: &mut Vec<Slot>, running: &[apps::WinApp]) {
 
 /// Keeps each minimized-window tile's DWM thumbnail on its tile (they move and magnify), and
 /// drops the thumbnails of tiles that are gone. DWM draws them over the dock's own drawing.
-fn sync_window_thumbs(d: &mut Dock) {
+fn sync_window_thumbs(d: &mut Dock, flying: &HashSet<isize>) {
     use windows::Win32::Graphics::Dwm::*;
     let mut seen = HashSet::new();
     let mut wr = RECT::default();
@@ -1538,7 +1634,8 @@ fn sync_window_thumbs(d: &mut Dock) {
             dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY | DWM_TNP_SOURCECLIENTAREAONLY,
             rcDestination: fit,
             opacity: (shown as f32 * appear) as u8,
-            fVisible: (d.reveal.value > 0.02 && appear > 0.05 && !s.leaving).into(),
+            // Hidden while the genie flies the window in or out: it is the flight's picture.
+            fVisible: (d.reveal.value > 0.02 && appear > 0.05 && !s.leaving && !flying.contains(&k)).into(),
             fSourceClientAreaOnly: false.into(),
             ..Default::default()
         };
@@ -1626,6 +1723,7 @@ pub fn frame(a: &mut App) {
     let Some(ds) = a.dock.as_mut() else { return };
     let focus = ds.focus.clone();
     let user_hidden = ds.user_hidden;
+    let flying: HashSet<isize> = ds.flights.iter().map(|f| f.hwnd.0 as isize).collect();
     for (wi, d) in ds.wins.iter_mut().enumerate() {
         if !d.needs_frame() {
             continue;
@@ -1700,7 +1798,7 @@ pub fn frame(a: &mut App) {
         // A surface that won't draw right now (GPU reset, secure desktop) gets another try next frame.
         d.dirty = !crate::ui::dock::draw(d, cfg, &ds.tk, &a.thumbs, style, &ds.attention, fkey);
         if !d.thumbs.is_empty() || d.slots.iter().any(|s| s.kind == SlotKind::Window) {
-            sync_window_thumbs(d);
+            sync_window_thumbs(d, &flying);
         }
     }
 }
@@ -2835,6 +2933,11 @@ fn minimize(h: HWND) {
 /// posted: callers hold the App); otherwise it gets Windows' own restore animation back first.
 fn activate(h: HWND) {
     unsafe {
+        if apps::on_other_desktop(h) {
+            // Shown from another desktop ("windows on other desktops"): Windows switches there.
+            SwitchToThisWindow(h, true);
+            return;
+        }
         if IsIconic(h).as_bool() {
             if flight::has_snapshot(h) {
                 crate::sys::post_raw(WM_DOCK_RESTORE, h.0 as usize, 0);
@@ -2879,22 +2982,46 @@ fn genie_seconds(a: &App) -> f32 {
 /// Where window `h` lives on the dock — its app's icon, at the window's proportions — and where a
 /// flight to it is shown: the dock on the window's own display if that one shows the app, else
 /// the first that does; the overlay spans both displays.
-fn genie_target(a: &App, h: HWND, window: RECT, aspect: f32) -> Option<(RECT, flight::Place)> {
+fn genie_target(a: &mut App, h: HWND, window: RECT, aspect: f32) -> Option<(RECT, flight::Place)> {
     use windows::Win32::Graphics::Gdi::MonitorFromRect;
-    let ds = a.dock.as_ref()?;
+    let (cfg, anim_ok) = (a.store.dock.clone(), a.anim_ok);
+    let ds = a.dock.as_mut()?;
+    let tk = ds.tk;
     let mon = unsafe { MonitorFromRect(&window, MONITOR_DEFAULTTONEAREST) };
-    // Its own tile with "show minimized windows" (once laid out), else its app's.
+    // Its own tile with "show minimized windows", else its app's.
     let has = |d: &Dock| {
-        let own = d.slots.iter().position(|s| s.kind == SlotKind::Window && !s.leaving && s.windows.contains(&h)).filter(|i| *i < d.lay.x.len() && d.fx_appear(&d.slots[*i].key) > 0.9);
-        own.or_else(|| d.slots.iter().position(|s| s.kind != SlotKind::Window && !s.leaving && s.windows.contains(&h)))
+        let own = d.slots.iter().position(|s| s.kind == SlotKind::Window && !s.leaving && s.windows.contains(&h));
+        own.map(|i| (i, true)).or_else(|| d.slots.iter().position(|s| s.kind != SlotKind::Window && !s.leaving && s.windows.contains(&h)).map(|i| (i, false)))
     };
-    let (d, i) = ds.wins.iter().filter(|d| d.mon == mon).chain(ds.wins.iter()).find_map(|d| has(d).map(|i| (d, i)))?;
+    let wi = (0..ds.wins.len()).filter(|wi| ds.wins[*wi].mon == mon).chain(0..ds.wins.len()).find(|wi| has(&ds.wins[*wi]).is_some())?;
+    let d = &mut ds.wins[wi];
+    let (i, own) = has(d)?;
     if d.fs_hidden || !unsafe { IsWindowVisible(d.hwnd) }.as_bool() {
         return None;
     }
-    let slot = flight::fit(d.slot_screen(i), aspect);
+    // A tile still growing in (the window has only just minimized): where it will rest.
+    let r = if own && (i >= d.lay.x.len() || d.fx_appear(&d.slots[i].key) < 0.9) { landing(d, &cfg, &tk, anim_ok, i) } else { d.slot_screen(i) };
+    let slot = flight::fit(r, aspect);
     let screen = flight::union(flight::monitor_rect(d.mon)?, flight::monitor_rect(mon)?);
     Some((slot, flight::Place { screen, edge: d.edge, behind: d.hwnd }))
+}
+
+/// Where tile `i` will rest once the row has settled (screen pixels): the layout with every tile
+/// that is growing in (its separator too) at full size.
+fn landing(d: &mut Dock, cfg: &DockCfg, tk: &theme::Tokens, anim_ok: bool, i: usize) -> [f32; 4] {
+    let growing: Vec<(String, f32)> = d.slots.iter().filter(|s| !s.leaving).filter_map(|s| d.fx.get(&s.key).map(|f| (s.key.clone(), f.appear.value))).collect();
+    for (k, _) in &growing {
+        if let Some(f) = d.fx.get_mut(k) {
+            f.appear.value = 1.0;
+        }
+    }
+    let l = layout(d, cfg, tk, anim_ok);
+    for (k, v) in growing {
+        if let Some(f) = d.fx.get_mut(&k) {
+            f.appear.value = v;
+        }
+    }
+    d.slot_screen_in(&l, i)
 }
 
 /// A window has started minimizing: its stand-in goes up at once and it flies into its icon.
@@ -2904,6 +3031,10 @@ pub fn minimize_start(a: &mut App, h: HWND) {
         return;
     }
     let Some((from, frame)) = flight::rect_before_minimize(h) else { return };
+    if a.store.dock.show_minimized {
+        // Its own tile goes up now, so the genie flies into it rather than into the app's icon.
+        refresh(a);
+    }
     let aspect = (frame.right - frame.left) as f32 / (frame.bottom - frame.top).max(1) as f32;
     let Some((slot, place)) = genie_target(a, h, frame, aspect) else { return };
     let seconds = genie_seconds(a);
@@ -2963,6 +3094,10 @@ fn step_flights(a: &mut App) {
         }
         going
     });
+    if ds.flights.is_empty() {
+        // Minimized-window tiles hidden during the flight show again.
+        ds.wins.iter_mut().for_each(|d| d.dirty = true);
+    }
     for h in restore {
         bring(h);
     }
@@ -3688,6 +3823,156 @@ mod tests {
         assert!(t.elapsed() >= std::time::Duration::from_millis(500), "it waited for the process");
         assert!(child.wait().expect("ended").success());
         guard(u32::MAX - 3); // no such process: returns at once
+    }
+
+    #[test]
+    fn each_display_gets_its_own_windows() {
+        let w = |n: isize| WinApp { hwnd: HWND(n as _), aumid: None, exe: format!(r"c:\a{n}.exe") };
+        let (m1, m2) = (HMONITOR(1 as _), HMONITOR(2 as _));
+        let rows = by_display(&[w(1), w(2), w(3)], &[m1, m2], |h| if h.0 as isize == 2 { m2 } else { m1 });
+        let ids: Vec<Vec<isize>> = rows.iter().map(|r| r.iter().map(|x| x.hwnd.0 as isize).collect()).collect();
+        assert_eq!(ids, vec![vec![1, 3], vec![2]]);
+    }
+
+    #[test]
+    fn taskbar_pins_and_unpins_come_to_the_dock() {
+        let mut cfg = DockCfg::default();
+        cfg.add(0, DockKind::App { app: "a".into() });
+        cfg.add(1, DockKind::RecycleBin);
+        assert!(apply_pins(&mut cfg, vec!["a".into()]), "the first look is noted");
+        assert_eq!(cfg.items.len(), 2, "and changes nothing");
+        assert!(!apply_pins(&mut cfg, vec!["a".into()]));
+        assert!(apply_pins(&mut cfg, vec!["a".into(), "b".into()]));
+        let apps: Vec<String> = cfg.items.iter().map(|i| format!("{:?}", i.kind)).collect();
+        assert!(apps[1].contains("\"b\"") && apps[2] == "RecycleBin", "pinned with the apps, before the bin: {apps:?}");
+        assert!(apply_pins(&mut cfg, vec!["b".into()]), "unpinned on the taskbar");
+        assert!(!cfg.items.iter().any(|i| matches!(&i.kind, DockKind::App { app } if app == "a")));
+    }
+
+    #[test]
+    fn the_downloads_toggle_only_touches_its_own_tile() {
+        let mut cfg = DockCfg::default();
+        cfg.add(0, DockKind::RecycleBin);
+        let mine = cfg.add(0, DockKind::File { path: r"c:\users\me\downloads".into() });
+        assert!(!reconcile_downloads(&mut cfg, None), "off: a Downloads tile added by hand stays");
+        cfg.show_downloads = true;
+        assert!(reconcile_downloads(&mut cfg, Some(r"c:\dl".into())));
+        let id = cfg.downloads_item.expect("added");
+        assert_eq!(cfg.items.last().map(|i| i.kind.clone()), Some(DockKind::RecycleBin), "before the bin");
+        assert!(!reconcile_downloads(&mut cfg, None), "nothing to do");
+        cfg.show_downloads = false;
+        assert!(reconcile_downloads(&mut cfg, None));
+        assert!(!cfg.items.iter().any(|i| i.id == id) && cfg.items.iter().any(|i| i.id == mine));
+        cfg.show_downloads = true;
+        reconcile_downloads(&mut cfg, Some(r"c:\dl".into()));
+        let id = cfg.downloads_item.unwrap();
+        cfg.items.retain(|i| i.id != id); // removed from the dock by hand
+        assert!(reconcile_downloads(&mut cfg, None));
+        assert!(!cfg.show_downloads, "the toggle follows");
+    }
+
+    /// A hidden dock window of its own: a minimized window's tile, still growing in, is where the
+    /// genie lands; its live thumbnail is registered, hidden while the window flies, and dropped
+    /// with the tile.
+    #[test]
+    #[ignore = "creates a hidden dock window and a small window of its own"]
+    fn native_minimized_tiles_land_the_genie_and_carry_a_thumbnail() {
+        unsafe {
+            let _ = windows::Win32::System::Ole::OleInitialize(None);
+            let win = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, windows::core::w!("STATIC"), windows::core::w!("Perch tile thumb test"), WS_OVERLAPPEDWINDOW, -3000, -3000, 320, 200, None, None, None, None).expect("window");
+            let _ = ShowWindow(win, SW_SHOWNOACTIVATE);
+            let cfg = DockCfg { on: true, ..DockCfg::default() };
+            let mut d = create().expect("dock");
+            place(&mut d, &cfg, &theme::APPLE);
+            let mut app = Slot::blank("i1".into(), SlotKind::App);
+            app.windows = vec![win];
+            apply_slots(&mut d, vec![app.clone()]);
+            d.lay = layout(&d, &cfg, &theme::APPLE, true);
+            let mut tile = Slot::blank(format!("w{}", win.0 as isize), SlotKind::Window);
+            tile.windows = vec![win];
+            apply_slots(&mut d, vec![app.clone(), Slot::blank("sepw".into(), SlotKind::Separator), tile.clone()]);
+            assert!(d.fx_appear(&tile.key) < 0.01, "the new tile starts small");
+            let land = landing(&mut d, &cfg, &theme::APPLE, true, 2);
+            // The row once the tile has grown in.
+            for f in d.fx.values_mut() {
+                f.appear.value = 1.0;
+            }
+            let full = layout(&d, &cfg, &theme::APPLE, true);
+            let (icon, rest) = (d.slot_screen_in(&full, 0), d.slot_screen_in(&full, 2));
+            d.fx.get_mut(&tile.key).unwrap().appear.value = 0.0;
+            assert!(land[2] > 10.0 && land[3] > 10.0, "a full-size landing spot: {land:?}");
+            assert_eq!(land, rest, "exactly where the tile will rest");
+            assert!(land[0] > icon[0] + icon[2], "to the right of the app's icon: {land:?} {icon:?}");
+            assert!(d.fx_appear(&tile.key) < 0.01, "the tile still grows in");
+            // Grown in and shown.
+            apply_slots(&mut d, vec![app.clone(), Slot::blank("sepw".into(), SlotKind::Separator), tile.clone()]);
+            if let Some(f) = d.fx.get_mut(&tile.key) {
+                f.appear.snap(1.0);
+            }
+            d.reveal.snap(1.0);
+            d.lay = layout(&d, &cfg, &theme::APPLE, true);
+            sync_window_thumbs(&mut d, &HashSet::new());
+            assert!(d.thumbs.contains_key(&(win.0 as isize)), "its live thumbnail is up");
+            sync_window_thumbs(&mut d, &HashSet::from([win.0 as isize]));
+            assert!(d.thumbs.contains_key(&(win.0 as isize)), "kept (hidden) while it flies");
+            d.slots.retain(|s| s.kind != SlotKind::Window);
+            sync_window_thumbs(&mut d, &HashSet::new());
+            assert!(d.thumbs.is_empty(), "dropped with its tile");
+            destroy(d);
+            let _ = DestroyWindow(win);
+        }
+    }
+
+    /// "Hide when covered" against a real window of another process: a form placed over the shelf
+    /// counts, the same form moved off it doesn't.
+    #[test]
+    #[ignore = "starts PowerShell with a transparent form for a few seconds"]
+    fn native_a_window_over_the_shelf_covers_it() {
+        let title = format!("Perch cover test {}", std::process::id());
+        let script = format!("Add-Type -AssemblyName System.Windows.Forms; $f = New-Object Windows.Forms.Form; $f.Text = '{title}'; $f.StartPosition = 'Manual'; $f.Location = New-Object Drawing.Point(100, 100); $f.Size = New-Object Drawing.Size(400, 300); $f.Opacity = 0; [void]$f.ShowDialog()");
+        let mut child = std::process::Command::new("powershell").args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script]).spawn().expect("powershell");
+        let wide: Vec<u16> = title.encode_utf16().chain([0]).collect();
+        let t = Instant::now();
+        let h = loop {
+            if let Ok(h) = unsafe { FindWindowW(None, windows::core::PCWSTR(wide.as_ptr())) } {
+                break h;
+            }
+            assert!(t.elapsed() < std::time::Duration::from_secs(20), "the form appears");
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        };
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let mon = unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) };
+        let mut r = RECT::default();
+        unsafe {
+            let _ = GetWindowRect(h, &mut r);
+        }
+        let over = RECT { left: r.left + 50, top: r.bottom - 20, right: r.left + 150, bottom: r.bottom + 40 };
+        let below = RECT { left: r.left, top: r.bottom + 30, right: r.right, bottom: r.bottom + 90 };
+        let (hit, miss) = (crate::sys::covers(mon, h, HWND::default(), over), crate::sys::covers(mon, h, HWND::default(), below));
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(hit, "a window reaching over the shelf covers it");
+        assert!(!miss, "one ending above it doesn't");
+    }
+
+    /// The switcher is known by its window class (checked with a window of that class of our own).
+    #[test]
+    #[ignore = "registers a window class named like Windows' Alt+Tab switcher in this test process"]
+    fn native_the_alt_tab_switcher_is_recognised() {
+        unsafe {
+            let inst = GetModuleHandleW(None).expect("module");
+            let class = windows::core::w!("XamlExplorerHostIslandWindow");
+            unsafe extern "system" fn wp(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+                unsafe { DefWindowProcW(h, m, w, l) }
+            }
+            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(wp), hInstance: inst.into(), lpszClassName: class, ..Default::default() });
+            let h = CreateWindowExW(WS_EX_TOOLWINDOW, class, windows::core::w!(""), WS_POPUP, 0, 0, 1, 1, None, None, Some(inst.into()), None).expect("window");
+            let other = CreateWindowExW(WS_EX_TOOLWINDOW, windows::core::w!("STATIC"), windows::core::w!(""), WS_POPUP, 0, 0, 1, 1, None, None, None, None).expect("window");
+            assert!(is_task_switcher(h));
+            assert!(!is_task_switcher(other));
+            let _ = DestroyWindow(h);
+            let _ = DestroyWindow(other);
+        }
     }
 
     #[test]

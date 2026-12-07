@@ -152,6 +152,8 @@ pub enum Key {
     DockRecents,
     DockShowMin,
     DockPerDisplay,
+    DockOtherDesktops,
+    DockDownloads,
     DockMiddle,
     DockMagStyle,
     DockSmoothing,
@@ -898,6 +900,8 @@ fn rows(a: &App, page: u8) -> Vec<Row> {
             v.push(Toggle(Key::DockOnlyRunning, "Show only open apps", ""));
             v.push(Toggle(Key::DockRecents, "Show recent apps", "The last apps you closed stay on the dock, after the open ones"));
             v.push(Toggle(Key::DockShowMin, "Show minimized windows", "Each minimized window gets a live thumbnail at the end of the dock"));
+            v.push(Toggle(Key::DockOtherDesktops, "Windows on other desktops", "List apps open on your other virtual desktops too; a click switches there"));
+            v.push(Toggle(Key::DockDownloads, "Downloads on the dock", "Your Downloads folder as a stack, before the Recycle Bin"));
             v.push(Toggle(Key::DockDimMin, "Dim minimized apps", ""));
             v.push(Toggle(Key::DockHideFs, "Hide in full-screen apps", ""));
             v.push(Toggle(Key::DockHotkey, "Keyboard shortcuts", "Ctrl + Alt + D shows or hides, + Shift moves focus to the dock"));
@@ -1137,6 +1141,8 @@ fn keywords(k: Key) -> &'static str {
         Key::DockRecents => "recent apps closed recently used history",
         Key::DockShowMin => "minimized minimised windows thumbnails right section",
         Key::DockPerDisplay => "monitor display screen each own windows apps multiple",
+        Key::DockOtherDesktops => "virtual desktops workspaces other all windows",
+        Key::DockDownloads => "downloads folder stack files",
         Key::DockMiddle => "middle click wheel button close new window",
         Key::DockMagStyle => "magnification style wave hop lens smooth zoom",
         Key::DockSmoothing => "pointer smoothing trackpad jitter mouse",
@@ -1208,6 +1214,8 @@ fn flag(a: &mut App, k: Key) -> Option<&mut bool> {
         Key::DockRecents => &mut s.dock.show_recents,
         Key::DockShowMin => &mut s.dock.show_minimized,
         Key::DockPerDisplay => &mut s.dock.per_display,
+        Key::DockOtherDesktops => &mut s.dock.show_other_desktops,
+        Key::DockDownloads => &mut s.dock.show_downloads,
         _ => return None,
     })
 }
@@ -1873,7 +1881,7 @@ fn dock_key(k: Key) -> bool {
     matches!(
         k,
         Key::DockOn | Key::DockEdge | Key::DockDisplay | Key::DockMode | Key::DockTheme | Key::DockTile | Key::DockMagnify | Key::DockMax | Key::DockGlass | Key::DockDots | Key::DockLabels | Key::DockBadges | Key::DockOnlyRunning | Key::DockDimMin | Key::DockAutohide | Key::DockReveal | Key::DockHideFs | Key::DockBounceLaunch | Key::DockFront | Key::DockHotkey | Key::DockReset | Key::DockThemeCopy
-            | Key::DockPreviews | Key::DockBounceAttn | Key::DockHideStyle | Key::DockMiddle | Key::DockMagStyle | Key::DockSmoothing | Key::DockBounceCount | Key::DockBounceStyle | Key::DockMotion | Key::DockPack | Key::DockProfile | Key::DockWave | Key::DockLift | Key::DockMagSpeed | Key::DockSpeed | Key::DockBounceHeight | Key::DockIconsReset | Key::DockProfileNew | Key::DockProfileDelete | Key::DockResetLook | Key::DockResetMotion | Key::DockAlong | Key::DockGap | Key::DockSpacing | Key::DockIcon | Key::DockGenie | Key::DockGenieSpeed | Key::DockRecents | Key::DockShowMin | Key::DockPerDisplay
+            | Key::DockPreviews | Key::DockBounceAttn | Key::DockHideStyle | Key::DockMiddle | Key::DockMagStyle | Key::DockSmoothing | Key::DockBounceCount | Key::DockBounceStyle | Key::DockMotion | Key::DockPack | Key::DockProfile | Key::DockWave | Key::DockLift | Key::DockMagSpeed | Key::DockSpeed | Key::DockBounceHeight | Key::DockIconsReset | Key::DockProfileNew | Key::DockProfileDelete | Key::DockResetLook | Key::DockResetMotion | Key::DockAlong | Key::DockGap | Key::DockSpacing | Key::DockIcon | Key::DockGenie | Key::DockGenieSpeed | Key::DockRecents | Key::DockShowMin | Key::DockPerDisplay | Key::DockOtherDesktops | Key::DockDownloads
     )
 }
 

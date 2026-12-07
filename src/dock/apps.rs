@@ -40,8 +40,28 @@ pub fn is_app_window(h: HWND) -> bool {
         // Suspended Store apps keep an invisible-but-"visible" frame: DWM cloaks it.
         let mut cloaked = 0u32;
         let _ = windows::Win32::Graphics::Dwm::DwmGetWindowAttribute(h, windows::Win32::Graphics::Dwm::DWMWA_CLOAKED, &mut cloaked as *mut _ as _, 4);
-        visible && !tool && !owned && cloaked == 0
+        visible && !tool && !owned && listed_cloak(cloaked, OTHER_DESKTOPS.load(std::sync::atomic::Ordering::Relaxed))
     }
+}
+
+/// The dock also lists windows on other virtual desktops (DockCfg::show_other_desktops).
+pub static OTHER_DESKTOPS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// DWM_CLOAKED_SHELL: the shell hid it, as it does a window on another virtual desktop.
+const CLOAKED_SHELL: u32 = 2;
+
+/// Whether a window cloaked as `cloaked` is listed: never while an app is suspended or DWM hid it
+/// otherwise; on another desktop only when `other_desktops`.
+fn listed_cloak(cloaked: u32, other_desktops: bool) -> bool {
+    cloaked == 0 || (other_desktops && cloaked == CLOAKED_SHELL)
+}
+
+/// `h` is on another virtual desktop (the shell cloaked it).
+pub fn on_other_desktop(h: HWND) -> bool {
+    let mut cloaked = 0u32;
+    unsafe {
+        let _ = windows::Win32::Graphics::Dwm::DwmGetWindowAttribute(h, windows::Win32::Graphics::Dwm::DWMWA_CLOAKED, &mut cloaked as *mut _ as _, 4);
+    }
+    cloaked == CLOAKED_SHELL
 }
 
 /// File Explorer's AUMID (what Start and the taskbar know it by).
@@ -263,6 +283,14 @@ pub fn launch(id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn other_desktops_are_listed_only_when_asked() {
+        assert!(listed_cloak(0, false));
+        assert!(!listed_cloak(CLOAKED_SHELL, false));
+        assert!(listed_cloak(CLOAKED_SHELL, true));
+        assert!(!listed_cloak(1, true), "an app's own cloak (suspended) never");
+    }
 
     /// A handle Windows reused for another program's window is looked up again, not taken
     /// from the cache (a closed Explorer window's handle came back as a Brave window).

@@ -547,6 +547,13 @@ pub struct DockCfg {
     /// With a dock on every display, each shows only the windows on its own display (pins stay on
     /// all of them), as Muelle's "dock apps: this display".
     pub per_display: bool,
+    /// Also list windows on other virtual desktops; a click switches there.
+    pub show_other_desktops: bool,
+    /// The Windows taskbar's pins when the dock last looked (`None` before the first look).
+    pub taskbar_pins: Option<Vec<String>>,
+    /// The Downloads folder as a stack before the Recycle Bin, and the item that added it.
+    pub show_downloads: bool,
+    pub downloads_item: Option<u32>,
     pub recent: Vec<String>,
 }
 
@@ -614,6 +621,10 @@ impl Default for DockCfg {
             show_recents: false,
             show_minimized: false,
             per_display: false,
+            show_other_desktops: false,
+            taskbar_pins: None,
+            show_downloads: false,
+            downloads_item: None,
             recent: Vec::new(),
         }
     }
