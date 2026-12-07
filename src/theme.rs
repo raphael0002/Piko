@@ -68,6 +68,7 @@ pub mod ic {
     pub const NOTE: char = '\u{E70B}';
     pub const CODE: char = '\u{E943}';
     pub const WORKSPACE: char = '\u{E7C4}';
+    pub const DOCK: char = '\u{E90E}';
     pub const SPARKLE: char = '\u{F4A5}';
     pub const BOLT: char = '\u{E945}';
     pub const GAME: char = '\u{E7FC}';

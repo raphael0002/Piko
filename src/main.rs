@@ -17,6 +17,7 @@ mod launcher;
 mod menu;
 mod quick;
 mod conn;
+mod dock;
 mod tray;
 mod kdeconnect;
 mod face;
@@ -31,6 +32,7 @@ mod ocr;
 mod quickshare;
 mod runner;
 mod settings;
+mod setup;
 mod share;
 mod smb;
 mod store;
@@ -80,6 +82,15 @@ pub fn defer_drag(path: String) {
 }
 
 fn run_deferred(hwnd: HWND) {
+    // A nested message (a modal loop or COM call inside `handle`) must not run them: the app is
+    // still borrowed, so Settings would open as a window without its state (blank). Try again
+    // once the outer message is done.
+    if APP.with(|c| c.try_borrow_mut().is_err()) {
+        if DEFERRED.with(|q| !q.borrow().is_empty()) {
+            sys::post_raw(WM_NULL, 0, 0);
+        }
+        return;
+    }
     let jobs = DEFERRED.with(|q| std::mem::take(&mut *q.borrow_mut()));
     for j in jobs {
         match j {
@@ -225,6 +236,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         m if m == sys::taskbar_created() => {
             let on = with_app(|a| a.store.settings.tray_icon).unwrap_or(true);
             sys::set_tray_icon(hwnd, on); // Explorer restarted
+            with_app(dock::sync); // the dock's shell hook and the taskbar choice go with it
             return LRESULT(0);
         }
         // Sign-out / restart / shut down: save and leave at once, so Windows never waits on us.
@@ -233,12 +245,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             with_app(|a| a.store.save());
             sys::set_native_osd_hidden(false);
             sys::set_tray_icon(hwnd, false);
+            with_app(|a| dock::taskbar::release(&a.store.dock));
             std::process::exit(0);
         }
         WM_DESTROY => {
             sys::set_tray_icon(hwnd, false);
             with_app(|a| a.store.save());
             sys::set_native_osd_hidden(false);
+            with_app(|a| dock::taskbar::release(&a.store.dock));
             unsafe { PostQuitMessage(0) };
             return LRESULT(0);
         }
@@ -317,6 +331,10 @@ fn run() {
 }
 
 fn main() {
+    // Install / uninstall / update steps, and the first run from a download.
+    if setup::early() {
+        return;
+    }
     unsafe {
         let _single = CreateMutexW(None, true, w!("Local\\IsletNotch.SingleInstance"));
         if GetLastError() == ERROR_ALREADY_EXISTS {
@@ -336,6 +354,10 @@ fn main() {
     }
     sys::migrate_from_islet();
     // A crash leaves one line in %APPDATA%\\Perch\\crash.log (never sent anywhere).
+    // Safe Mode: three crashes within a minute, or Shift held while Perch starts.
+    let crashes = store::data_dir().and_then(|d| std::fs::read_to_string(d.join("crash.log")).ok()).unwrap_or_default();
+    let shift = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x10) } < 0;
+    dock::set_safe(shift || dock::crash_loop(&crashes, store::now_ms() as u64));
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         if let Some(dir) = store::data_dir() {
@@ -345,6 +367,7 @@ fn main() {
             if std::fs::metadata(&path).map_or(0, |m| m.len()) > 64 * 1024 {
                 let _ = std::fs::remove_file(&path); // keep it small
             }
+            dock::taskbar::emergency_restore(); // a crash never leaves the taskbar hidden
             if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
                 let at = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
                 let what = info.payload().downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| info.payload().downcast_ref::<String>().cloned()).unwrap_or_default();
@@ -380,4 +403,75 @@ fn main() {
     // restart Islet through RegisterApplicationRestart.
     APP.with(|c| std::mem::forget(c.borrow_mut().take()));
     std::process::exit(0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A nested message (SetWindowPos inside `handle` sends one) used to run the queue while the
+    /// app was borrowed: Settings opened as a blank window from the notch's Settings buttons.
+    #[test]
+    fn deferred_jobs_wait_until_the_app_is_free() {
+        APP.with(|c| {
+            let _outer = c.borrow_mut();
+            defer(Deferred::OpenSettingsAt(settings::SEC_PHONE));
+            run_deferred(HWND::default());
+            assert_eq!(DEFERRED.with(|q| q.borrow().len()), 1, "kept for later");
+        });
+        DEFERRED.with(|q| q.borrow_mut().clear());
+    }
+
+    /// Notch → Share → LocalSend → Settings: the button's deferred job opens Settings on Phone &
+    /// sharing, and its first frame draws that page's controls (not a blank window).
+    #[test]
+    fn the_notch_opens_settings_on_the_page_it_names() {
+        unsafe {
+            let _ = OleInitialize(None);
+        }
+        let hwnd = create_window().expect("window");
+        APP.with(|c| *c.borrow_mut() = Some(app::App::new(hwnd).expect("app")));
+        defer(Deferred::OpenSettingsAt(settings::SEC_PHONE));
+        run_deferred(hwnd);
+        let (page, hits) = with_app_pub(|a| {
+            settings::frame(a, 0.016);
+            a.settings_win.as_ref().map(|s| (s.page, s.hits.clone()))
+        })
+        .flatten()
+        .expect("Settings is open and stored");
+        assert_eq!(page, settings::SEC_PHONE);
+        assert!(hits.iter().any(|(_, act)| *act == settings::SAct::Toggle(settings::Key::LsEnabled)), "LocalSend's switch is drawn");
+        // Again while it's open (on another page): it switches, still one window.
+        with_app_pub(|a| a.settings_win.as_mut().unwrap().page = settings::SEC_HOME);
+        defer(Deferred::OpenSettingsAt(settings::SEC_PHONE));
+        run_deferred(hwnd);
+        assert_eq!(with_app_pub(|a| a.settings_win.as_ref().map(|s| s.page)).flatten(), Some(settings::SEC_PHONE));
+        // Every page draws something, and Settings stays open throughout.
+        for page in 0..20u8 {
+            defer(Deferred::OpenSettingsAt(page));
+            run_deferred(hwnd);
+            let drawn = with_app_pub(|a| {
+                settings::frame(a, 0.016);
+                a.settings_win.as_ref().map(|s| (s.page, s.hits.len()))
+            })
+            .flatten();
+            assert!(drawn.is_some_and(|(p, n)| p == page && n > 20), "page {page}: {drawn:?}");
+        }
+        defer(Deferred::OpenSettingsAt(settings::SEC_ABOUT));
+        run_deferred(hwnd);
+        let about = with_app_pub(|a| {
+            settings::frame(a, 0.016);
+            a.settings_win.as_ref().map(|s| s.hits.iter().any(|(_, h)| *h == settings::SAct::Button(settings::Key::UpdateCheck)))
+        })
+        .flatten();
+        assert_eq!(about, Some(true), "About has the update button");
+        let win = with_app_pub(|a| a.settings_win.take().map(|s| s.hwnd)).flatten();
+        unsafe {
+            if let Some(w) = win {
+                let _ = DestroyWindow(w);
+            }
+            let _ = DestroyWindow(hwnd);
+        }
+        APP.with(|c| *c.borrow_mut() = None);
+    }
 }

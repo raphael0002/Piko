@@ -67,8 +67,10 @@ pub const WM_APP_SYS: u32 = WM_APP + 39; // Box<sysmon::Sample>
 pub const WM_APP_SERVERS: u32 = WM_APP + 40; // Box<Vec<sysmon::Server>>
 pub const WM_APP_DOWNLOADS: u32 = WM_APP + 41; // Box<downloads::Snapshot>
 pub const WM_APP_RUN: u32 = WM_APP + 42; // Box<runner::Finished>
+pub const WM_APP_UPDATE: u32 = WM_APP + 96; // setup::state() changed
 pub const WM_APP_MIXER: u32 = WM_APP + 43; // Box<Vec<MixerApp>>
 pub const WM_APP_PICKED: u32 = WM_APP + 44; // Box<Vec<String>>: files chosen in the Open dialog
+pub const WM_APP_ICONPACK: u32 = WM_APP + 45; // Box<Result<dock::import::Report, String>>: an icon pack import finished
 
 pub fn hwnd() -> HWND {
     HWND(HWND_RAW.load(Ordering::Relaxed) as *mut _)
@@ -209,6 +211,57 @@ pub fn decode_stream(stream: &IStream, max: u32) -> Option<(u32, u32, Vec<u8>)> 
     }
 }
 
+/// Decoded premultiplied BGRA: (width, height, pixels).
+pub type Pixels = (u32, u32, Vec<u8>);
+
+/// Decode an image file's bytes (any WIC format; for multi-image files such as ICO, the largest
+/// frame) → (original width, original height, scaled-to-fit-`max` premultiplied BGRA).
+pub fn decode_largest(bytes: &[u8], max: u32) -> Option<(u32, u32, Pixels)> {
+    let f = wic()?;
+    unsafe {
+        let stream = SHCreateMemStream(Some(bytes))?;
+        let dec = f.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand).ok()?;
+        let n = dec.GetFrameCount().ok()?.min(64);
+        let mut best: Option<(u32, u32, IWICBitmapFrameDecode)> = None;
+        for i in 0..n {
+            let Ok(fr) = dec.GetFrame(i) else { continue };
+            let (mut w, mut h) = (0, 0);
+            if fr.GetSize(&mut w, &mut h).is_ok() && best.as_ref().is_none_or(|b| w * h > b.0 * b.1) {
+                best = Some((w, h, fr));
+            }
+        }
+        let (w, h, fr) = best?;
+        Some((w, h, wic_pixels(&f, &fr.cast().ok()?, max)?))
+    }
+}
+
+/// Write premultiplied BGRA pixels as a PNG.
+pub fn save_png(path: &std::path::Path, w: u32, h: u32, px: &[u8]) -> bool {
+    let Some(f) = wic() else { return false };
+    (|| -> Option<()> {
+        unsafe {
+            let bmp = f.CreateBitmapFromMemory(w, h, &GUID_WICPixelFormat32bppPBGRA, w * 4, px).ok()?;
+            let conv = f.CreateFormatConverter().ok()?;
+            conv.Initialize(&bmp, &GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
+            let stream = f.CreateStream().ok()?;
+            stream.InitializeFromFilename(&HSTRING::from(path.as_os_str()), GENERIC_WRITE.0).ok()?;
+            let enc = f.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null()).ok()?;
+            enc.Initialize(&stream, WICBitmapEncoderNoCache).ok()?;
+            let (mut fe, mut props) = (None, None);
+            enc.CreateNewFrame(&mut fe, &mut props).ok()?;
+            let fe = fe?;
+            fe.Initialize(props.as_ref()).ok()?;
+            fe.SetSize(w, h).ok()?;
+            let mut pf = GUID_WICPixelFormat32bppBGRA;
+            fe.SetPixelFormat(&mut pf).ok()?;
+            fe.WriteSource(&conv, std::ptr::null()).ok()?;
+            fe.Commit().ok()?;
+            enc.Commit().ok()
+        }
+    })()
+    .is_some()
+}
+
 /// Shell thumbnail (or icon) for a file, decoded off the UI thread.
 pub fn spawn_thumb(key: u64, path: String) {
     spawn_thumbs(vec![(key, path)]);
@@ -229,12 +282,40 @@ pub fn spawn_thumbs(items: Vec<(u64, String)>) {
     });
 }
 
+/// Icons (never content previews) at `size` pixels, for the dock. ICONONLY matters: without it
+/// Store apps whose assets lack the requested size come back as a 44 px plate with no alpha.
+pub fn spawn_icons(items: Vec<(u64, String)>, size: i32) {
+    if items.is_empty() {
+        return;
+    }
+    std::thread::spawn(move || {
+        com_mta();
+        for (key, path) in items {
+            // Image files (custom and icon-pack icons) are drawn as themselves, not as their file-type icon.
+            let image = std::path::Path::new(&path).extension().is_some_and(|x| ["png", "jpg", "jpeg", "bmp", "ico"].iter().any(|e| x.eq_ignore_ascii_case(e)));
+            let flags = if image { SIIGBF_BIGGERSIZEOK } else { SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK };
+            if let Some((w, h, px)) = thumb_flags(&path, size, flags) {
+                post(WM_APP_THUMB, Decoded { key, w, h, px });
+            }
+        }
+    });
+}
+
+/// An image (or any file's shell thumbnail) as BGRA pixels, at most `size` px. Blocking.
+pub fn image_pixels(path: &str, size: i32) -> Option<(u32, u32, Vec<u8>)> {
+    thumb(path, size)
+}
+
 fn thumb(path: &str, size: i32) -> Option<(u32, u32, Vec<u8>)> {
+    thumb_flags(path, size, SIIGBF_BIGGERSIZEOK)
+}
+
+fn thumb_flags(path: &str, size: i32, flags: SIIGBF) -> Option<(u32, u32, Vec<u8>)> {
     // The shell's parser wants backslashes (paths from some apps and scripts use '/').
     let path = if path.starts_with("shell:") { path.to_string() } else { path.replace('/', "\\") };
     unsafe {
         let fac: IShellItemImageFactory = SHCreateItemFromParsingName(&HSTRING::from(path.as_str()), None).ok()?;
-        let hbmp = fac.GetImage(SIZE { cx: size, cy: size }, SIIGBF_BIGGERSIZEOK).ok()?;
+        let hbmp = fac.GetImage(SIZE { cx: size, cy: size }, flags).ok()?;
         let f = wic();
         let out = f.as_ref().and_then(|f| {
             let bmp = f.CreateBitmapFromHBITMAP(hbmp, HPALETTE::default(), WICBitmapUsePremultipliedAlpha).ok()?;
@@ -749,6 +830,32 @@ pub fn app_in_front_on(mon: HMONITOR, me: HWND) -> bool {
     }
 }
 
+/// Is `fg` an app window maximized on `mon` (or filling its work area, like a snapped-full
+/// window)? The desktop, the taskbar and our own windows never count.
+pub fn maximized_on(mon: HMONITOR, fg: HWND, me: HWND) -> bool {
+    unsafe {
+        if fg.is_invalid() || fg == me || IsIconic(fg).as_bool() || !crate::dock::apps::is_app_window(fg) || MonitorFromWindow(fg, MONITOR_DEFAULTTONULL) != mon {
+            return false;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(fg, Some(&mut pid));
+        if pid == std::process::id() {
+            return false;
+        }
+        if IsZoomed(fg).as_bool() {
+            return true;
+        }
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let mut wr = RECT::default();
+        if !GetMonitorInfoW(mon, &mut mi).as_bool() || GetWindowRect(fg, &mut wr).is_err() {
+            return false;
+        }
+        let w = mi.rcWork;
+        // Within a few pixels of the work area on every side (invisible resize borders included).
+        wr.left <= w.left + 8 && wr.top <= w.top + 8 && wr.right >= w.right - 8 && wr.bottom >= w.bottom - 8
+    }
+}
+
 pub fn fullscreen_on(mon: HMONITOR, me: HWND) -> bool {
     unsafe {
         if let Ok(s) = SHQueryUserNotificationState() {
@@ -950,6 +1057,78 @@ pub fn register_drop(hwnd: HWND) {
     }
 }
 
+/// A drop target for another window (the dock). Dropped files arrive as `msg` with
+/// Box<(Vec<String>, x, y)> (screen pixels); while a file drag hovers, `msg + 1` reports where
+/// (wp 1, lp = screen x | y << 16, only when it moves) and wp 0 when it leaves.
+#[implement(IDropTarget)]
+struct FilesTo {
+    hwnd: isize,
+    msg: u32,
+    accept: std::cell::Cell<bool>,
+    last: std::cell::Cell<isize>,
+}
+
+impl FilesTo_Impl {
+    fn hover(&self, pt: Option<&POINTL>) {
+        let h = HWND(self.hwnd as *mut _);
+        let (wp, lp) = match pt {
+            Some(p) => (1, ((p.y as u16 as isize) << 16) | p.x as u16 as isize),
+            None => (0, -1),
+        };
+        if self.last.replace(lp) != lp || wp == 0 {
+            unsafe {
+                let _ = PostMessageW(Some(h), self.msg + 1, WPARAM(wp), LPARAM(lp));
+            }
+        }
+    }
+}
+
+impl IDropTarget_Impl for FilesTo_Impl {
+    fn DragEnter(&self, data: Ref<IDataObject>, _: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
+        let ok = data.as_ref().map(has_files).unwrap_or(false);
+        self.accept.set(ok);
+        self.last.set(-2);
+        unsafe { *effect = if ok { DROPEFFECT_COPY } else { DROPEFFECT_NONE } };
+        if ok {
+            self.hover(Some(pt));
+        }
+        Ok(())
+    }
+    fn DragOver(&self, _: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
+        let ok = self.accept.get();
+        unsafe { *effect = if ok { DROPEFFECT_COPY } else { DROPEFFECT_NONE } };
+        if ok {
+            self.hover(Some(pt));
+        }
+        Ok(())
+    }
+    fn DragLeave(&self) -> Result<()> {
+        self.hover(None);
+        Ok(())
+    }
+    fn Drop(&self, data: Ref<IDataObject>, _: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
+        let files = data.as_ref().map(read_files).unwrap_or_default();
+        unsafe { *effect = if files.is_empty() { DROPEFFECT_NONE } else { DROPEFFECT_COPY } };
+        if !files.is_empty() {
+            let p = Box::into_raw(Box::new((files, pt.x, pt.y)));
+            unsafe {
+                if PostMessageW(Some(HWND(self.hwnd as *mut _)), self.msg, WPARAM(0), LPARAM(p as isize)).is_err() {
+                    drop(Box::from_raw(p));
+                }
+            }
+        }
+        self.hover(None);
+        Ok(())
+    }
+}
+
+pub fn register_drop_to(hwnd: HWND, msg: u32) {
+    let t: IDropTarget = FilesTo { hwnd: hwnd.0 as isize, msg, accept: Default::default(), last: Default::default() }.into();
+    unsafe {
+        let _ = RegisterDragDrop(hwnd, &t);
+    }
+}
+
 /// Shell data object for a file (CF_HDROP + shell formats); what Explorer would drag.
 pub fn file_data(path: &str) -> Option<IDataObject> {
     unsafe {
@@ -1044,9 +1223,14 @@ pub fn autostart() -> bool {
 }
 
 pub fn set_autostart(on: bool) {
+    let exe = std::env::current_exe().ok();
+    set_autostart_exe(exe.as_deref().filter(|_| on));
+}
+
+/// Start `exe` with Windows (None: don't).
+pub fn set_autostart_exe(exe: Option<&std::path::Path>) {
     unsafe {
-        if on {
-            let Ok(exe) = std::env::current_exe() else { return };
+        if let Some(exe) = exe {
             let v: Vec<u16> = format!("\"{}\"", exe.display()).encode_utf16().chain(std::iter::once(0)).collect();
             let _ = RegSetKeyValueW(HKEY_CURRENT_USER, RUN_KEY, RUN_VALUE, REG_SZ.0, Some(v.as_ptr().cast()), (v.len() * 2) as u32);
         } else {
@@ -1344,6 +1528,15 @@ pub fn recycle(path: &str) -> bool {
     unsafe { SHFileOperationW(&mut op) == 0 && !op.fAnyOperationsAborted.as_bool() }
 }
 
+/// Move (or copy) files into a folder the way Explorer does: undoable, with Windows' own
+/// progress and name-conflict dialogs. Blocking: call from a worker thread.
+pub fn move_files(files: &[String], to: &str, copy: bool) -> bool {
+    let from: Vec<u16> = files.iter().flat_map(|f| f.encode_utf16().chain([0])).chain([0]).collect();
+    let dest: Vec<u16> = to.encode_utf16().chain([0, 0]).collect();
+    let mut op = SHFILEOPSTRUCTW { wFunc: if copy { FO_COPY } else { FO_MOVE }, pFrom: PCWSTR(from.as_ptr()), pTo: PCWSTR(dest.as_ptr()), fFlags: FOF_ALLOWUNDO.0 as u16, ..Default::default() };
+    unsafe { SHFileOperationW(&mut op) == 0 && !op.fAnyOperationsAborted.as_bool() }
+}
+
 /// The Open dialog (multi-select). Modal: call only while the app isn't borrowed.
 /// Posts WM_APP_PICKED with the chosen files (nothing if cancelled).
 pub fn pick_files(owner: HWND) {
@@ -1367,6 +1560,53 @@ pub fn pick_files(owner: HWND) {
         if !out.is_empty() {
             post(WM_APP_PICKED, out);
         }
+    }
+}
+
+/// The Open dialog for one image (custom dock icons). Modal: call only while the app isn't borrowed.
+pub fn pick_image(owner: HWND) -> Option<String> {
+    unsafe {
+        let d = CoCreateInstance::<_, IFileOpenDialog>(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let _ = d.SetOptions(FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM);
+        let _ = d.SetTitle(&HSTRING::from("Choose an icon"));
+        let types = [
+            windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC { pszName: windows::core::w!("Images"), pszSpec: windows::core::w!("*.png;*.ico;*.jpg;*.jpeg;*.bmp") },
+            windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC { pszName: windows::core::w!("All files"), pszSpec: windows::core::w!("*.*") },
+        ];
+        let _ = d.SetFileTypes(&types);
+        d.Show(Some(owner)).ok()?;
+        let item = d.GetResult().ok()?;
+        let p = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as _));
+        s
+    }
+}
+
+/// The Open dialog for icon packs: zips or images, several at once. Modal: call only while the
+/// app isn't borrowed.
+pub fn pick_pack(owner: HWND) -> Vec<std::path::PathBuf> {
+    unsafe {
+        let Ok(d) = CoCreateInstance::<_, IFileOpenDialog>(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) else { return Vec::new() };
+        let _ = d.SetOptions(FOS_ALLOWMULTISELECT | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM);
+        let _ = d.SetTitle(&HSTRING::from("Choose an icon pack (a zip, or icon images)"));
+        let types = [
+            windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC { pszName: windows::core::w!("Icon packs and icons"), pszSpec: windows::core::w!("*.zip;*.png;*.ico;*.icns;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff;*.webp;*.heic") },
+            windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC { pszName: windows::core::w!("All files"), pszSpec: windows::core::w!("*.*") },
+        ];
+        let _ = d.SetFileTypes(&types);
+        if d.Show(Some(owner)).is_err() {
+            return Vec::new();
+        }
+        let Ok(items) = d.GetResults() else { return Vec::new() };
+        let mut out = Vec::new();
+        for i in 0..items.GetCount().unwrap_or(0) {
+            if let Ok(p) = items.GetItemAt(i).and_then(|it| it.GetDisplayName(SIGDN_FILESYSPATH)) {
+                out.push(std::path::PathBuf::from(p.to_string().unwrap_or_default()));
+                CoTaskMemFree(Some(p.0 as _));
+            }
+        }
+        out
     }
 }
 
@@ -1596,6 +1836,25 @@ pub fn set_hotkey(hwnd: HWND, on: bool) {
 
 #[cfg(test)]
 mod tests {
+    /// Dock icon probe: corner alpha of Store-app icons per size and flag.
+    /// `cargo test icon_plate_probe -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn icon_plate_probe() {
+        use windows::Win32::UI::Shell::*;
+        super::com_mta();
+        for id in ["windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel", "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App", "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"] {
+            let path = crate::launcher::shell_path(id);
+            for size in [64, 112, 128, 256] {
+                for (fname, flags) in [("bigger", SIIGBF_BIGGERSIZEOK), ("icononly", SIIGBF_ICONONLY), ("icon+bigger", SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK)] {
+                    let r = super::thumb_flags(&path, size, flags);
+                    let desc = r.map(|(w, h, px)| format!("{w}x{h} corner a={} rgb={:?}", px[3], &px[0..3])).unwrap_or("none".into());
+                    println!("{:<14} {size:>3} {fname:<12} {desc}", id.split('_').next().unwrap_or(id));
+                }
+            }
+        }
+    }
+
     #[test]
     fn shell_thumbnails_for_images_and_apps() {
         super::com_mta();

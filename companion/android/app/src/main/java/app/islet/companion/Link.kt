@@ -346,7 +346,7 @@ object Link {
     fun sendFiles(items: List<Outgoing>, quiet: Boolean = false) {
         if (state != State.Connected) {
             items.forEach { runCatching { it.stream.close() } }
-            if (!quiet) Notify.event(app, "Not connected", "Open Islet on the PC, on the same Wi-Fi")
+            if (!quiet) Notify.event(app, "Not connected", "Open Perch on the PC, on the same Wi-Fi")
             return
         }
         files.execute {

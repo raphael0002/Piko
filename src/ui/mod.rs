@@ -20,6 +20,7 @@ use crate::gfx::*;
 use crate::store::{local_at, mmss, now_ms, Phase};
 use crate::theme::{self, ic, mix, with_alpha, BLACK, BLUE, CARD, CYAN, DIM, FAINT, GREEN, ORANGE, PAD, PURPLE, RED, TOP, WHITE, YELLOW};
 
+pub mod dock;
 mod face;
 mod pages;
 
@@ -238,6 +239,26 @@ fn outline(g: &Gfx, s: f32, x0: f32, w: f32, h: f32, r: f32, floating: bool) -> 
     outline_pad(g, s, x0, w, h, r, floating, 0.0)
 }
 
+/// Rounded rectangle (DIPs in, `s` = pixels per DIP out), corners as cubic circle arcs.
+pub(crate) fn rrect_path(g: &Gfx, s: f32, x0: f32, y0: f32, w: f32, h: f32, r: f32) -> Option<ID2D1PathGeometry> {
+    let r = r.min(w / 2.0).min(h / 2.0).max(0.0);
+    let k = r * 0.448;
+    let (x1, y1) = (x0 + w, y0 + h);
+    let p = |x: f32, y: f32| v2(x * s, y * s);
+    g.geometry(|sk| unsafe {
+        sk.BeginFigure(p(x0 + r, y0), D2D1_FIGURE_BEGIN_FILLED);
+        sk.AddLine(p(x1 - r, y0));
+        sk.AddBezier(&D2D1_BEZIER_SEGMENT { point1: p(x1 - k, y0), point2: p(x1, y0 + r - k), point3: p(x1, y0 + r) });
+        sk.AddLine(p(x1, y1 - r));
+        sk.AddBezier(&D2D1_BEZIER_SEGMENT { point1: p(x1, y1 - r + k), point2: p(x1 - r + k, y1), point3: p(x1 - r, y1) });
+        sk.AddLine(p(x0 + r, y1));
+        sk.AddBezier(&D2D1_BEZIER_SEGMENT { point1: p(x0 + r - k, y1), point2: p(x0, y1 - r + k), point3: p(x0, y1 - r) });
+        sk.AddLine(p(x0, y0 + r));
+        sk.AddBezier(&D2D1_BEZIER_SEGMENT { point1: p(x0, y0 + r - k), point2: p(x0 + r - k, y0), point3: p(x0 + r, y0) });
+        sk.EndFigure(D2D1_FIGURE_END_CLOSED);
+    })
+}
+
 /// The outline grown outward by `pad` DIPs (negative: shrunk), same shape.
 #[allow(clippy::too_many_arguments)]
 fn outline_pad(g: &Gfx, s: f32, x0: f32, w: f32, h: f32, r: f32, floating: bool, pad: f32) -> Option<ID2D1PathGeometry> {
@@ -245,22 +266,7 @@ fn outline_pad(g: &Gfx, s: f32, x0: f32, w: f32, h: f32, r: f32, floating: bool,
     if floating {
         // Floating style: a free-standing capsule, no shoulders melting into the edge.
         let r = (r.min(h / 2.0).min(w / 2.0) + pad).max(0.0);
-        let (x0, w, y0, h) = (x0 - pad, w + 2.0 * pad, -pad, h + pad);
-        let k = r * 0.448;
-        let x1 = x0 + w;
-        let p = |x: f32, y: f32| v2(x * s, y * s);
-        return g.geometry(|sk| unsafe {
-            sk.BeginFigure(p(x0 + r, y0), D2D1_FIGURE_BEGIN_FILLED);
-            sk.AddLine(p(x1 - r, y0));
-            sk.AddBezier(&D2D1_BEZIER_SEGMENT { point1: p(x1 - k, y0), point2: p(x1, y0 + r - k), point3: p(x1, y0 + r) });
-            sk.AddLine(p(x1, h - r));
-            sk.AddBezier(&D2D1_BEZIER_SEGMENT { point1: p(x1, h - r + k), point2: p(x1 - r + k, h), point3: p(x1 - r, h) });
-            sk.AddLine(p(x0 + r, h));
-            sk.AddBezier(&D2D1_BEZIER_SEGMENT { point1: p(x0 + r - k, h), point2: p(x0, h - r + k), point3: p(x0, h - r) });
-            sk.AddLine(p(x0, y0 + r));
-            sk.AddBezier(&D2D1_BEZIER_SEGMENT { point1: p(x0, y0 + r - k), point2: p(x0 + r - k, y0), point3: p(x0 + r, y0) });
-            sk.EndFigure(D2D1_FIGURE_END_CLOSED);
-        });
+        return rrect_path(g, s, x0 - pad, -pad, w + 2.0 * pad, h + 2.0 * pad, r);
     }
     let f = FLARE.min(h * 0.45);
     let r = (r.min(h - f).min(w / 2.0) + pad).max(0.0);

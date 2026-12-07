@@ -160,6 +160,10 @@ pub struct Settings {
     /// Settings migrations already applied (0 = a file from before they existed).
     #[serde(default)]
     pub rev: u32,
+    /// Look for a new version once a day (nothing installs without the user).
+    pub auto_update: bool,
+    /// When updates were last looked for (ms since the epoch).
+    pub update_checked: u64,
 }
 
 /// Default tab bar: the everyday modules (the rest live under More).
@@ -223,6 +227,8 @@ impl Default for Settings {
             cpu_alerts: false,
             download_peek: true,
             screenshot_peek: true,
+            auto_update: true,
+            update_checked: 0,
             rev: 2,
         }
     }
@@ -405,6 +411,343 @@ impl Default for FocusCfg {
     }
 }
 
+/// What a dock slot holds.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DockKind {
+    /// Apps-folder id (AUMID or known-folder path) or a program's full path.
+    App { app: String },
+    /// Any other file or folder, opened with its default handler.
+    File { path: String },
+    Separator,
+    /// Empty space, in tiles.
+    Spacer { w: f32 },
+    RecycleBin,
+    /// Several apps behind one tile (app ids, like `App`).
+    Group { name: String, apps: Vec<String> },
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct DockItem {
+    /// Stable identity (animations follow the item, not its index).
+    pub id: u32,
+    #[serde(flatten)]
+    pub kind: DockKind,
+    /// User rename; None = the app's own name.
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+/// The dock (`crate::dock`): its items and every option. Sizes are DIPs.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct DockCfg {
+    pub on: bool,
+    pub items: Vec<DockItem>,
+    /// Icon pack folder name in `icons\` ("" = none).
+    pub icon_pack: String,
+    /// Custom icons: lower-case app id or path → image file.
+    pub icons: BTreeMap<String, String>,
+    /// Style pack drawn over every icon (`dock::icons::STYLES`: 0 Original … 4 Pastel).
+    pub icon_style: u8,
+    /// Earlier (icon pack, style) choices, newest last: Undo in the icon gallery.
+    pub look_undo: Vec<(String, u8)>,
+    /// The item set in use, and the others (profiles: Work, Personal …) by name.
+    pub profile: String,
+    pub profiles: BTreeMap<String, Vec<DockItem>>,
+    pub next_id: u32,
+    /// Taskbar pins were imported once (first time the dock is turned on).
+    pub seeded: bool,
+    /// 0 bottom, 1 left, 2 right.
+    pub edge: u8,
+    /// 0 = primary display, then the others in Windows order (like the notch).
+    pub display: u32,
+    /// 0 the display above, 1 follow the active window, 2 every display.
+    pub mode: u8,
+    /// Theme name: built in (`dock::theme::BUILTIN`) or a file in `themes\`.
+    pub theme: String,
+    /// Distance between the shelf and the screen edge (DIPs, 0–40).
+    pub gap: f32,
+    /// Where the row sits along its edge: 0 start (left / top), 0.5 centre, 1 end.
+    pub along: f32,
+    /// Extra space between icons (DIPs at the chosen size, 0–32; shrinks with the icons).
+    pub spacing: f32,
+    /// Dock size: the shelf's icon cell across the edge (DIPs).
+    pub tile: f32,
+    /// Icon size inside it (DIPs, never above `tile`); 0 = the usual fill of the cell.
+    pub icon: f32,
+    pub magnify: bool,
+    pub max: f32,
+    /// Wave half-width, in tiles.
+    pub wave: f32,
+    /// Magnification style: 0 Smooth, 1 Wave, 2 Hop, 3 Lens (`dock::geom::Style`).
+    pub mag_style: u8,
+    /// Magnify enter / exit speed (× the default springs, 0.5–2).
+    pub mag_speed: f32,
+    /// How far the icon under the pointer rises, in tiles (0–0.2).
+    pub mag_lift: f32,
+    /// Pointer smoothing for jittery trackpads: 0 off, 1 light, 2 medium.
+    pub smoothing: u8,
+    /// 0 frosted glass, 1 clear glass, 2 solid.
+    pub glass: u8,
+    /// Corner radius as a fraction of the shelf's height.
+    pub radius: f32,
+    pub shadow: bool,
+    pub dots: bool,
+    /// Hold the pointer on an open app (or scroll up on it) to see its windows.
+    pub previews: bool,
+    /// Middle-click on an app: 0 opens a new window, 1 closes its windows.
+    pub middle_click: u8,
+    pub labels: bool,
+    /// Unread notifications per app (from the Notifications module).
+    pub badges: bool,
+    pub only_running: bool,
+    pub dim_minimized: bool,
+    pub autohide: bool,
+    /// Hide while the app in front is maximized on the dock's display (point at the edge to
+    /// bring it back), show again when it's restored or minimized. `autohide` overrides it.
+    pub dodge: bool,
+    pub reveal_ms: u32,
+    /// Slide-speed multiplier (0 = instant).
+    pub slide: f32,
+    pub hide_fullscreen: bool,
+    pub bounce_launch: bool,
+    pub bounce_attention: bool,
+    /// Motion profile: 0 Apple, 1 Snappy, 2 Playful, 3 Calm, 4 Instant (`dock::MOTIONS`).
+    pub motion: u8,
+    /// Every dock animation's speed (× durations, 0.5–2).
+    pub motion_speed: f32,
+    /// Launch bounce height in tiles (0.2–1.2); attention bounces go a little higher.
+    pub bounce_height: f32,
+    /// Launch bounces: 0 until the app opens, else 1–5.
+    pub bounce_count: u8,
+    /// 0 hop, 1 hop that decays (1, ½, ¼ …), 2 glow pulse instead of moving.
+    pub bounce_style: u8,
+    /// Auto-hide: 0 slides off the edge, 1 fades in place.
+    pub hide_style: u8,
+    /// Clicking the app that's already in front: 0 minimize (like the taskbar), 1 nothing, 2 next window.
+    pub front_click: u8,
+    /// Ctrl+Alt+D shows / hides the dock.
+    pub hotkey: bool,
+    /// The taskbar's auto-hide state before "Hide Windows taskbar" changed it (restored later).
+    pub taskbar_saved: Option<u32>,
+}
+
+/// How much of its cell an icon fills by default (the Mac's proportion).
+pub const ICON_FILL: f32 = 0.86;
+
+impl Default for DockCfg {
+    fn default() -> Self {
+        Self {
+            on: false,
+            items: Vec::new(),
+            icon_pack: String::new(),
+            icons: BTreeMap::new(),
+            icon_style: 0,
+            look_undo: Vec::new(),
+            profile: "Main".into(),
+            profiles: BTreeMap::new(),
+            next_id: 1,
+            seeded: false,
+            edge: 0,
+            display: 0,
+            mode: 0,
+            theme: "Apple".into(),
+            gap: 6.0,
+            along: 0.5,
+            spacing: 0.0,
+            tile: 48.0,
+            icon: 0.0,
+            magnify: true,
+            max: 96.0,
+            wave: 3.0,
+            mag_style: 0,
+            mag_speed: 1.0,
+            mag_lift: 0.0,
+            smoothing: 0,
+            glass: 0,
+            radius: 0.27,
+            shadow: true,
+            dots: true,
+            previews: true,
+            middle_click: 0,
+            labels: true,
+            badges: false,
+            only_running: false,
+            dim_minimized: false,
+            autohide: false,
+            dodge: true,
+            reveal_ms: 200,
+            slide: 1.0,
+            hide_fullscreen: true,
+            bounce_launch: true,
+            bounce_attention: true,
+            motion: 0,
+            motion_speed: 1.0,
+            bounce_height: 0.55,
+            bounce_count: 0,
+            bounce_style: 0,
+            hide_style: 0,
+            front_click: 0,
+            hotkey: true,
+            taskbar_saved: None,
+        }
+    }
+}
+
+impl DockCfg {
+    pub fn add(&mut self, at: usize, kind: DockKind) -> u32 {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.items.insert(at.min(self.items.len()), DockItem { id, kind, label: None });
+        id
+    }
+
+    /// Every profile name, the current one included.
+    pub fn profile_names(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.profiles.keys().cloned().collect();
+        if !v.contains(&self.profile) {
+            v.push(self.profile.clone());
+        }
+        v.sort_by_key(|n| n.to_lowercase());
+        v
+    }
+
+    /// Switch to profile `name`: the current items are kept under the current name, and a new
+    /// profile starts as a copy of them.
+    pub fn switch_profile(&mut self, name: &str) {
+        if name == self.profile || name.trim().is_empty() {
+            return;
+        }
+        let items = self.profiles.remove(name).unwrap_or_else(|| self.items.clone());
+        let old = std::mem::replace(&mut self.items, items);
+        self.profiles.insert(std::mem::replace(&mut self.profile, name.to_string()), old);
+        self.next_id = self.next_id.max(self.items.iter().map(|i| i.id + 1).max().unwrap_or(1));
+    }
+
+    /// A new profile (a copy of this one) with the first free "Profile N" name; switches to it.
+    pub fn new_profile(&mut self) -> String {
+        let names = self.profile_names();
+        let name = (2..100).map(|n| format!("Profile {n}")).find(|n| !names.contains(n)).unwrap_or_else(|| "Profile".into());
+        self.switch_profile(&name);
+        name
+    }
+
+    /// Delete the current profile (never the last one) and switch to another.
+    pub fn delete_profile(&mut self) {
+        let Some(next) = self.profile_names().into_iter().find(|n| *n != self.profile) else { return };
+        let items = self.profiles.remove(&next).unwrap_or_default();
+        self.items = items;
+        self.profile = next;
+    }
+
+    /// Choose motion profile `i`: its timing, plus the magnification and bounce styles that go with it.
+    pub fn set_motion(&mut self, i: u8) {
+        self.motion = i.min(4);
+        (self.mag_style, self.bounce_style) = match self.motion {
+            2 => (1, 0), // Playful: Wave
+            3 => (0, 2), // Calm: launch bounce becomes a glow
+            _ => (0, 0),
+        };
+    }
+
+    /// Choose theme `name`: its look, plus the size and magnification it was designed with.
+    pub fn set_theme(&mut self, name: &str) {
+        let t = crate::dock::theme::resolve(name);
+        self.theme = name.to_string();
+        if let Some(tile) = t.tile {
+            self.set_tile(tile);
+            self.icon = 0.0; // a theme's size brings its own proportions
+        }
+        if let Some(m) = t.magnify {
+            self.magnify = m;
+        }
+        self.gap = t.edge_gap;
+    }
+
+    /// The icon drawn in a resting cell (DIPs): the chosen size, or the usual 86 % of the cell.
+    pub fn icon_px(&self) -> f32 {
+        if self.icon > 0.0 { self.icon.min(self.tile) } else { self.tile * ICON_FILL }
+    }
+
+    /// Dock size `t`; the icons keep their size while they fit.
+    pub fn set_tile(&mut self, t: f32) {
+        if self.icon <= 0.0 {
+            self.icon = (self.tile * ICON_FILL).round(); // from now on its own size
+        }
+        self.tile = t.clamp(16.0, 128.0);
+        self.max = self.max.max(self.tile);
+        if self.icon > 0.0 {
+            self.icon = self.icon.min(self.tile);
+        }
+    }
+
+    /// Icon size `px`; the dock grows when they wouldn't fit.
+    pub fn set_icon(&mut self, px: f32) {
+        self.icon = px.clamp(16.0, 128.0);
+        if self.icon > self.tile {
+            self.set_tile(self.icon);
+        }
+    }
+
+    /// Use icon pack `pack` ("" = none) with style `style`, remembering the old look for Undo.
+    /// False if nothing changed.
+    pub fn apply_look(&mut self, pack: &str, style: u8) -> bool {
+        let style = style.min(4);
+        if self.icon_pack == pack && self.icon_style == style {
+            return false;
+        }
+        self.look_undo.push((std::mem::replace(&mut self.icon_pack, pack.to_string()), std::mem::replace(&mut self.icon_style, style)));
+        if self.look_undo.len() > 20 {
+            self.look_undo.remove(0);
+        }
+        true
+    }
+
+    /// Back to the look before the last `apply_look`. False if there's nothing to undo.
+    pub fn undo_look(&mut self) -> bool {
+        let Some((pack, style)) = self.look_undo.pop() else { return false };
+        (self.icon_pack, self.icon_style) = (pack, style);
+        true
+    }
+
+    /// Values from a hand-edited or older file pulled into their ranges.
+    pub fn clamp(&mut self) {
+        // The first dock's untouched defaults (56 / 112 / 0.33) → the Mac proportions.
+        if (self.tile, self.max, self.radius) == (56.0, 112.0, 0.33) {
+            (self.tile, self.max, self.radius) = (48.0, 96.0, 0.27);
+        }
+        self.tile = self.tile.clamp(16.0, 128.0);
+        self.max = self.max.clamp(self.tile, 256.0);
+        self.icon = if self.icon.is_finite() && self.icon > 0.0 { self.icon.clamp(16.0, self.tile) } else { 0.0 };
+        self.wave = self.wave.clamp(1.5, 6.0);
+        self.mag_style = self.mag_style.min(3);
+        self.mag_speed = if self.mag_speed.is_finite() { self.mag_speed.clamp(0.5, 2.0) } else { 1.0 };
+        self.mag_lift = if self.mag_lift.is_finite() { self.mag_lift.clamp(0.0, 0.2) } else { 0.0 };
+        self.smoothing = self.smoothing.min(2);
+        self.gap = if self.gap.is_finite() { self.gap.clamp(0.0, 40.0) } else { 6.0 };
+        self.spacing = if self.spacing.is_finite() { self.spacing.clamp(0.0, 32.0) } else { 0.0 };
+        self.along = if self.along.is_finite() { self.along.clamp(0.0, 1.0) } else { 0.5 };
+        self.radius = self.radius.clamp(0.2, 0.5);
+        self.slide = self.slide.clamp(0.0, 2.0);
+        self.motion = self.motion.min(4);
+        self.motion_speed = if self.motion_speed.is_finite() { self.motion_speed.clamp(0.5, 2.0) } else { 1.0 };
+        self.bounce_height = if self.bounce_height.is_finite() { self.bounce_height.clamp(0.2, 1.2) } else { 0.55 };
+        self.bounce_count = self.bounce_count.min(5);
+        self.bounce_style = self.bounce_style.min(2);
+        self.hide_style = self.hide_style.min(1);
+        self.middle_click = self.middle_click.min(1);
+        self.reveal_ms = self.reveal_ms.min(2000);
+        self.edge = self.edge.min(2);
+        self.glass = self.glass.min(2);
+        self.front_click = self.front_click.min(2);
+        self.mode = self.mode.min(2);
+        self.icon_style = self.icon_style.min(4);
+        self.look_undo.truncate(20);
+        self.next_id = self.next_id.max(self.items.iter().map(|i| i.id + 1).max().unwrap_or(1));
+    }
+}
+
 /// Shelf capacity: references to files (never copies), so this bounds thumbnails and the list.
 pub const SHELF_MAX: usize = 120;
 
@@ -428,6 +771,7 @@ pub struct Store {
     pub workspaces: Vec<Workspace>,
     /// Countdown timer length in seconds (Focus → Timer).
     pub timer_secs: u32,
+    pub dock: DockCfg,
 }
 
 fn path() -> Option<PathBuf> {
@@ -439,7 +783,8 @@ fn path() -> Option<PathBuf> {
 pub fn data_dir() -> Option<PathBuf> {
     static DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
-        let base = PathBuf::from(std::env::var_os("APPDATA")?);
+        // Tests never read or write the user's data (or start their sharing with their key).
+        let base = if cfg!(test) { std::env::temp_dir().join(format!("perch-test-{}", std::process::id())) } else { PathBuf::from(std::env::var_os("APPDATA")?) };
         let (new, old) = (base.join("Perch"), base.join("Islet"));
         if !new.exists() && old.is_dir() && std::fs::rename(&old, &new).is_err() {
             return Some(old);
@@ -453,6 +798,24 @@ impl Store {
     pub fn load() -> Self {
         let Some(p) = path() else { return Self::default() };
         let Ok(text) = std::fs::read_to_string(&p) else { return Self::default() };
+        let bak = p.with_extension("bak.json");
+        match Self::from_text(&text) {
+            Some(s) => {
+                // A known-good copy for the day state.json is damaged.
+                let _ = std::fs::write(&bak, &text);
+                s
+            }
+            None => {
+                // Keep the user's data for inspection instead of clobbering it on next save, and
+                // fall back to the last good copy before the defaults.
+                let _ = std::fs::rename(&p, p.with_extension("corrupt.json"));
+                std::fs::read_to_string(&bak).ok().and_then(|t| Self::from_text(&t)).unwrap_or_default()
+            }
+        }
+    }
+
+    /// Parse a state file and bring old values up to date.
+    fn from_text(text: &str) -> Option<Self> {
         match serde_json::from_str::<Store>(text.trim_start_matches('\u{feff}')) {
             Ok(mut s) => {
                 // Old defaults -> new snappier defaults (only if never customised).
@@ -476,16 +839,13 @@ impl Store {
                     s.settings.tabs = DEFAULT_TABS.iter().map(|t| t.to_string()).collect();
                 }
                 s.shelf.truncate(SHELF_MAX);
+                s.dock.clamp();
                 if matches!(s.settings.close_delay_ms, 260 | 150) {
                     s.settings.close_delay_ms = 80; // old defaults → snappier close
                 }
-                s
+                Some(s)
             }
-            Err(_) => {
-                // Keep the user's data for inspection instead of clobbering it on next save.
-                let _ = std::fs::rename(&p, p.with_extension("corrupt.json"));
-                Self::default()
-            }
+            Err(_) => None,
         }
     }
 
@@ -831,6 +1191,25 @@ pub fn parse_due(input: &str, now_sec_of_day: i64) -> (String, Option<i64>) {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn icon_looks_undo_in_order_and_survive_a_reload() {
+        let mut d = super::DockCfg::default();
+        assert!(!d.undo_look(), "nothing to undo yet");
+        assert!(d.apply_look("", 2));
+        assert!(d.apply_look("Neon", 2));
+        assert!(!d.apply_look("Neon", 2), "same look: no undo step");
+        // A restart keeps the history.
+        let mut d: super::DockCfg = serde_json::from_str(&serde_json::to_string(&d).unwrap()).unwrap();
+        assert!(d.undo_look());
+        assert_eq!((d.icon_pack.as_str(), d.icon_style), ("", 2));
+        assert!(d.undo_look());
+        assert_eq!((d.icon_pack.as_str(), d.icon_style), ("", 0), "back to the original icons");
+        for i in 0..30 {
+            d.apply_look("", (i % 4 + 1) as u8);
+        }
+        assert_eq!(d.look_undo.len(), 20, "history is capped");
+    }
+
+    #[test]
     fn month_grid_matches_real_calendars() {
         assert_eq!(super::month_grid(2026, 11), (6, 30), "Nov 2026 starts on a Sunday");
         assert_eq!(super::month_grid(2024, 2), (3, 29), "Feb 2024: Thursday, leap year");
@@ -972,5 +1351,94 @@ mod tests {
         let partial: Store = serde_json::from_str(r#"{"focus":{"focus_min":50}}"#).unwrap();
         assert_eq!(partial.focus.focus_min, 50);
         assert_eq!(partial.focus.short_min, 5);
+    }
+
+    #[test]
+    fn dock_roundtrip_and_old_files() {
+        let mut s = Store::default();
+        s.dock.add(0, DockKind::App { app: "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App".into() });
+        s.dock.add(1, DockKind::Separator);
+        s.dock.add(0, DockKind::Spacer { w: 0.5 });
+        let j = serde_json::to_string(&s).unwrap();
+        let back: Store = serde_json::from_str(&j).unwrap();
+        assert_eq!(back.dock.items, s.dock.items);
+        assert_eq!(back.dock.items.iter().map(|i| i.id).collect::<Vec<_>>(), vec![3, 1, 2]);
+        // A file from before the dock: off, defaults, no items.
+        let old: Store = serde_json::from_str(r#"{"timer_secs":60}"#).unwrap();
+        assert!(!old.dock.on && old.dock.items.is_empty() && old.dock.tile == 48.0);
+        let mut first = DockCfg { tile: 56.0, max: 112.0, radius: 0.33, ..DockCfg::default() };
+        first.clamp();
+        assert_eq!((first.tile, first.max, first.radius), (48.0, 96.0, 0.27), "first-version defaults move on");
+        let mut mine = DockCfg { tile: 56.0, max: 128.0, ..DockCfg::default() };
+        mine.clamp();
+        assert_eq!(mine.tile, 56.0, "a chosen size stays");
+        // Out-of-range values come back into range; next_id never reuses an id.
+        let mut d: DockCfg = serde_json::from_str(r#"{"tile":500,"max":10,"next_id":1,"items":[{"id":9,"kind":"separator"}]}"#).unwrap();
+        d.clamp();
+        assert_eq!((d.tile, d.max, d.next_id), (128.0, 128.0, 10));
+    }
+
+    #[test]
+    fn state_text_parses_or_is_rejected_for_the_backup() {
+        assert!(Store::from_text("{").is_none(), "a damaged file falls back to state.bak.json");
+        let good = serde_json::to_string(&Store::default()).unwrap();
+        assert!(Store::from_text(&good).is_some());
+        assert!(Store::from_text(&format!("\u{feff}{good}")).is_some(), "a BOM is fine");
+    }
+
+    #[test]
+    fn dock_profiles_keep_their_own_items() {
+        let mut d = DockCfg::default();
+        d.add(0, DockKind::App { app: "a".into() });
+        let main = d.items.clone();
+        assert_eq!(d.new_profile(), "Profile 2");
+        assert_eq!(d.items, main, "a new profile starts as a copy");
+        d.add(1, DockKind::App { app: "b".into() });
+        d.switch_profile("Main");
+        assert_eq!(d.items, main);
+        d.switch_profile("Profile 2");
+        assert_eq!(d.items.len(), 2);
+        assert_eq!(d.profile_names(), ["Main", "Profile 2"]);
+        d.delete_profile();
+        assert_eq!((d.profile.as_str(), d.items.clone()), ("Main", main));
+        assert_eq!(d.profile_names(), ["Main"]);
+        d.delete_profile();
+        assert_eq!(d.profile, "Main", "the last profile stays");
+        let g = serde_json::to_string(&DockKind::Group { name: "Dev".into(), apps: vec!["x".into()] }).unwrap();
+        assert!(serde_json::from_str::<DockKind>(&g).is_ok(), "{g}");
+    }
+
+    #[test]
+    fn dock_themes_set_their_size_and_unknown_ones_load() {
+        let mut d = DockCfg::default();
+        assert_eq!(d.theme, "Apple");
+        d.set_theme("Pill");
+        assert_eq!((d.theme.as_str(), d.tile, d.magnify), ("Pill", 40.0, false));
+        d.set_theme("Graphite");
+        assert_eq!((d.tile, d.magnify), (40.0, false), "themes without a size keep the user's");
+        d.set_theme("Apple");
+        assert_eq!((d.tile, d.magnify), (48.0, true));
+        let old: DockCfg = serde_json::from_str(r#"{"on": true}"#).unwrap();
+        assert_eq!(old.theme, "Apple", "files from before themes get Apple");
+        let j = serde_json::to_string(&DockItem { id: 1, kind: DockKind::RecycleBin, label: None }).unwrap();
+        assert!(j.contains("recycle_bin"), "{j}");
+    }
+
+    #[test]
+    fn dock_and_icon_sizes_move_independently_while_icons_fit() {
+        let mut d = DockCfg::default();
+        assert!((d.icon_px() - 48.0 * ICON_FILL).abs() < 1e-3, "auto: the usual fill");
+        d.set_tile(80.0);
+        assert_eq!((d.tile, d.icon_px()), (80.0, 41.0), "a bigger dock keeps the icons");
+        d.set_icon(30.0);
+        assert_eq!((d.tile, d.icon_px()), (80.0, 30.0), "smaller icons keep the dock");
+        d.set_icon(100.0);
+        assert_eq!((d.tile, d.icon_px()), (100.0, 100.0), "icons that wouldn't fit grow the dock");
+        d.set_tile(60.0);
+        assert_eq!((d.tile, d.icon_px()), (60.0, 60.0), "a dock smaller than its icons shrinks them");
+        assert!(d.max >= d.tile);
+        let mut j: DockCfg = serde_json::from_str(r#"{"tile": 50, "icon": 900}"#).unwrap();
+        j.clamp();
+        assert_eq!(j.icon, 50.0, "a hand-edited icon size fits its dock");
     }
 }

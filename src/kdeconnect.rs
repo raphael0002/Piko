@@ -515,7 +515,7 @@ fn adb_grant() -> Result<(), String> {
     }
     let out = run(&["shell", "pm", "grant", "app.islet.companion", "android.permission.READ_LOGS"])?;
     if out.contains("Unknown package") {
-        return Err("Install Islet Companion on the phone first".into());
+        return Err("Install Perch Companion on the phone first".into());
     }
     if out.to_ascii_lowercase().contains("exception") {
         return Err(out.lines().next().unwrap_or("The phone refused").chars().take(80).collect());

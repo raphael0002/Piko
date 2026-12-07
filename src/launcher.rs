@@ -23,7 +23,7 @@ pub fn scan() {
     });
 }
 
-fn list() -> Vec<AppEntry> {
+pub(crate) fn list() -> Vec<AppEntry> {
     let mut out = Vec::new();
     unsafe {
         let Ok(folder) = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from("shell:AppsFolder"), None) else { return out };

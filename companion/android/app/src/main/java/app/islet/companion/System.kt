@@ -22,12 +22,12 @@ object Clip {
     private val main = Handler(Looper.getMainLooper())
 
     fun set(c: Context, text: String) = main.post {
-        c.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Islet", text))
+        c.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Perch", text))
         Prefs.setClipSeen(c, System.currentTimeMillis() + 1_000) // came from the PC: in sync
     }
 }
 
-/** Files from the PC land in Downloads/Islet, visible to every app. */
+/** Files from the PC land in Downloads/Perch, visible to every app. */
 object Downloads {
     fun mime(name: String): String =
         MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase()) ?: "application/octet-stream"
@@ -36,7 +36,7 @@ object Downloads {
         val v = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, name)
             put(MediaStore.MediaColumns.MIME_TYPE, mime(name))
-            put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Islet")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Perch")
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
         return c.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v) ?: error("can't save")
@@ -59,7 +59,7 @@ object Notify {
         val nm = c.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
             NotificationChannel("link", "Connection to your PC", NotificationManager.IMPORTANCE_MIN).apply {
-                description = "Keeps the link to Islet open; tap Send clipboard to copy to the PC"
+                description = "Keeps the link to Perch open; tap Send clipboard to copy to the PC"
                 setShowBadge(false)
             },
         )
@@ -163,6 +163,6 @@ object Notify {
         } else {
             null
         }
-        event(c, "Received from ${Link.pcName}", "$name · in Downloads/Islet", PendingIntent.getActivity(c, nextId(), view, PendingIntent.FLAG_IMMUTABLE), preview)
+        event(c, "Received from ${Link.pcName}", "$name · in Downloads/Perch", PendingIntent.getActivity(c, nextId(), view, PendingIntent.FLAG_IMMUTABLE), preview)
     }
 }

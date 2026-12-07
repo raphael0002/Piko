@@ -23,7 +23,7 @@ fn post(gen: u64, text: String, append: bool, done: bool, err: bool) {
 fn client() -> Option<windows::Web::Http::HttpClient> {
     let c = windows::Web::Http::HttpClient::new().ok()?;
     if let Ok(h) = c.DefaultRequestHeaders() {
-        let _ = h.UserAgent().and_then(|ua| ua.TryParseAdd(&HSTRING::from("Perch/0.1 (open-source notch for Windows)")));
+        let _ = h.UserAgent().and_then(|ua| ua.TryParseAdd(&HSTRING::from(format!("Perch/{} (Windows)", env!("CARGO_PKG_VERSION")))));
     }
     Some(c)
 }

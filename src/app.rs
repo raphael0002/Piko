@@ -69,6 +69,8 @@ const T_CONFIRM: usize = 23;
 const T_SERVERS: usize = 24;
 /// Equaliser: read the output level while the bars are on screen.
 const T_METER: usize = 25;
+/// Looks for updates (at most once a day).
+const T_UPDATE: usize = 26;
 const METER_MS: u32 = 40;
 /// Collapse: how long content gets to leave before the shell follows (reference: ~90–120 ms).
 const SHELL_DELAY: std::time::Duration = std::time::Duration::from_millis(15);
@@ -836,7 +838,7 @@ pub struct App {
     /// System monitor sampling interval asked of the sampler thread (0 = stopped).
     sampler_ms: u32,
     /// App icons already requested (so a re-render doesn't ask again).
-    icon_req: std::collections::HashSet<u64>,
+    pub icon_req: std::collections::HashSet<u64>,
     /// Last sound-mixer write (drags are throttled).
     mix_at: Instant,
     /// Where the cursor was at the companion's last glance (screen pixels).
@@ -878,6 +880,8 @@ pub struct App {
     /// hidden, or showing another important one). Bounded, deduplicated, ordered by priority.
     queue: std::collections::VecDeque<(PeekKind, u32)>,
     pub settings_win: Option<crate::settings::SettingsWin>,
+    /// The dock window (`crate::dock`), while it's turned on.
+    pub dock: Option<crate::dock::Docks>,
 }
 
 /// A program started from the notch (WinGet).
@@ -1091,6 +1095,7 @@ impl App {
             pinned: false,
             queue: Default::default(),
             settings_win: None,
+            dock: None,
         };
         // Grow from nothing on launch: the first spring is the hello animation.
         a.retarget();
@@ -1098,8 +1103,22 @@ impl App {
     }
 
     /// Subscribe to every event source. Called once the window is live.
+    /// Looks for a new version if the user allows it and the last look was a day ago; again in 6 h.
+    fn check_updates(&mut self) {
+        unsafe {
+            SetTimer(Some(self.hwnd), T_UPDATE, 6 * 3600 * 1000, None);
+        }
+        let now = crate::store::now_ms() as u64;
+        if self.store.settings.auto_update && now.saturating_sub(self.store.settings.update_checked) > 24 * 3600 * 1000 {
+            self.store.settings.update_checked = now;
+            self.store.save();
+            crate::setup::check(self.hwnd.0 as isize);
+        }
+    }
+
     pub fn start(&mut self) {
         self.place();
+        self.check_updates();
         media::start();
         self.audio = sys::Audio::new();
         if let Some(a) = &self.audio {
@@ -1139,6 +1158,7 @@ impl App {
         self.schedule();
         self.schedule_clock();
         self.check_fullscreen();
+        crate::dock::sync(self);
     }
 
     // ---------------- geometry ----------------
@@ -1254,6 +1274,7 @@ impl App {
         keep.extend(self.dl.recent.iter().map(|d| path_key(&d.path)));
         keep.extend(self.store.launcher_pins.iter().map(|id| path_key(&crate::launcher::shell_path(id))));
         keep.extend(self.launcher_items().iter().map(|a| path_key(&crate::launcher::shell_path(&a.id))));
+        keep.extend(crate::dock::icon_keys(self));
         self.thumbs.retain(|k, _| keep.contains(k));
         self.icon_req.retain(|k| keep.contains(k));
     }
@@ -1665,6 +1686,7 @@ impl App {
             || self.fx.values().any(|f| !f.hover.settled() || !f.press.settled())
             || self.rolls.borrow().values().any(|r| r.start.elapsed().as_secs_f32() < ROLL_SECS)
             || crate::settings::needs_frame(self)
+            || crate::dock::needs_frame(self)
             || self.face.iter().any(|s| !s.settled())
             || (self.face_visible() && (self.face[crate::face::BOUNCE].value > 0.02 || self.face[crate::face::SPIN].value > 0.02 || self.face[crate::face::STAR].value > 0.02 || self.face[crate::face::TEAR].value > 0.02))
             || (self.expanded && self.page == Page::Ask && (self.ask.busy || (self.ask.shown as usize) < self.ask.answer.chars().count()))
@@ -1721,6 +1743,7 @@ impl App {
         m |= (self.rolls.borrow().values().any(|r| r.start.elapsed().as_secs_f32() < ROLL_SECS) as usize) << 4;
         m |= (crate::settings::needs_frame(self) as usize) << 5;
         m |= (self.face.iter().any(|s| !s.settled()) as usize) << 6;
+        m |= (crate::dock::needs_frame(self) as usize) << 7;
         m
     }
 
@@ -1785,6 +1808,7 @@ impl App {
         trace_slow(0xFFFF, (self.hidden as usize) * 2 + moving as usize, 0.0); // frames, by (hidden, moving)
         self.was_moving = moving;
         crate::settings::frame(self, dt);
+        crate::dock::frame(self);
         self.dirty = false;
         if !moving {
             self.update_region(true);
@@ -2577,6 +2601,7 @@ impl App {
     }
 
     fn check_fullscreen(&mut self) {
+        crate::dock::check_fullscreen(self);
         let fs = self.store.settings.hide_fullscreen && sys::fullscreen_on(self.mon, self.hwnd);
         if fs != self.hidden {
             self.hidden = fs;
@@ -3221,6 +3246,7 @@ impl App {
         self.sync_sampler();
         self.place();
         self.check_fullscreen();
+        crate::dock::sync(self);
         self.maybe_fetch_lyrics();
         self.schedule_lyric();
         self.schedule();
@@ -3374,6 +3400,11 @@ impl App {
                 }
                 self.schedule();
                 self.dirty = true;
+                if let Some(s) = &mut self.settings_win {
+                    s.dirty = true;
+                }
+            }
+            WM_APP_UPDATE => {
                 if let Some(s) = &mut self.settings_win {
                     s.dirty = true;
                 }
@@ -3736,6 +3767,8 @@ impl App {
                     }
                 }
             }
+            // Back from sleep: window lists and display layout may have changed under the dock.
+            WM_POWERBROADCAST if wp.0 == 18 => crate::dock::sync(self), // PBT_APMRESUMEAUTOMATIC
             WM_POWERBROADCAST if wp.0 as u32 == PBT_POWERSETTINGCHANGE => {
                 let s = unsafe { &*(lp.0 as *const POWERBROADCAST_SETTING) };
                 let v = unsafe { std::ptr::read_unaligned(s.Data.as_ptr() as *const u32) };
@@ -3780,9 +3813,17 @@ impl App {
                     self.retarget();
                 }
             }
+            WM_APP_ICONPACK => {
+                let r = unsafe { take::<Result<crate::dock::import::Report, String>>(lp) };
+                crate::settings::import_done(self, *r);
+            }
             WM_APP_THUMB => {
                 let d = unsafe { take::<Decoded>(lp) };
                 self.thumbs.insert(d.key, Image::new(d.w, d.h, d.px));
+                crate::dock::touch(self);
+                if let Some(s) = &mut self.settings_win {
+                    s.dirty = true; // the icon gallery shows dock icons too
+                }
                 if self.thumbs.len() > 320 {
                     self.prune_thumbs();
                 }
@@ -3855,7 +3896,11 @@ impl App {
                 }
                 self.check_fullscreen();
                 self.watch_fullscreen();
+                crate::dock::foreground(self);
+                crate::dock::dodge(self);
             }
+            crate::dock::WM_DOCK_REFRESH => crate::dock::refresh_now(self),
+            crate::dock::WM_DOCK_DODGE => crate::dock::dodge(self),
             WM_APP_DRAG if wp.0 == 2 => {
                 let on = self.hit(x, y) == Some(Act::DropSend);
                 if on != self.drop_send {
@@ -3892,6 +3937,7 @@ impl App {
                         self.peek(PeekKind::Note(id), 4500);
                     }
                 }
+                crate::dock::notes_changed(self);
                 self.dirty = true;
             }
             WM_APP_PRIVACY => {
@@ -4101,6 +4147,7 @@ impl App {
                     self.react(crate::face::Expr::Surprised, 1300); // on the hour: "ding!"
                 }
             }
+            T_UPDATE => self.check_updates(),
             T_REST => {
                 if self.idle_pill() {
                     self.rest = (self.rest + 1).min(2);
@@ -4365,7 +4412,7 @@ fn trim_alpha(w: u32, h: u32, px: &[u8]) -> (u32, u32, Vec<u8>) {
     (side as u32, side as u32, out)
 }
 
-fn monitor_scale(mon: HMONITOR) -> f32 {
+pub(crate) fn monitor_scale(mon: HMONITOR) -> f32 {
     let (mut x, mut y) = (96u32, 96u32);
     unsafe {
         let _ = GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut x, &mut y);
@@ -4464,9 +4511,6 @@ mod tests {
 
     #[test]
     fn os_events_become_the_right_overlays() {
-        let dir = std::env::temp_dir().join("islet-itest");
-        let _ = std::fs::create_dir_all(&dir);
-        std::env::set_var("APPDATA", &dir);
         unsafe {
             let _ = windows::Win32::System::Ole::OleInitialize(None);
         }
@@ -4731,7 +4775,6 @@ mod tests {
         unsafe {
             let _ = DestroyWindow(hwnd);
         }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

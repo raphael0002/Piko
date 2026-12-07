@@ -249,6 +249,23 @@ fn authorized(k: &str) -> bool {
 }
 
 fn serve(stream: TcpStream) -> std::io::Result<()> {
+    let w = stream.try_clone()?;
+    let r = answer(stream);
+    // Lingering close: end our side, then let the client finish before the socket goes. Closing
+    // with unread input makes Windows reset the connection, which can cut a reply short.
+    let _ = w.shutdown(std::net::Shutdown::Write);
+    let _ = w.set_read_timeout(Some(Duration::from_millis(500)));
+    let mut sink = [0u8; 4096];
+    let mut rd = &w;
+    for _ in 0..64 {
+        if !matches!(rd.read(&mut sink), Ok(n) if n > 0) {
+            break;
+        }
+    }
+    r
+}
+
+fn answer(stream: TcpStream) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(30)))?;
     stream.set_write_timeout(Some(Duration::from_secs(60)))?;
     stream.set_nodelay(true)?;
@@ -416,7 +433,7 @@ pub fn safe_name(n: &str) -> String {
 
 #[cfg(not(test))]
 pub(crate) fn inbox() -> PathBuf {
-    downloads().join("Islet")
+    downloads().join("Perch")
 }
 
 #[cfg(test)]
@@ -545,7 +562,7 @@ mod tests {
         s.write_all(req.as_bytes()).unwrap();
         s.write_all(body).unwrap();
         let mut out = Vec::new();
-        s.read_to_end(&mut out).unwrap();
+        s.read_to_end(&mut out).unwrap_or_else(|e| panic!("{}: {e} after {} bytes", req.lines().next().unwrap_or(""), out.len()));
         let split = out.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
         let status = String::from_utf8_lossy(&out[9..12]).parse().unwrap();
         (status, out[split + 4..].to_vec())

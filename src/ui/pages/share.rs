@@ -73,7 +73,7 @@ impl Ui<'_> {
         // Android link (Islet Companion / KDE Connect).
         let paired = &s.kde_paired;
         let kde_state = if !a.kde_on {
-            "Off · clipboard, notifications and files with Islet Companion".to_string()
+            "Off · clipboard, notifications and files with Perch Companion".to_string()
         } else if paired.is_empty() {
             "On · no phone paired yet".into()
         } else {
@@ -279,7 +279,7 @@ impl Ui<'_> {
         g.text("Pair your Android phone", tx, TOP + 4.0, tw, 22.0, 16.0, SEMIBOLD, Align::Left, WHITE);
         let steps = [
             "1  Scan with the phone's camera",
-            "2  Install Islet Companion from Google Play",
+            "2  Install Perch Companion from Google Play",
             "3  Open it: it connects by itself",
         ];
         for (i, s) in steps.iter().enumerate() {

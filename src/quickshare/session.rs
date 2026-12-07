@@ -445,7 +445,7 @@ pub fn receive(tcp: TcpStream, dir: &Path, sink: &mut dyn FnMut(Note)) -> Res<()
         Err(st) => {
             c.send_share(&response(st))?;
             c.finish();
-            return Err(if st == status::UNSUPPORTED_ATTACHMENT_TYPE { format!("{from} sent something Islet can't receive (only files and text)") } else { format!("{from} sent a transfer Islet refused") });
+            return Err(if st == status::UNSUPPORTED_ATTACHMENT_TYPE { format!("{from} sent something Perch can't receive (only files and text)") } else { format!("{from} sent a transfer Perch refused") });
         }
     };
     let total: u64 = files.iter().map(|f| f.2).sum();

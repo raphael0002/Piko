@@ -30,7 +30,7 @@ use crate::theme::ic;
 
 /// Default and minimum window size (DIPs).
 const W0: f32 = 1040.0;
-const H0: f32 = 820.0;
+const H0: f32 = 960.0;
 const MIN_W: f32 = 820.0;
 const MIN_H: f32 = 520.0;
 /// Sidebar width, its row height, and where its list starts (below the search box).
@@ -77,6 +77,10 @@ pub enum Key {
     CdDay,
     CdMonth,
     DataFolder,
+    UpdateCheck,
+    AutoUpdate,
+    Uninstall,
+    Install,
     PreviewCompanion,
     PreviewCharging,
     PreviewPeeks,
@@ -117,6 +121,58 @@ pub enum Key {
     /// Settings window theme (Dark / Light) and backdrop (Mica / Acrylic / Mica Alt).
     Theme,
     Backdrop,
+    /// The dock (`crate::dock`).
+    DockOn,
+    DockEdge,
+    DockDisplay,
+    DockMode,
+    DockTheme,
+    DockTile,
+    DockMagnify,
+    DockMax,
+    DockGlass,
+    DockDots,
+    DockLabels,
+    DockBadges,
+    DockOnlyRunning,
+    DockDimMin,
+    DockAutohide,
+    DockReveal,
+    DockHideFs,
+    DockBounceLaunch,
+    DockFront,
+    DockHotkey,
+    DockReset,
+    DockThemeCopy,
+    DockPreviews,
+    DockBounceAttn,
+    DockHideStyle,
+    DockMiddle,
+    DockMagStyle,
+    DockSmoothing,
+    DockBounceCount,
+    DockBounceStyle,
+    DockMotion,
+    DockPack,
+    DockProfile,
+    DockWave,
+    DockLift,
+    DockMagSpeed,
+    DockSpeed,
+    DockBounceHeight,
+    /// Icon style gallery (Original, Clear, Mono, …).
+    DockStyle,
+    DockLookUndo,
+    DockIconsReset,
+    DockProfileNew,
+    DockProfileDelete,
+    DockResetLook,
+    DockResetMotion,
+    /// Where the dock sits along its edge, and its distance from the edge.
+    DockAlong,
+    DockGap,
+    DockSpacing,
+    DockIcon,
     /// Pin to the tab bar / move module #n (index into `app::MODULES`).
     Page(u8),
 }
@@ -141,6 +197,10 @@ pub enum SAct {
     Preview,
     /// A pop-up button (opens its menu).
     Popup(Key),
+    /// Icon gallery card: (0 styles / 1 packs, index). The card after the last pack adds one.
+    Look(u8, u16),
+    /// Review list: imported image #n (opens its app menu).
+    Review(u16),
 }
 
 enum Row {
@@ -164,12 +224,16 @@ enum Row {
     Preview,
     /// macOS pop-up button: the current value; a click lists the choices.
     Popup(Key, &'static str),
+    /// Icon gallery: (0 styles / 1 packs, cards). Its own cards, like the preview.
+    Looks(u8, u16),
+    /// One imported image to check or give to an app.
+    ReviewItem(u16),
 }
 
 impl Row {
     /// In a card (vs. headings, footers and the preview, which sit outside one).
     fn carded(&self) -> bool {
-        !matches!(self, Row::Head(_) | Row::Info(_) | Row::Preview)
+        !matches!(self, Row::Head(_) | Row::Info(_) | Row::Preview | Row::Looks(..))
     }
 
     fn key(&self) -> Option<Key> {
@@ -177,6 +241,8 @@ impl Row {
             Row::Toggle(k, ..) | Row::Seg(k, ..) | Row::Slider(k, _) | Row::Step(k, ..) | Row::Button(k, ..) | Row::Search(k, ..) | Row::Text(k, ..) => Some(*k),
             Row::Module(i) => Some(Key::Page(*i)),
             Row::Popup(k, _) => Some(*k),
+            Row::Looks(0, _) => Some(Key::DockStyle),
+            Row::Looks(..) => Some(Key::DockPack),
             _ => None,
         }
     }
@@ -186,6 +252,8 @@ impl Row {
             Row::Toggle(_, t, _) | Row::Seg(_, t, _) | Row::Slider(_, t) | Row::Step(_, t, _) | Row::Button(_, t, ..) | Row::Search(_, t, _) | Row::Text(_, t, _) => Some(t),
             Row::Module(i) => MODULES.get(*i as usize).map(|m| m.label()),
             Row::Popup(_, t) => Some(t),
+            Row::Looks(0, _) => Some("Icon style"),
+            Row::Looks(..) => Some("Icon pack"),
             _ => None,
         }
     }
@@ -198,7 +266,7 @@ struct PageDef {
     icon: char,
 }
 
-const PAGES: [PageDef; 17] = [
+const PAGES: [PageDef; 20] = [
     PageDef { name: "Home", icon: ic::HOME },
     PageDef { name: "Appearance", icon: ic::BRUSH },
     PageDef { name: "Motion", icon: ic::BOLT },
@@ -216,6 +284,9 @@ const PAGES: [PageDef; 17] = [
     PageDef { name: "Widgets", icon: ic::WIDGETS },
     PageDef { name: "Startup & data", icon: ic::POWER },
     PageDef { name: "About", icon: ic::INFO },
+    PageDef { name: "Dock", icon: ic::DOCK },
+    PageDef { name: "Dock motion", icon: ic::GAUGE },
+    PageDef { name: "Dock icons & items", icon: ic::IMAGE },
 ];
 
 pub const SEC_HOME: u8 = 0;
@@ -235,10 +306,14 @@ pub const SEC_ASK: u8 = 13;
 pub const SEC_WIDGETS: u8 = 14;
 pub const SEC_STARTUP: u8 = 15;
 pub const SEC_ABOUT: u8 = 16;
+pub const SEC_DOCK: u8 = 17;
+pub const SEC_DOCK_MOTION: u8 = 18;
+pub const SEC_DOCK_ICONS: u8 = 19;
 
 /// Sidebar groups, ordered by how often people visit them.
-const GROUPS: [(&str, &[u8]); 4] = [
+const GROUPS: [(&str, &[u8]); 5] = [
     ("Your notch", &[SEC_APPEARANCE, SEC_MOTION, SEC_BEHAVIOUR, SEC_DISPLAYS]),
+    ("Dock", &[SEC_DOCK, SEC_DOCK_MOTION, SEC_DOCK_ICONS]),
     ("Live activities", &[SEC_MUSIC, SEC_NOTIFY, SEC_INDICATORS, SEC_FOCUS, SEC_CALENDAR]),
     ("Tools", &[SEC_MODULES, SEC_PHONE, SEC_CLIPBOARD, SEC_ASK, SEC_WIDGETS]),
     ("System", &[SEC_STARTUP]),
@@ -366,7 +441,7 @@ pub struct SettingsWin {
     w: f32,
     h: f32,
     pub dirty: bool,
-    page: u8,
+    pub(crate) page: u8,
     /// Page change: 0 → 1 (fade and slide in).
     pfade: Spring,
     /// Sidebar selection (y) and the sidebar's own scroll.
@@ -375,7 +450,7 @@ pub struct SettingsWin {
     /// Content scroll offset (DIPs), springy like iOS lists, and how tall the content is.
     scroll: Spring,
     content_h: f32,
-    hits: Vec<([f32; 4], SAct)>,
+    pub(crate) hits: Vec<([f32; 4], SAct)>,
     hot: Option<SAct>,
     press: Option<SAct>,
     tracking: bool,
@@ -398,6 +473,21 @@ pub struct SettingsWin {
     pulse: Option<(u8, usize, Instant)>,
     /// A pop-up menu to run after the current message: (key, anchor x, y in DIPs).
     popup: Option<(Key, f32, f32)>,
+    /// Icon packs as the gallery shows them (None: read them again).
+    packs: Option<Vec<PackInfo>>,
+    /// The look changed: an Undo button until then.
+    undo_until: Option<Instant>,
+    /// The pack whose imported images are listed for review, and the list.
+    review: Option<(String, Vec<crate::dock::icons::Review>)>,
+    /// An import is running; the last import's outcome.
+    importing: bool,
+    import_msg: String,
+    /// Files are being dragged over the window.
+    drop_hover: bool,
+    /// A gallery / review menu to run after the current message, at (x, y) DIPs.
+    look_menu: Option<(SAct, f32, f32)>,
+    /// Open the icon-pack picker after the current message.
+    pick: bool,
     backdrop_ok: bool,
     last: Instant,
     /// One immediate redraw after a surface rebuild (no busy loop if the GPU stays away).
@@ -502,11 +592,24 @@ pub fn open() {
             preview: Spring::new(0.0, 0.002),
             pulse: None,
             popup: None,
+            packs: None,
+            undo_until: None,
+            review: None,
+            importing: false,
+            import_msg: String::new(),
+            drop_hover: false,
+            look_menu: None,
+            pick: false,
             backdrop_ok,
             last: Instant::now(),
             retried: false,
         };
-        crate::with_app_pub(|a| a.settings_win = Some(win));
+        // Never a window without its state (it would stay blank): no app → no window.
+        if crate::with_app_pub(|a| a.settings_win = Some(win)).is_none() {
+            let _ = DestroyWindow(hwnd);
+            return;
+        }
+        sys::register_drop_to(hwnd, WM_SET_DROP);
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetForegroundWindow(hwnd);
     }
@@ -534,6 +637,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     }
     let r = crate::with_app_pub(|a| handle(a, msg, wp, lp)).flatten();
     run_popup(hwnd);
+    run_look_menu(hwnd);
+    run_pick(hwnd);
     if let Some(r) = r {
         return r;
     }
@@ -568,6 +673,27 @@ fn popup_opts(a: &App, k: Key) -> (Vec<String>, usize) {
             let n = sys::monitors().len().max(1);
             ((0..n).map(|i| if i == 0 { "Main display".to_string() } else { format!("Display {}", i + 1) }).collect(), (a.store.settings.display as usize).min(n - 1))
         }
+        Key::DockDisplay => {
+            let n = sys::monitors().len().max(1);
+            ((0..n).map(|i| if i == 0 { "Main display".to_string() } else { format!("Display {}", i + 1) }).collect(), (a.store.dock.display as usize).min(n - 1))
+        }
+        Key::DockTheme => {
+            let v = crate::dock::theme::names();
+            let cur = v.iter().position(|n| n.eq_ignore_ascii_case(&a.store.dock.theme)).unwrap_or(0);
+            (v, cur)
+        }
+        Key::DockMotion => (crate::dock::MOTIONS.iter().map(|m| m.to_string()).collect(), a.store.dock.motion.min(4) as usize),
+        Key::DockPack => {
+            let mut v = vec!["None".to_string()];
+            v.extend(crate::dock::icons::names());
+            let cur = v.iter().position(|n| *n == a.store.dock.icon_pack).filter(|_| !a.store.dock.icon_pack.is_empty()).unwrap_or(0);
+            (v, cur)
+        }
+        Key::DockProfile => {
+            let v = a.store.dock.profile_names();
+            let cur = v.iter().position(|n| *n == a.store.dock.profile).unwrap_or(0);
+            (v, cur)
+        }
         Key::Slot0 | Key::Slot1 => {
             let cur = a.store.widgets.slots[(k == Key::Slot1) as usize];
             (WIDGETS.iter().map(|w| w.label().to_string()).collect(), WIDGETS.iter().position(|w| *w == cur).unwrap_or(0))
@@ -579,6 +705,21 @@ fn popup_opts(a: &App, k: Key) -> (Vec<String>, usize) {
 fn popup_set(a: &mut App, k: Key, i: usize) {
     match k {
         Key::Display => a.store.settings.display = i as u32,
+        Key::DockDisplay => a.store.dock.display = i as u32,
+        Key::DockTheme => {
+            if let Some(n) = crate::dock::theme::names().get(i) {
+                a.store.dock.set_theme(n);
+            }
+        }
+        Key::DockMotion => a.store.dock.set_motion(i as u8),
+        Key::DockPack => {
+            a.store.dock.icon_pack = if i == 0 { String::new() } else { crate::dock::icons::names().get(i - 1).cloned().unwrap_or_default() };
+        }
+        Key::DockProfile => {
+            if let Some(n) = a.store.dock.profile_names().get(i) {
+                a.store.dock.switch_profile(n);
+            }
+        }
         Key::Slot0 | Key::Slot1 => {
             if let Some(w) = WIDGETS.get(i) {
                 a.store.widgets.slots[(k == Key::Slot1) as usize] = *w;
@@ -703,6 +844,127 @@ fn rows(a: &App, page: u8) -> Vec<Row> {
             }
             v
         }
+        SEC_DOCK => {
+            // Laid out like the Mac's Desktop & Dock: the few choices people make first, then
+            // behaviour. Rows that don't apply right now are left out rather than greyed.
+            let d = &a.store.dock;
+            let mut v = vec![Head("Dock"), Toggle(Key::DockOn, "Show the dock", "App icons along the edge of the screen")];
+            if !d.on {
+                return v;
+            }
+            if crate::dock::safe() {
+                v.push(Info("Safe mode: Perch restarted after repeated crashes, so the dock uses the Apple theme with no icon pack or previews until Perch next starts.".into()));
+            }
+            v.push(Popup(Key::DockTheme, "Theme"));
+            v.push(Seg(Key::DockGlass, "Appearance", ""));
+            v.push(Slider(Key::DockTile, "Dock size"));
+            v.push(Slider(Key::DockIcon, "Icon size"));
+            v.push(Slider(Key::DockSpacing, "Space between icons"));
+            v.push(Toggle(Key::DockMagnify, "Magnification", "More under Dock motion"));
+            if d.magnify {
+                v.push(Slider(Key::DockMax, "Magnified size"));
+            }
+            v.push(Head("Position"));
+            v.push(Seg(Key::DockEdge, "Position on screen", ""));
+            v.push(Slider(Key::DockAlong, "Position along the edge"));
+            v.push(Slider(Key::DockGap, "Distance from the edge"));
+            if sys::monitors().len() > 1 {
+                v.push(Seg(Key::DockMode, "Displays", ""));
+                if d.mode == 0 {
+                    v.push(Popup(Key::DockDisplay, "Show on"));
+                }
+            }
+            v.push(Head("Behaviour"));
+            v.push(Seg(Key::DockAutohide, "Hide automatically", if d.autohide { "Point at the edge to show it" } else if d.dodge { "While the app in front is maximized; point at the edge to show it" } else { "" }));
+            if d.autohide {
+                v.push(Slider(Key::DockReveal, "Show delay"));
+                v.push(Seg(Key::DockHideStyle, "Hide by", ""));
+            }
+            v.push(Toggle(Key::DockDots, "Show indicators for open apps", ""));
+            v.push(Toggle(Key::DockLabels, "Show names on hover", ""));
+            v.push(Toggle(Key::DockPreviews, "Window previews", "Hold the pointer on an open app, or scroll up on it"));
+            v.push(Toggle(Key::DockBadges, "Notification badges", "Unread notifications per app"));
+            v.push(Seg(Key::DockFront, "Clicking the app in front", ""));
+            v.push(Seg(Key::DockMiddle, "Middle-click an app", ""));
+            v.push(Head("More"));
+            v.push(Toggle(Key::DockOnlyRunning, "Show only open apps", ""));
+            v.push(Toggle(Key::DockDimMin, "Dim minimized apps", ""));
+            v.push(Toggle(Key::DockHideFs, "Hide in full-screen apps", ""));
+            v.push(Toggle(Key::DockHotkey, "Keyboard shortcuts", "Ctrl + Alt + D shows or hides, + Shift moves focus to the dock"));
+            v.push(Info("The Windows taskbar is off while the dock is on, and comes back when you turn the dock off.".into()));
+            v.push(Button(Key::DockResetLook, "This page", "Theme, size and behaviour back to how they started", "Reset"));
+            v.push(Info("Drag icons to rearrange them, or off the dock to remove them. Drop apps, files and folders on the dock to add them. Scroll down on an app to minimize it, Ctrl + scroll to resize the dock. Right-click for more.".into()));
+            v
+        }
+        SEC_DOCK_MOTION => {
+            let d = &a.store.dock;
+            if !d.on {
+                return vec![Head("Dock motion"), Toggle(Key::DockOn, "Show the dock", "App icons along the edge of the screen")];
+            }
+            let mut v = vec![Head("Motion"), Popup(Key::DockMotion, "Feel"), Slider(Key::DockSpeed, "Speed")];
+            v.push(Head("Magnification"));
+            v.push(Toggle(Key::DockMagnify, "Magnification", ""));
+            if d.magnify {
+                v.push(Seg(Key::DockMagStyle, "Style", ""));
+                if d.mag_style != 2 {
+                    v.push(Slider(Key::DockMax, "Magnified size"));
+                    v.push(Slider(Key::DockWave, "Wave width"));
+                    v.push(Slider(Key::DockLift, "Lift"));
+                }
+                v.push(Slider(Key::DockMagSpeed, "Grow and settle speed"));
+                v.push(Seg(Key::DockSmoothing, "Pointer smoothing", "For jittery trackpads"));
+            }
+            v.push(Head("Bounce"));
+            v.push(Toggle(Key::DockBounceLaunch, "Animate opening apps", ""));
+            v.push(Toggle(Key::DockBounceAttn, "Bounce when an app needs attention", ""));
+            if d.bounce_launch || d.bounce_attention {
+                v.push(Seg(Key::DockBounceStyle, "Bounce style", ""));
+                if d.bounce_style != 2 {
+                    v.push(Slider(Key::DockBounceHeight, "Bounce height"));
+                }
+                if d.bounce_launch {
+                    v.push(Seg(Key::DockBounceCount, "Bounces when opening", ""));
+                }
+            }
+            v.push(Button(Key::DockResetMotion, "This page", "Back to the Apple feel", "Reset"));
+            v.push(Info("With Windows' animation effects off, the dock fades instead of sliding and never bounces.".into()));
+            v
+        }
+        SEC_DOCK_ICONS => {
+            let d = &a.store.dock;
+            if !d.on {
+                return vec![Head("Dock icons & items"), Toggle(Key::DockOn, "Show the dock", "App icons along the edge of the screen")];
+            }
+            let sw = a.settings_win.as_ref();
+            let packs = sw.and_then(|s| s.packs.as_ref()).map_or(0, |p| p.len());
+            let mut v = vec![Head("Icon style"), Looks(0, crate::dock::icons::STYLES.len() as u16), Head("Icon pack"), Looks(1, packs as u16 + 2)];
+            if sw.is_some_and(|s| s.undo_until.is_some()) {
+                v.push(Button(Key::DockLookUndo, "Look changed", "Ctrl + Z also undoes it", "Undo"));
+            }
+            let msg = sw.map(|s| s.import_msg.clone()).unwrap_or_default();
+            v.push(Info(if msg.is_empty() { "Drop a zip of icons (or a folder, or images) on Add icons. Perch matches them to your apps, light and dark; no renaming. Right-click a pack to review, open or delete it.".into() } else { msg }));
+            if let Some((pack, items)) = sw.and_then(|s| s.review.as_ref()).filter(|r| !r.1.is_empty()) {
+                v.push(Head("Review imported icons"));
+                v.extend((0..items.len().min(200)).map(|i| ReviewItem(i as u16)));
+                let man = crate::dock::icons::root_dir().map(|r| crate::dock::icons::manifest(&r.join(pack))).unwrap_or_default();
+                let by = [man.author.map(|x| format!("by {x}")), man.license.map(|x| format!("licence: {x}"))].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+                v.push(Info(format!("{pack}{}{by}. Click an icon to give it to another app, or to stop using it.", if by.is_empty() { "" } else { " · " })));
+            }
+            if !d.icons.is_empty() {
+                v.push(Button(Key::DockIconsReset, "Custom icons", "Right-click an icon ▸ Custom icon… to change one", "Reset all"));
+            }
+            v.push(Button(Key::DockThemeCopy, "Custom theme", "Save this theme as a file you can edit, then pick it under Theme", "Save a copy"));
+            v.push(Head("Profiles"));
+            v.push(Popup(Key::DockProfile, "Profile"));
+            v.push(Button(Key::DockProfileNew, "New profile", "A copy of this one, to change separately", "Add"));
+            if d.profile_names().len() > 1 {
+                v.push(Button(Key::DockProfileDelete, "Delete this profile", "Its items are removed; the others stay", "Delete"));
+            }
+            v.push(Head("Items"));
+            v.push(Button(Key::DockReset, "Dock items", "Start again from the taskbar's pinned apps", "Reset"));
+            v.push(Info("Right-click an app ▸ Add to new group to keep several apps behind one icon. Calendar and Clock show today's date and the time.".into()));
+            v
+        }
         SEC_ASK => {
             let mut v = vec![
                 Head("Ask"),
@@ -728,11 +990,25 @@ fn rows(a: &App, page: u8) -> Vec<Row> {
             Head("Data"),
             Button(Key::DataFolder, "Data folder", "", "Open"),
         ],
-        _ => vec![
-            Head(crate::APP_NAME),
-            Info(format!("Version {}", env!("CARGO_PKG_VERSION"))),
-            Info("A Dynamic Island for Windows. Everything stays on this PC.".into()),
-        ],
+        _ => {
+            let (status, label) = crate::setup::status_text(&crate::setup::state());
+            let mut v = vec![
+                Head(crate::APP_NAME),
+                Info("A Dynamic Island and a dock for Windows. Everything stays on this PC.".into()),
+                Head("Updates"),
+                Info(status),
+                Button(Key::UpdateCheck, "Updates", "", label),
+                Toggle(Key::AutoUpdate, "Check for updates automatically", "Once a day. Nothing installs until you say so"),
+            ];
+            if crate::setup::Target::user().is_some_and(|t| crate::setup::installed_version(&t).is_some()) {
+                v.push(Head("Installation"));
+                v.push(Button(Key::Uninstall, "Uninstall Perch", "Removes it from this PC; you choose whether your data goes too", "Uninstall"));
+            } else if crate::setup::can_install() {
+                v.push(Head("Installation"));
+                v.push(Button(Key::Install, "Install Perch", "Adds it to the Start menu and Settings → Apps. Your data stays", "Install"));
+            }
+            v
+        }
     }
 }
 
@@ -761,7 +1037,7 @@ fn phone_rows(a: &App) -> Vec<Row> {
         v.push(Button(Key::LsForget, "Trusted phones", "", "Forget"));
     }
     v.push(Head("Android link"));
-    v.push(Toggle(Key::KdeEnabled, "Android link", "Islet Companion or KDE Connect"));
+    v.push(Toggle(Key::KdeEnabled, "Android link", "Perch Companion or KDE Connect"));
     v.push(Button(Key::KdePairQr, "Pair a phone", "", "Show QR"));
     v.push(Toggle(Key::PhoneScreens, "Send screenshots to the phone", ""));
     v.push(Toggle(Key::PhoneClipPeek, "Show clipboard syncs", ""));
@@ -791,6 +1067,12 @@ fn disabled(a: &App, k: Key) -> Option<&'static str> {
         Key::PhoneScreens | Key::PhoneClipPeek | Key::KdeAlwaysOn if !s.kde_enabled => Some("Turn on Android link to use this"),
         Key::HideOsd if !s.peeks => Some("Turn on the indicators to use this"),
         Key::ShareReset | Key::ShareShortcuts if !s.share => Some("Turn on Share with your phone to use this"),
+        k if dock_key(k) && k != Key::DockOn && !a.store.dock.on => Some("Turn on the dock to use this"),
+        Key::DockMax if !a.store.dock.magnify => Some("Turn on Magnification to use this"),
+        Key::DockAlong | Key::DockGap if crate::dock::theme::resolve(&a.store.dock.theme).full_width => Some("This theme runs the whole length of the edge"),
+        Key::DockDisplay if a.store.dock.mode != 0 => Some("Choose One under Displays to pick the display"),
+        Key::DockReveal | Key::DockHideStyle if !a.store.dock.autohide => Some("Turn on Hide automatically to use this"),
+        Key::DockMagStyle | Key::DockWave | Key::DockLift | Key::DockMagSpeed | Key::DockSmoothing if !a.store.dock.magnify => Some("Turn on Magnification to use this"),
         _ => None,
     }
 }
@@ -818,12 +1100,39 @@ fn keywords(k: Key) -> &'static str {
         Key::Minimal => "thin bezel slim line",
         Key::Ocr => "text recognition screen copy",
         Key::TrayIcon => "notification area system tray",
+        Key::UpdateCheck | Key::AutoUpdate => "update upgrade new version download latest",
+        Key::Uninstall | Key::Install => "install uninstall remove delete installation start menu",
         Key::AiKey | Key::OpenAiKey | Key::ClaudeKey | Key::AiProvider | Key::AiModel => "ai gemini chatgpt claude openai anthropic api key",
         Key::IcsUrl => "google outlook icloud ical calendar link",
         Key::QsEnabled | Key::QsVisible => "android nearby share samsung",
         Key::LsEnabled => "localsend nearby",
         Key::Share => "phone qr browser",
         Key::SmbSetup => "iphone files smb",
+        Key::DockOn => "dock taskbar launcher mac macos apps bar",
+        Key::DockMagnify | Key::DockMax => "zoom magnify grow hover",
+        Key::DockMode | Key::DockDisplay => "monitor screen multiple follow",
+        Key::DockTheme => "theme style look preset minimal pill taskbar graphite wallpaper mono clear glass apple",
+        Key::DockAutohide => "auto hide autohide dock maximized maximised dodge intellihide full window cover",
+
+        Key::DockPreviews => "preview thumbnail windows hover peek",
+        Key::DockBounceAttn => "attention flash bounce notify",
+        Key::DockHideStyle => "hide fade slide autohide animation",
+        Key::DockMiddle => "middle click wheel button close new window",
+        Key::DockMagStyle => "magnification style wave hop lens smooth zoom",
+        Key::DockSmoothing => "pointer smoothing trackpad jitter mouse",
+        Key::DockBounceCount | Key::DockBounceStyle | Key::DockBounceHeight => "bounce launch opening animation glow",
+        Key::DockMotion => "motion feel animation speed snappy playful calm instant apple",
+        Key::DockSpeed | Key::DockMagSpeed => "speed animation fast slow",
+        Key::DockWave => "wave width radius magnification",
+        Key::DockLift => "lift raise magnification",
+        Key::DockPack | Key::DockIconsReset => "icon pack icons custom image import zip macos theme gallery",
+        Key::DockStyle | Key::DockLookUndo => "icon style clear glass mono tinted graphite pastel look",
+        Key::DockProfile | Key::DockProfileNew | Key::DockProfileDelete => "profile work personal items set switch",
+        Key::DockAlong => "position offset move left right top bottom centre center start end slide",
+        Key::DockIcon => "icon size big small large tiny scale",
+        Key::DockSpacing => "space spacing gap between icons apart padding tight loose",
+        Key::DockGap => "distance margin gap edge inset spacing float",
+        Key::DockEdge => "position left right bottom side vertical edge",
         _ => "",
     }
 }
@@ -835,6 +1144,7 @@ fn flag(a: &mut App, k: Key) -> Option<&mut bool> {
         Key::ShowClock => &mut s.settings.show_clock,
         Key::Minimal => &mut s.settings.minimal,
         Key::TrayIcon => &mut s.settings.tray_icon,
+        Key::AutoUpdate => &mut s.settings.auto_update,
         Key::Ocr => &mut s.settings.ocr,
         Key::GameAuto => &mut s.settings.game_auto,
         Key::CpuAlerts => &mut s.settings.cpu_alerts,
@@ -862,6 +1172,18 @@ fn flag(a: &mut App, k: Key) -> Option<&mut bool> {
         Key::Peeks => &mut s.settings.peeks,
         Key::HideOsd => &mut s.settings.hide_native_osd,
         Key::Clipboard => &mut s.settings.clipboard_history,
+        Key::DockOn => &mut s.dock.on,
+        Key::DockMagnify => &mut s.dock.magnify,
+        Key::DockDots => &mut s.dock.dots,
+        Key::DockLabels => &mut s.dock.labels,
+        Key::DockBadges => &mut s.dock.badges,
+        Key::DockOnlyRunning => &mut s.dock.only_running,
+        Key::DockDimMin => &mut s.dock.dim_minimized,
+        Key::DockHideFs => &mut s.dock.hide_fullscreen,
+        Key::DockBounceLaunch => &mut s.dock.bounce_launch,
+        Key::DockHotkey => &mut s.dock.hotkey,
+        Key::DockPreviews => &mut s.dock.previews,
+        Key::DockBounceAttn => &mut s.dock.bounce_attention,
         _ => return None,
     })
 }
@@ -882,6 +1204,17 @@ fn seg_opts(k: Key) -> Vec<&'static str> {
         Key::Theme => vec!["Dark", "Light"],
         Key::Backdrop => vec!["Mica", "Acrylic", "Mica Alt"],
         Key::AiProvider => (0..3).map(|i| crate::ask::Provider::from_index(i).name()).collect(),
+        Key::DockEdge => vec!["Bottom", "Left", "Right"],
+        Key::DockGlass => vec!["Light", "Dark", "Solid"],
+        Key::DockFront => vec!["Minimize", "Nothing", "Next window"],
+        Key::DockMode => vec!["One", "Follow active", "All"],
+        Key::DockHideStyle => vec!["Sliding", "Fading"],
+        Key::DockAutohide => vec!["Never", "When maximized", "Always"],
+        Key::DockMiddle => vec!["New window", "Close"],
+        Key::DockMagStyle => vec!["Smooth", "Wave", "Hop", "Lens"],
+        Key::DockSmoothing => vec!["Off", "Light", "Medium"],
+        Key::DockBounceCount => vec!["Until open", "Once", "3 times"],
+        Key::DockBounceStyle => vec!["Hop", "Fading hop", "Glow"],
         _ => Vec::new(),
     }
 }
@@ -893,6 +1226,21 @@ fn seg_get(a: &App, k: Key) -> usize {
         Key::Theme => s.settings_light as usize,
         Key::Backdrop => s.settings_backdrop.min(2) as usize,
         Key::AiProvider => s.ask_provider.min(2) as usize,
+        Key::DockEdge => a.store.dock.edge.min(2) as usize,
+        Key::DockGlass => a.store.dock.glass.min(2) as usize,
+        Key::DockFront => a.store.dock.front_click.min(2) as usize,
+        Key::DockMode => a.store.dock.mode.min(2) as usize,
+        Key::DockHideStyle => a.store.dock.hide_style.min(1) as usize,
+        Key::DockAutohide => if a.store.dock.autohide { 2 } else if a.store.dock.dodge { 1 } else { 0 },
+        Key::DockMiddle => a.store.dock.middle_click.min(1) as usize,
+        Key::DockMagStyle => a.store.dock.mag_style.min(3) as usize,
+        Key::DockSmoothing => a.store.dock.smoothing.min(2) as usize,
+        Key::DockBounceCount => match a.store.dock.bounce_count {
+            0 => 0,
+            1 => 1,
+            _ => 2,
+        },
+        Key::DockBounceStyle => a.store.dock.bounce_style.min(2) as usize,
         _ => 0,
     }
 }
@@ -904,6 +1252,17 @@ fn seg_set(a: &mut App, k: Key, i: u8) {
         Key::Theme => s.settings_light = i == 1,
         Key::Backdrop => s.settings_backdrop = i.min(2),
         Key::AiProvider => s.ask_provider = i.min(2),
+        Key::DockEdge => a.store.dock.edge = i.min(2),
+        Key::DockGlass => a.store.dock.glass = i.min(2),
+        Key::DockFront => a.store.dock.front_click = i.min(2),
+        Key::DockMode => a.store.dock.mode = i.min(2),
+        Key::DockHideStyle => a.store.dock.hide_style = i.min(1),
+        Key::DockAutohide => (a.store.dock.autohide, a.store.dock.dodge) = (i >= 2, i == 1),
+        Key::DockMiddle => a.store.dock.middle_click = i.min(1),
+        Key::DockMagStyle => a.store.dock.mag_style = i.min(3),
+        Key::DockSmoothing => a.store.dock.smoothing = i.min(2),
+        Key::DockBounceCount => a.store.dock.bounce_count = [0, 1, 3][i.min(2) as usize],
+        Key::DockBounceStyle => a.store.dock.bounce_style = i.min(2),
         _ => {}
     }
 }
@@ -918,6 +1277,17 @@ fn slider_spec(k: Key) -> (u32, u32, u32) {
         Key::ShortMin => (1, 30, 1),
         Key::LongMin => (5, 60, 5),
         Key::Rounds => (1, 8, 1),
+        Key::DockTile => (16, 128, 4),
+        Key::DockMax => (16, 256, 4),
+        Key::DockReveal => (0, 2000, 50),
+        Key::DockWave => (15, 60, 5),
+        Key::DockLift => (0, 20, 1),
+        Key::DockMagSpeed | Key::DockSpeed => (50, 200, 10),
+        Key::DockBounceHeight => (20, 120, 5),
+        Key::DockAlong => (0, 100, 1),
+        Key::DockGap => (0, 40, 1),
+        Key::DockSpacing => (0, 32, 1),
+        Key::DockIcon => (16, 128, 1),
         _ => (0, 1, 1),
     }
 }
@@ -932,6 +1302,18 @@ fn slider_get(a: &App, k: Key) -> u32 {
         Key::ShortMin => s.focus.short_min,
         Key::LongMin => s.focus.long_min,
         Key::Rounds => s.focus.rounds,
+        Key::DockTile => s.dock.tile.round() as u32,
+        Key::DockMax => s.dock.max.round() as u32,
+        Key::DockReveal => s.dock.reveal_ms,
+        Key::DockWave => (s.dock.wave * 10.0).round() as u32,
+        Key::DockLift => (s.dock.mag_lift * 100.0).round() as u32,
+        Key::DockMagSpeed => (s.dock.mag_speed * 100.0).round() as u32,
+        Key::DockSpeed => (s.dock.motion_speed * 100.0).round() as u32,
+        Key::DockBounceHeight => (s.dock.bounce_height * 100.0).round() as u32,
+        Key::DockAlong => (s.dock.along * 100.0).round() as u32,
+        Key::DockGap => s.dock.gap.round() as u32,
+        Key::DockSpacing => s.dock.spacing.round() as u32,
+        Key::DockIcon => s.dock.icon_px().round() as u32,
         _ => 0,
     }
 }
@@ -948,13 +1330,41 @@ fn slider_set(a: &mut App, k: Key, v: u32) {
         Key::ShortMin => s.focus.short_min = v,
         Key::LongMin => s.focus.long_min = v,
         Key::Rounds => s.focus.rounds = v,
+        Key::DockTile => s.dock.set_tile(v as f32),
+        Key::DockIcon => s.dock.set_icon(v as f32),
+        Key::DockMax => s.dock.max = (v as f32).max(s.dock.tile),
+        Key::DockReveal => s.dock.reveal_ms = v,
+        Key::DockWave => s.dock.wave = v as f32 / 10.0,
+        Key::DockLift => s.dock.mag_lift = v as f32 / 100.0,
+        Key::DockMagSpeed => s.dock.mag_speed = v as f32 / 100.0,
+        Key::DockSpeed => s.dock.motion_speed = v as f32 / 100.0,
+        Key::DockBounceHeight => s.dock.bounce_height = v as f32 / 100.0,
+        // Snaps to the centre near it, like the Mac's Dock position.
+        Key::DockAlong => s.dock.along = if v.abs_diff(50) <= 2 { 0.5 } else { v as f32 / 100.0 },
+        Key::DockGap => s.dock.gap = v as f32,
+        Key::DockSpacing => s.dock.spacing = v as f32,
         _ => {}
     }
 }
 
 fn slider_text(k: Key, v: u32) -> String {
     match k {
-        Key::HoverDelay if v == 0 => "Instant".into(),
+        Key::HoverDelay | Key::DockReveal if v == 0 => "Instant".into(),
+        Key::DockReveal => format!("{v} ms"),
+        Key::DockSpacing if v == 0 => "Standard".into(),
+        Key::DockSpacing => format!("+{v} px"),
+        Key::DockTile | Key::DockMax | Key::DockGap | Key::DockIcon => format!("{v} px"),
+        Key::DockAlong => match v {
+            0 => "Start".into(),
+            50 => "Centre".into(),
+            100 => "End".into(),
+            v if v < 50 => format!("{} % toward the start", (50 - v) * 2),
+            v => format!("{} % toward the end", (v - 50) * 2),
+        },
+        Key::DockWave => format!("{:.1} icons", v as f32 / 10.0),
+        Key::DockLift if v == 0 => "None".into(),
+        Key::DockLift | Key::DockBounceHeight => format!("{v} % of an icon"),
+        Key::DockMagSpeed | Key::DockSpeed => format!("{:.1}×", v as f32 / 100.0),
         Key::HoverDelay | Key::CloseDelay => format!("{v} ms"),
         Key::CalRemind if v == 0 => "Off".into(),
         Key::CalRemind => format!("{v} min before"),
@@ -1005,6 +1415,11 @@ fn value(a: &App, k: Key) -> String {
         Key::Display => {
             let n = sys::monitors().len();
             if s.settings.display == 0 || n < 2 { "Main display".into() } else { format!("Display {}", s.settings.display + 1) }
+        }
+        // Pop-ups show their current choice.
+        Key::DockTheme | Key::DockMotion | Key::DockPack | Key::DockProfile | Key::DockDisplay => {
+            let (opts, cur) = popup_opts(a, k);
+            opts.get(cur).cloned().unwrap_or_default()
         }
         Key::Slot0 => s.widgets.slots[0].label().into(),
         Key::Slot1 => s.widgets.slots[1].label().into(),
@@ -1308,6 +1723,16 @@ fn act(a: &mut App, p: SAct) {
             }
         }
         SAct::Button(Key::DataFolder) => a.menu(5),
+        SAct::Button(Key::UpdateCheck) => match crate::setup::state() {
+            crate::setup::Update::Ready(_) => crate::setup::install_update(a.hwnd.0 as isize),
+            _ => crate::setup::check(a.hwnd.0 as isize),
+        },
+        SAct::Button(Key::Uninstall) | SAct::Button(Key::Install) => {
+            let arg = if p == SAct::Button(Key::Install) { "--install" } else { "--uninstall" };
+            if let Ok(me) = std::env::current_exe() {
+                let _ = std::process::Command::new(me).arg(arg).spawn();
+            }
+        }
         SAct::Button(Key::PreviewCompanion) => a.preview_companion(),
         SAct::Button(Key::PreviewCharging) => a.preview_charging(),
         SAct::Button(Key::PreviewPeeks) => a.preview_peeks(),
@@ -1333,6 +1758,55 @@ fn act(a: &mut App, p: SAct) {
             a.apply_settings();
         }
         SAct::Button(Key::CalRefresh) => a.reload_calendar(),
+        SAct::Button(Key::DockThemeCopy) => {
+            // Opens the themes folder with the new file selected-ish (Explorer shows it); the
+            // copy becomes the theme so edits show as soon as the dock reloads it.
+            if let Some(name) = crate::dock::theme::save_copy(&a.store.dock.theme) {
+                a.store.dock.theme = name;
+                crate::dock::theme::open_folder();
+                a.apply_settings();
+            }
+        }
+        SAct::Button(Key::DockLookUndo) => undo_look(a),
+        SAct::Look(kind, i) => pick_look(a, kind, i),
+        SAct::Review(i) => {
+            let at = a.settings_win.as_ref().map(|s| s.mouse).unwrap_or_default();
+            if let Some(s) = &mut a.settings_win {
+                s.look_menu = Some((SAct::Review(i), at.0, at.1));
+            }
+        }
+        SAct::Button(Key::DockIconsReset) => {
+            a.store.dock.icons.clear();
+            a.apply_settings();
+        }
+        SAct::Button(Key::DockProfileNew) => {
+            a.store.dock.new_profile();
+            a.apply_settings();
+        }
+        SAct::Button(Key::DockProfileDelete) => {
+            a.store.dock.delete_profile();
+            a.apply_settings();
+        }
+        SAct::Button(Key::DockResetLook) => {
+            let d = crate::store::DockCfg::default();
+            let c = &mut a.store.dock;
+            (c.theme, c.glass, c.tile, c.magnify, c.max, c.edge, c.mode, c.display) = (d.theme, d.glass, d.tile, d.magnify, d.max, d.edge, d.mode, d.display);
+            (c.autohide, c.dodge, c.reveal_ms, c.hide_style, c.dots, c.labels, c.previews, c.badges, c.front_click, c.middle_click) = (d.autohide, d.dodge, d.reveal_ms, d.hide_style, d.dots, d.labels, d.previews, d.badges, d.front_click, d.middle_click);
+            (c.only_running, c.dim_minimized, c.hide_fullscreen, c.hotkey, c.along, c.gap, c.spacing, c.icon) = (d.only_running, d.dim_minimized, d.hide_fullscreen, d.hotkey, d.along, d.gap, d.spacing, d.icon);
+            a.apply_settings();
+        }
+        SAct::Button(Key::DockResetMotion) => {
+            let d = crate::store::DockCfg::default();
+            let c = &mut a.store.dock;
+            (c.motion, c.motion_speed, c.magnify, c.mag_style, c.max, c.wave, c.mag_lift, c.mag_speed, c.smoothing) = (d.motion, d.motion_speed, d.magnify, d.mag_style, d.max.max(c.tile), d.wave, d.mag_lift, d.mag_speed, d.smoothing);
+            (c.bounce_launch, c.bounce_attention, c.bounce_style, c.bounce_height, c.bounce_count) = (d.bounce_launch, d.bounce_attention, d.bounce_style, d.bounce_height, d.bounce_count);
+            a.apply_settings();
+        }
+        SAct::Button(Key::DockReset) => {
+            a.store.dock.items.clear();
+            a.store.dock.seeded = false;
+            a.apply_settings();
+        }
         SAct::Button(Key::PreviewLyrics) => {
             a.preview_lyrics();
         }
@@ -1357,10 +1831,21 @@ fn slide_to(a: &mut App, x: f32) {
     let v = lo + ((hi - lo) as f32 * f).round() as u32;
     if v != slider_get(a, k) {
         slider_set(a, k, v);
+        if dock_key(k) {
+            crate::dock::sync(a); // the dock follows the slider live
+        }
         if let Some(s) = &mut a.settings_win {
             s.dirty = true;
         }
     }
+}
+
+fn dock_key(k: Key) -> bool {
+    matches!(
+        k,
+        Key::DockOn | Key::DockEdge | Key::DockDisplay | Key::DockMode | Key::DockTheme | Key::DockTile | Key::DockMagnify | Key::DockMax | Key::DockGlass | Key::DockDots | Key::DockLabels | Key::DockBadges | Key::DockOnlyRunning | Key::DockDimMin | Key::DockAutohide | Key::DockReveal | Key::DockHideFs | Key::DockBounceLaunch | Key::DockFront | Key::DockHotkey | Key::DockReset | Key::DockThemeCopy
+            | Key::DockPreviews | Key::DockBounceAttn | Key::DockHideStyle | Key::DockMiddle | Key::DockMagStyle | Key::DockSmoothing | Key::DockBounceCount | Key::DockBounceStyle | Key::DockMotion | Key::DockPack | Key::DockProfile | Key::DockWave | Key::DockLift | Key::DockMagSpeed | Key::DockSpeed | Key::DockBounceHeight | Key::DockIconsReset | Key::DockProfileNew | Key::DockProfileDelete | Key::DockResetLook | Key::DockResetMotion | Key::DockAlong | Key::DockGap | Key::DockSpacing | Key::DockIcon
+    )
 }
 
 // ---------------- input ----------------
@@ -1463,6 +1948,28 @@ fn handle(a: &mut App, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                 act(a, p);
             }
         }
+        WM_RBUTTONUP => {
+            if let Some(act @ SAct::Look(1, i)) = hit(s, x, y) {
+                if i >= 1 && (i as usize) <= s.packs.as_ref().map_or(0, |p| p.len()) {
+                    s.look_menu = Some((act, x, y));
+                }
+            }
+        }
+        WM_SET_DROP => {
+            let (files, _, _) = *unsafe { sys::take::<(Vec<String>, i32, i32)>(lp) };
+            s.drop_hover = false;
+            s.dirty = true;
+            if s.page == SEC_DOCK_ICONS && a.store.dock.on {
+                start_import(a, files.into_iter().map(std::path::PathBuf::from).collect());
+            }
+        }
+        WM_SET_DROP_HOVER => {
+            let on = wp.0 == 1 && s.page == SEC_DOCK_ICONS;
+            if on != s.drop_hover {
+                s.drop_hover = on;
+                s.dirty = true;
+            }
+        }
         WM_CHAR => {
             let c = char::from_u32(wp.0 as u32);
             if s.edit.is_none() {
@@ -1530,6 +2037,10 @@ fn handle(a: &mut App, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         WM_KEYDOWN => {
             let vk = VIRTUAL_KEY(wp.0 as u16);
             let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
+            if ctrl && vk == VK_Z && s.edit.is_none() && s.query.is_empty() && s.page == SEC_DOCK_ICONS {
+                undo_look(a);
+                return Some(LRESULT(0));
+            }
             if ctrl && matches!(vk, VK_F | VK_E) {
                 commit_edit(a);
                 if let Some(s) = &mut a.settings_win {
@@ -1615,6 +2126,8 @@ pub fn needs_frame(a: &App) -> bool {
             || [&s.pfade, &s.side_sel, &s.side_scroll, &s.scroll, &s.preview].iter().any(|sp| !sp.settled())
             || s.hover.values().chain(s.knobs.values()).chain(s.segs.values()).any(|h| !h.settled())
             || s.pulse.is_some_and(|p| p.2.elapsed().as_secs_f32() < 1.6)
+            || s.undo_until.is_some_and(|t| Instant::now() >= t)
+            || (s.packs.is_none() && s.page == SEC_DOCK_ICONS)
     })
 }
 
@@ -1627,7 +2140,16 @@ pub fn frame(a: &mut App, _dt: f32) {
     let vals: Vec<(Key, bool)> = keys.into_iter().map(|k| (k, is_on(a, k))).collect();
     let skeys: Vec<Key> = a.settings_win.as_ref().map(|s| s.segs.keys().copied().collect()).unwrap_or_default();
     let svals: Vec<(Key, usize)> = skeys.into_iter().map(|k| (k, seg_get(a, k))).collect();
+    if a.settings_win.as_ref().is_some_and(|s| s.packs.is_none() && s.page == SEC_DOCK_ICONS) {
+        let packs = read_packs();
+        if let Some(s) = a.settings_win.as_mut() {
+            s.packs = Some(packs);
+        }
+    }
     let Some(s) = a.settings_win.as_mut() else { return };
+    if s.undo_until.is_some_and(|t| Instant::now() >= t) {
+        s.undo_until = None;
+    }
     // The real client size and DPI, every frame: a WM_SIZE that arrived while the app was busy
     // (and fell through to DefWindowProc) must not leave the layout for the old size.
     unsafe {
@@ -1700,6 +2222,9 @@ pub fn frame(a: &mut App, _dt: f32) {
         }
         s.retried = false;
         s.hits = hits;
+        let want: Vec<(u64, String)> = out.want.into_iter().filter(|(k, _)| a.icon_req.insert(*k)).collect();
+        crate::sys::spawn_icons(want, crate::dock::ICON_PX as i32);
+        let Some(s) = a.settings_win.as_mut() else { return };
         s.content_h = out.content_h;
         for (k, on) in out.toggles {
             s.knobs.entry(k).or_insert_with(|| Spring::new(on as u8 as f32, 0.002));
@@ -1712,6 +2237,324 @@ pub fn frame(a: &mut App, _dt: f32) {
             s.sel = s.sel.min(out.results - 1);
         }
     }
+}
+
+// ---------------- icon looks ----------------
+
+/// The window's drop target: dropped files (Box<(Vec<String>, x, y)>), and drag hover (wp 1 / 0).
+const WM_SET_DROP: u32 = WM_APP + 46;
+const WM_SET_DROP_HOVER: u32 = WM_SET_DROP + 1;
+/// Gallery cards: narrowest width, height, gap.
+const LOOK_W: f32 = 150.0;
+const LOOK_H: f32 = 136.0;
+const LOOK_GAP: f32 = 12.0;
+const STYLE_NOTES: [&str; 5] = ["As drawn", "Frosted glass", "One accent tint", "Muted grey", "Soft colours"];
+
+struct PackInfo {
+    name: String,
+    pack: crate::dock::icons::Pack,
+    /// Imported images still to check.
+    review: usize,
+}
+
+fn read_packs() -> Vec<PackInfo> {
+    let root = crate::dock::icons::root_dir();
+    crate::dock::icons::names()
+        .into_iter()
+        .filter_map(|name| {
+            let pack = crate::dock::icons::load(&name)?;
+            let review = root.as_ref().map_or(0, |r| crate::dock::import::review(r, &name).len());
+            Some(PackInfo { name, pack, review })
+        })
+        .collect()
+}
+
+/// Columns and card width for a content column `cw` wide.
+fn look_grid(cw: f32) -> (usize, f32) {
+    let cols = ((cw + LOOK_GAP) / (LOOK_W + LOOK_GAP)).floor().max(1.0) as usize;
+    (cols, (cw - (cols - 1) as f32 * LOOK_GAP) / cols as f32)
+}
+
+/// One gallery card: the first six dock apps drawn in that look, its name, coverage, and a check
+/// on the one in use. The card after the last pack is the drop zone.
+#[allow(clippy::too_many_arguments)]
+fn look_card(a: &App, s: &SettingsWin, g: &Gfx, p: &Pal, (kind, i): (u8, u16), r: [f32; 4], h: f32, pressed: bool, want: &mut Vec<(u64, String)>) {
+    use crate::dock::{icons, Slot, SlotKind};
+    let cfg = &a.store.dock;
+    let packs = s.packs.as_deref().unwrap_or(&[]);
+    let k = if pressed { 0.97 } else { 1.0 };
+    let (x, y, w, hh) = (r[0] + r[2] * (1.0 - k) / 2.0, r[1] + r[3] * (1.0 - k) / 2.0, r[2] * k, r[3] * k);
+    if kind == 1 && i as usize == packs.len() + 1 {
+        let hot = h.max(if s.drop_hover { 1.0 } else { 0.0 });
+        g.fill_rrect(x, y, w, hh, 12.0, mix(p.card, p.ctl_sel, 0.25 + 0.5 * hot));
+        g.stroke_rrect(x + 0.5, y + 0.5, w - 1.0, hh - 1.0, 11.5, 1.0 + hot, mix(p.card_line, p.accent, hot));
+        let (t, sub) = if s.importing {
+            ("Importing…", "Matching icons to your apps")
+        } else if s.drop_hover {
+            ("Drop to import", "A zip, a folder or images")
+        } else {
+            ("Add icons", "Drop a zip here, or click")
+        };
+        g.icon(if s.importing { ic::DOWNLOAD } else { ic::ADD }, x + w / 2.0, y + 50.0, 20.0, mix(p.sub, p.accent, hot));
+        g.text(t, x + 8.0, y + 78.0, w - 16.0, 20.0, 13.5, SEMIBOLD, Align::Center, p.text);
+        g.text(sub, x + 8.0, y + 98.0, w - 16.0, 18.0, 11.5, REGULAR, Align::Center, p.sub);
+        return;
+    }
+    let slots: Vec<&Slot> = a.dock.as_ref().and_then(|ds| ds.wins.first()).map(|d| d.slots.iter().filter(|s| s.kind == SlotKind::App && !s.leaving && s.app.is_some()).collect()).unwrap_or_default();
+    let dark = crate::quick::dark_mode();
+    let cur_pack = packs.iter().find(|pi| pi.name == cfg.icon_pack);
+    let (name, sub, chosen, pack, style): (&str, String, bool, Option<&PackInfo>, u8) = match (kind, i) {
+        (0, _) => (icons::STYLES[i as usize], STYLE_NOTES[i as usize].to_string(), cfg.icon_style == i as u8, cur_pack, i as u8),
+        (_, 0) => ("Windows icons", "The apps' own icons".into(), cur_pack.is_none(), None, cfg.icon_style),
+        _ => {
+            let pi = &packs[i as usize - 1];
+            let n = slots.iter().filter(|sl| pi.pack.find(sl.app.as_deref().unwrap_or(""), &sl.name, dark).is_some()).count();
+            let mut sub = if slots.is_empty() { "Icon pack".to_string() } else { format!("{n} of {} apps", slots.len()) };
+            if pi.review > 0 {
+                sub.push_str(&format!(" · {} to review", pi.review));
+            }
+            (pi.name.as_str(), sub, cur_pack.is_some_and(|c| c.name == pi.name), Some(pi), cfg.icon_style)
+        }
+    };
+    g.fill_rrect(x, y, w, hh, 12.0, mix(p.card, p.ctl_sel, 0.4 * h));
+    g.stroke_rrect(x + 0.5, y + 0.5, w - 1.0, hh - 1.0, 11.5, if chosen { 2.0 } else { 1.0 }, if chosen { p.accent } else { p.card_line });
+    // A plate like the dock's, with up to six apps in a 3 × 2 grid.
+    let (px, py, pw, ph) = (x + 8.0, y + 8.0, w - 16.0, 78.0);
+    g.fill_rrect(px, py, pw, ph, 9.0, if p.light { hex(0xDDE2EA, 1.0) } else { hex(0x1C2029, 1.0) });
+    let (sz, gap) = (28.0, 10.0);
+    let (gx, gy) = (px + (pw - 3.0 * sz - 2.0 * gap) / 2.0, py + (ph - 2.0 * sz - gap) / 2.0);
+    if slots.is_empty() {
+        g.text("No apps on the dock", px, py, pw, ph, 11.5, REGULAR, Align::Center, p.faint);
+    }
+    for (j, sl) in slots.iter().take(6).enumerate() {
+        let q = [gx + (j % 3) as f32 * (sz + gap), gy + (j / 3) as f32 * (sz + gap), sz, sz];
+        let (src, custom) = if kind == 0 {
+            (sl.icon_src().to_string(), !sl.art.is_empty())
+        } else {
+            match pack.and_then(|pi| pi.pack.find(sl.app.as_deref().unwrap_or(""), &sl.name, dark)) {
+                Some(f) => (f.to_string_lossy().to_string(), true),
+                None => (sl.icon.clone(), false),
+            }
+        };
+        if src.is_empty() {
+            continue;
+        }
+        let key = crate::dock::icon_key(&src);
+        match a.thumbs.get(&key) {
+            Some(img) => crate::ui::dock::art(g, img, key, custom, style, q, 1.0),
+            None => {
+                g.fill_rrect(q[0], q[1], sz, sz, 7.0, hex(0xFFFFFF, 0.14));
+                want.push((key, src));
+            }
+        }
+    }
+    if chosen {
+        g.circle(px + pw - 12.0, py + 12.0, 9.0, p.accent);
+        g.icon(ic::CHECK, px + pw - 12.0, py + 12.0, 9.0, WHITE);
+    }
+    g.text(name, x + 12.0, y + 92.0, w - 24.0, 20.0, 13.5, SEMIBOLD, Align::Left, p.text);
+    g.text(&sub, x + 12.0, y + 111.0, w - 24.0, 18.0, 11.5, REGULAR, Align::Left, p.sub);
+}
+
+/// A gallery card was clicked: use that style or pack (or, for the drop zone, pick files).
+fn pick_look(a: &mut App, kind: u8, i: u16) {
+    let packs: Vec<String> = a.settings_win.as_ref().and_then(|s| s.packs.as_ref()).map(|p| p.iter().map(|pi| pi.name.clone()).collect()).unwrap_or_default();
+    let (pack, style) = match (kind, i as usize) {
+        (0, st) => (a.store.dock.icon_pack.clone(), st as u8),
+        (_, 0) => (String::new(), a.store.dock.icon_style),
+        (_, n) if n <= packs.len() => (packs[n - 1].clone(), a.store.dock.icon_style),
+        _ => {
+            if let Some(s) = &mut a.settings_win {
+                s.pick = !s.importing;
+            }
+            return;
+        }
+    };
+    if a.store.dock.apply_look(&pack, style) {
+        look_changed(a);
+    }
+}
+
+fn undo_look(a: &mut App) {
+    if a.store.dock.undo_look() {
+        look_changed(a);
+    }
+}
+
+/// Save, redraw the dock in the new look, and offer Undo for 10 s while there's one to undo.
+fn look_changed(a: &mut App) {
+    a.store.save();
+    crate::dock::relook(a);
+    let more = !a.store.dock.look_undo.is_empty();
+    if let Some(s) = &mut a.settings_win {
+        s.undo_until = more.then(|| Instant::now() + std::time::Duration::from_secs(10));
+        s.dirty = true;
+    }
+}
+
+fn start_import(a: &mut App, paths: Vec<std::path::PathBuf>) {
+    if paths.is_empty() || a.settings_win.as_ref().is_none_or(|s| s.importing) {
+        return;
+    }
+    crate::dock::import::spawn(paths, crate::dock::app_refs(a));
+    if let Some(s) = &mut a.settings_win {
+        s.importing = true;
+        s.import_msg = "Importing icons…".into();
+        s.dirty = true;
+    }
+}
+
+fn load_review(pack: &str) -> Option<(String, Vec<crate::dock::icons::Review>)> {
+    let root = crate::dock::icons::root_dir()?;
+    Some((pack.to_string(), crate::dock::import::review(&root, pack)))
+}
+
+/// An import finished (`sys::WM_APP_ICONPACK`): use the new pack, and list what to check.
+pub fn import_done(a: &mut App, r: Result<crate::dock::import::Report, String>) {
+    let msg = match &r {
+        Ok(rep) => {
+            let mut m = format!("Imported “{}”: {} icon{} matched to your apps", rep.pack, rep.auto + rep.check, if rep.auto + rep.check == 1 { "" } else { "s" });
+            if rep.check > 0 {
+                m.push_str(&format!(", {} to check", rep.check));
+            }
+            if rep.unmatched > 0 {
+                m.push_str(&format!(", {} not matched (kept for review)", rep.unmatched));
+            }
+            m + ". Undo goes back to the previous look."
+        }
+        Err(e) => format!("Couldn't import those icons. {e}"),
+    };
+    if let Ok(rep) = &r {
+        if a.store.dock.apply_look(&rep.pack, a.store.dock.icon_style) {
+            look_changed(a);
+        }
+    }
+    if let Some(s) = &mut a.settings_win {
+        s.importing = false;
+        s.import_msg = msg;
+        s.packs = None;
+        if let Ok(rep) = &r {
+            if rep.check + rep.unmatched > 0 {
+                s.review = load_review(&rep.pack);
+            }
+        }
+        s.dirty = true;
+    }
+}
+
+/// Move a pack to the Recycle Bin (going back to Windows icons if it was in use).
+fn delete_pack(a: &mut App, name: &str) {
+    let Some(dir) = crate::dock::icons::root_dir().map(|r| r.join(name)) else { return };
+    if name.is_empty() || name.contains(['\\', '/']) || name.contains("..") || !dir.is_dir() {
+        return;
+    }
+    if a.store.dock.icon_pack == name && a.store.dock.apply_look("", a.store.dock.icon_style) {
+        look_changed(a);
+    }
+    sys::recycle(&dir.to_string_lossy());
+    if let Some(s) = &mut a.settings_win {
+        s.packs = None;
+        if s.review.as_ref().is_some_and(|r| r.0 == name) {
+            s.review = None;
+        }
+        s.dirty = true;
+    }
+}
+
+/// A pack card's or a review row's menu. Runs outside the app borrow (its own message loop).
+fn run_look_menu(hwnd: HWND) {
+    use crate::dock::import::{self, AppRef};
+    use crate::menu::Entry;
+    let Some(Some((act, x, y, scale))) = crate::with_app_pub(|a| a.settings_win.as_mut().and_then(|s| s.look_menu.take().map(|(act, x, y)| (act, x, y, s.scale)))) else { return };
+    let mut pt = POINT { x: (x * scale) as i32, y: (y * scale) as i32 };
+    unsafe {
+        let _ = windows::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut pt);
+    }
+    match act {
+        SAct::Look(_, i) if i >= 1 => {
+            let Some(Some((name, review))) = crate::with_app_pub(|a| a.settings_win.as_ref().and_then(|s| s.packs.as_ref()?.get(i as usize - 1).map(|pi| (pi.name.clone(), pi.review)))) else { return };
+            let e = vec![
+                if review > 0 { Entry::item(1, format!("Review {review} icon{}", if review == 1 { "" } else { "s" })) } else { Entry::note("Nothing to review") },
+                Entry::item(2, "Open folder"),
+                Entry::Sep,
+                Entry::item(3, "Move to Recycle Bin"),
+            ];
+            let id = crate::menu::show_at(hwnd, e, pt);
+            crate::with_app_pub(|a| match id {
+                1 => {
+                    if let Some(s) = &mut a.settings_win {
+                        s.review = load_review(&name);
+                        s.dirty = true;
+                    }
+                }
+                2 => crate::dock::icons::open_folder(&name),
+                3 => delete_pack(a, &name),
+                _ => {}
+            });
+        }
+        SAct::Review(i) => {
+            let Some(Some((pack, r, sugg, dock))) = crate::with_app_pub(|a| {
+                let (pack, items) = a.settings_win.as_ref()?.review.clone()?;
+                let r = items.get(i as usize)?.clone();
+                let sugg = import::suggestions(&r.label, &crate::dock::app_refs(a), 5);
+                let dock: Vec<AppRef> = crate::dock::dock_apps(a).into_iter().filter(|d| !sugg.iter().any(|s| s.id == d.id)).take(16).collect();
+                Some((pack, r, sugg, dock))
+            }) else { return };
+            let mut e = Vec::new();
+            if !sugg.is_empty() {
+                e.push(Entry::note("Likely apps"));
+                e.extend(sugg.iter().enumerate().map(|(j, ap)| Entry::check(1 + j as u32, ap.name.clone(), ap.id == r.app)));
+            }
+            if !dock.is_empty() {
+                e.push(Entry::Sep);
+                e.push(Entry::note("On the dock"));
+                e.extend(dock.iter().enumerate().map(|(j, ap)| Entry::check(100 + j as u32, ap.name.clone(), ap.id == r.app)));
+            }
+            if !r.app.is_empty() {
+                e.push(Entry::Sep);
+                e.push(Entry::item(999, "Don't use this icon"));
+            }
+            let id = crate::menu::show_at(hwnd, e, pt);
+            let app = match id {
+                0 => return,
+                999 => None,
+                n if n >= 100 => dock.get(n as usize - 100).cloned(),
+                n => sugg.get(n as usize - 1).cloned(),
+            };
+            if id != 999 && app.is_none() {
+                return;
+            }
+            crate::with_app_pub(|a| {
+                let Some(root) = crate::dock::icons::root_dir() else { return };
+                let Some(new) = import::assign(&root, &pack, &r.file, app.as_ref()) else { return };
+                // Same file names now hold other art: forget what was drawn from them.
+                for f in [&r.file, &new] {
+                    let k = crate::dock::icon_key(&root.join(&pack).join(f).to_string_lossy());
+                    a.thumbs.remove(&k);
+                    a.icon_req.remove(&k);
+                    crate::ui::dock::forget(k);
+                }
+                if a.store.dock.icon_pack == pack {
+                    crate::dock::relook(a);
+                }
+                if let Some(s) = &mut a.settings_win {
+                    s.review = load_review(&pack);
+                    s.packs = None;
+                    s.dirty = true;
+                }
+            });
+        }
+        _ => {}
+    }
+}
+
+/// The drop zone was clicked: the Open dialog for icon packs (modal, outside the app borrow).
+fn run_pick(hwnd: HWND) {
+    if !crate::with_app_pub(|a| a.settings_win.as_mut().is_some_and(|s| std::mem::take(&mut s.pick))).unwrap_or(false) {
+        return;
+    }
+    let paths = sys::pick_pack(hwnd);
+    crate::with_app_pub(|a| start_import(a, paths));
 }
 
 // ---------------- layout ----------------
@@ -1741,6 +2584,12 @@ fn row_height(g: &Gfx, r: &Row, cw: f32) -> f32 {
             }
         }
         Row::Module(_) => 56.0,
+        Row::Looks(_, n) => {
+            let (cols, _) = look_grid(cw);
+            let rows = (*n as usize).div_ceil(cols).max(1) as f32;
+            rows * LOOK_H + (rows - 1.0) * LOOK_GAP
+        }
+        Row::ReviewItem(_) => 56.0,
     }
 }
 
@@ -1769,7 +2618,7 @@ fn layout(g: &Gfx, rows: &[Row], cw: f32) -> (Vec<(f32, f32)>, Vec<(f32, f32)>, 
         if let (true, Some(c)) = (r.carded(), cards.last_mut()) {
             c.1 = y - c.0;
         }
-        if matches!(r, Row::Preview) {
+        if matches!(r, Row::Preview | Row::Looks(..)) {
             y += 12.0;
         }
     }
@@ -1779,6 +2628,8 @@ fn layout(g: &Gfx, rows: &[Row], cw: f32) -> (Vec<(f32, f32)>, Vec<(f32, f32)>, 
 // ---------------- drawing ----------------
 
 struct Drawn {
+    /// Icons the gallery wants loaded (thumbnail key, source).
+    want: Vec<(u64, String)>,
     toggles: Vec<(Key, bool)>,
     segs: Vec<(Key, usize)>,
     content_h: f32,
@@ -1893,7 +2744,7 @@ fn draw(a: &mut App, hits: &mut Vec<([f32; 4], SAct)>) -> Drawn {
     }
     let a: &App = a;
     let segs: Vec<(Key, usize)> = rows.iter().filter_map(|r| if let Row::Seg(k, ..) = r { Some((*k, seg_get(a, *k))) } else { None }).collect();
-    let mut out = Drawn { toggles, segs, content_h: 0.0, results: found.len(), lost: false };
+    let mut out = Drawn { want: Vec::new(), toggles, segs, content_h: 0.0, results: found.len(), lost: false };
     let Some(s) = a.settings_win.as_ref() else { return out };
     let g = &s.gfx;
     if !g.begin(s.scale) {
@@ -2099,6 +2950,54 @@ fn draw(a: &mut App, hits: &mut Vec<([f32; 4], SAct)>) -> Drawn {
                 Row::Head(t) => g.text(t, cx0 + 2.0, y + 12.0, cw, 22.0, 14.0, SEMIBOLD, Align::Left, p.text),
                 Row::Info(t) => {
                     g.text_wrapped(t, cx0 + 4.0, y + 4.0, cw - 8.0, 12.5, REGULAR, p.sub, true);
+                }
+                Row::Looks(kind, n) => {
+                    let (cols, cwid) = look_grid(cw);
+                    for i in 0..*n {
+                        let (c, r) = (i as usize % cols, i as usize / cols);
+                        let (x, yy) = (cx0 + c as f32 * (cwid + LOOK_GAP), y + r as f32 * (LOOK_H + LOOK_GAP));
+                        if yy + LOOK_H < HEAD || yy > wh {
+                            continue;
+                        }
+                        let act = SAct::Look(*kind, i);
+                        look_card(a, s, g, &p, (*kind, i), [x, yy, cwid, LOOK_H], hov(act), pressed(act), &mut out.want);
+                        hitv([x, yy, cwid, LOOK_H], act);
+                    }
+                }
+                Row::ReviewItem(i) => {
+                    let act = SAct::Review(*i);
+                    let h = hov(act);
+                    if h > 0.01 {
+                        g.fill_rrect(cx0 + 4.0, y + 4.0, cw - 8.0, rh - 8.0, 8.0, alpha(p.hover, h * 1.5));
+                    }
+                    if let Some((pack, items)) = &s.review {
+                        if let (Some(r), Some(root)) = (items.get(*i as usize), crate::dock::icons::root_dir()) {
+                            let path = root.join(pack).join(&r.file).to_string_lossy().to_string();
+                            let key = crate::dock::icon_key(&path);
+                            match a.thumbs.get(&key) {
+                                Some(img) => crate::ui::dock::art(g, img, key, true, 0, [cx0 + 14.0, cy - 18.0, 36.0, 36.0], 1.0),
+                                None => {
+                                    g.fill_rrect(cx0 + 18.0, cy - 14.0, 28.0, 28.0, 7.0, p.ctl);
+                                    out.want.push((key, path));
+                                }
+                            }
+                            let name = if r.label.is_empty() { r.from.clone() } else { r.label.split(' ').map(|w| { let mut c = w.chars(); c.next().map(|f| f.to_uppercase().chain(c).collect::<String>()).unwrap_or_default() }).collect::<Vec<_>>().join(" ") };
+                            g.text(&name, cx0 + 62.0, y + 9.0, cw * 0.5, 20.0, 13.5, REGULAR, Align::Left, p.text);
+                            let note = match (r.app.is_empty(), r.dark) {
+                                (true, _) => "Not used: matched no app".to_string(),
+                                (false, d) => format!("Best guess ({}% sure){}", r.score, if d { " · dark mode" } else { "" }),
+                            };
+                            g.text(&note, cx0 + 62.0, y + 29.0, cw * 0.5, 18.0, 12.0, REGULAR, Align::Left, p.sub);
+                            let v = if r.app.is_empty() { "Choose an app".to_string() } else { r.app_name.clone() };
+                            let (bw, bh) = ((g.measure(&v, 13.0, MEDIUM) + 44.0).clamp(140.0, cw * 0.4), 28.0);
+                            let bx = right - bw;
+                            g.fill_rrect(bx, cy - bh / 2.0, bw, bh, 7.0, mix(p.ctl, p.ctl_sel, 0.35 + 0.65 * h));
+                            g.text(&v, bx + 12.0, cy - bh / 2.0, bw - 40.0, bh, 13.0, MEDIUM, Align::Left, if r.app.is_empty() { p.sub } else { p.text });
+                            g.icon(ic::CHEVRON_UP, bx + bw - 16.0, cy - 3.5, 7.0, p.sub);
+                            g.icon(ic::CHEVRON_DOWN, bx + bw - 16.0, cy + 3.5, 7.0, p.sub);
+                        }
+                    }
+                    hitv([cx0, y, cw, rh], act);
                 }
                 Row::Preview => {
                     let h = hov(SAct::Preview);
@@ -2418,7 +3317,7 @@ mod tests {
     fn sidebar_fits_the_default_window() {
         let (items, heads, _, total) = super::side_layout();
         assert_eq!(items.len(), super::PAGES.len(), "every page is in the sidebar once");
-        assert_eq!(heads.len(), 4);
+        assert_eq!(heads.len(), super::GROUPS.len());
         assert!(super::LIST_TOP + total <= super::H0, "no scrolling at the default size: {total}");
         let mut ps: Vec<u8> = items.iter().map(|i| i.0).collect();
         ps.sort();

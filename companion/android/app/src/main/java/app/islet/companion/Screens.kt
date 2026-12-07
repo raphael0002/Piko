@@ -457,14 +457,14 @@ private fun HomeScreen(state: Link.State, tick: Int, scan: () -> Unit, seeAll: (
     }
     var recent by remember { mutableStateOf(emptyList<Item>()) }
     LaunchedEffect(tick) { recent = History.list(ctx, "", 5) }
-    Screen("Islet", brand = true, actions = { GlassButton(More.qr, P.current.blue, scan) }) {
+    Screen("Perch", brand = true, actions = { GlassButton(More.qr, P.current.blue, scan) }) {
         item { Island(state, tick) }
         if (state == Link.State.Unpaired) {
             item {
                 Group {
                     Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         Text("Pair with your PC", color = p.label, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-                        Text("On the PC: Islet Settings → Phone → Pair an Android phone. Then scan the code.", color = p.secondary, fontSize = 15.sp)
+                        Text("On the PC: Perch Settings → Phone & sharing → Pair a phone. Then scan the code.", color = p.secondary, fontSize = 15.sp)
                         PrimaryButton("Scan pairing code", Modifier.fillMaxWidth(), scan)
                     }
                 }
@@ -707,7 +707,7 @@ private fun Chip(text: String, c: Color, onClick: () -> Unit) =
 
 private fun copy(c: Context, text: String) {
     Link.lastClip = text
-    c.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Islet", text))
+    c.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Perch", text))
 }
 
 private fun open(c: Context, it: Item) {
@@ -787,7 +787,7 @@ private fun SettingsScreen(state: Link.State, tick: Int, openDetail: (String) ->
         }
         item {
             val v = remember { runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() ?: "" }
-            Text("Islet $v", color = p.tertiary, fontSize = 13.sp, modifier = Modifier.fillMaxWidth().padding(24.dp), textAlign = TextAlign.Center)
+            Text("Perch $v", color = p.tertiary, fontSize = 13.sp, modifier = Modifier.fillMaxWidth().padding(24.dp), textAlign = TextAlign.Center)
         }
     }
 }
@@ -801,12 +801,12 @@ private fun AlwaysOnScreen(tick: Int, back: () -> Unit) {
     Screen("Always-on", back = back) {
         item {
             Text(
-                "Copies from any app reach your PC, even with Islet closed.",
+                "Copies from any app reach your PC, even with Perch closed.",
                 color = p.secondary, fontSize = 15.sp, modifier = Modifier.padding(horizontal = 32.dp, vertical = 4.dp),
             )
         }
         item {
-            Group(footer = "Your PC grants the second one: plug the phone in by USB with USB debugging on, then Islet on the PC → Settings → Phone → Always-on phone clipboard → Enable.") {
+            Group(footer = "Your PC grants the second one: plug the phone in by USB with USB debugging on, then on the PC open Perch → Settings → Phone & sharing → Always-on clipboard → Enable.") {
                 RowLine(Icons.gear, if (overlay) p.green else p.orange, "Display over other apps", if (overlay) "Allowed" else "Allow", chevron = !overlay) {
                     if (!overlay) ctx.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${ctx.packageName}")))
                 }

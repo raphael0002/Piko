@@ -245,7 +245,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun pair(raw: String) {
-        val code = PairCode.parse(raw) ?: return toast("That isn't an Islet pairing code")
+        val code = PairCode.parse(raw) ?: return toast("That isn't a Perch pairing code")
         Prefs.startPairing(this, code)
         LinkService.start(this)
         Link.start(this)

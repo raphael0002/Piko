@@ -48,7 +48,7 @@ pub fn start() {
             ..Default::default()
         };
         RegisterClassW(&wc);
-        let Ok(hwnd) = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, w!("IsletOcr"), w!("Islet text capture"), WS_POPUP, r.left, r.top, w, h, None, None, Some(inst.into()), None) else {
+        let Ok(hwnd) = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, w!("IsletOcr"), w!("Perch text capture"), WS_POPUP, r.left, r.top, w, h, None, None, Some(inst.into()), None) else {
             return;
         };
         SHOT.with(|s| *s.borrow_mut() = Some(Shot { hwnd, mon: r, px, dim, drag: None }));

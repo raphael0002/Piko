@@ -20,7 +20,7 @@
     <application
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
-        android:label="Islet"
+        android:label="Perch"
         android:supportsRtl="true"
         android:theme="@style/Theme.Islet">
 
@@ -68,7 +68,7 @@
         <service
             android:name=".NotifListener"
             android:exported="true"
-            android:label="Islet: show phone notifications on the PC"
+            android:label="Perch: show phone notifications on the PC"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />

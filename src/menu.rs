@@ -168,7 +168,7 @@ pub fn show_at(owner: HWND, entries: Vec<Entry>, pt: POINT) -> u32 {
                 let Ok(hwnd) = CreateWindowExW(
                     WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP,
                     class,
-                    w!("Islet menu"),
+                    w!("Perch menu"),
                     WS_POPUP,
                     x,
                     y,
