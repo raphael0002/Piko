@@ -262,6 +262,36 @@ pub fn save_png(path: &std::path::Path, w: u32, h: u32, px: &[u8]) -> bool {
     .is_some()
 }
 
+/// Opaque BGRA pixels as PNG bytes (lossless), in memory. Decode with `decode_largest`.
+pub fn png_bytes(w: u32, h: u32, px: &[u8]) -> Option<Vec<u8>> {
+    use windows::Win32::System::Com::{STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET};
+    let f = wic()?;
+    unsafe {
+        let stream = SHCreateMemStream(None)?;
+        let bmp = f.CreateBitmapFromMemory(w, h, &GUID_WICPixelFormat32bppBGRA, w * 4, px).ok()?;
+        let enc = f.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null()).ok()?;
+        enc.Initialize(&stream, WICBitmapEncoderNoCache).ok()?;
+        let (mut fe, mut props) = (None, None);
+        enc.CreateNewFrame(&mut fe, &mut props).ok()?;
+        let fe = fe?;
+        fe.Initialize(props.as_ref()).ok()?;
+        fe.SetSize(w, h).ok()?;
+        let mut pf = GUID_WICPixelFormat32bppBGRA;
+        fe.SetPixelFormat(&mut pf).ok()?;
+        fe.WriteSource(&bmp, std::ptr::null()).ok()?;
+        fe.Commit().ok()?;
+        enc.Commit().ok()?;
+        let mut st = STATSTG::default();
+        stream.Stat(&mut st, STATFLAG_NONAME).ok()?;
+        stream.Seek(0, STREAM_SEEK_SET, None).ok()?;
+        let mut out = vec![0u8; st.cbSize as usize];
+        let mut read = 0u32;
+        stream.Read(out.as_mut_ptr().cast(), out.len() as u32, Some(&mut read)).ok().ok()?;
+        out.truncate(read as usize);
+        Some(out)
+    }
+}
+
 /// Shell thumbnail (or icon) for a file, decoded off the UI thread.
 pub fn spawn_thumb(key: u64, path: String) {
     spawn_thumbs(vec![(key, path)]);
@@ -853,6 +883,27 @@ pub fn maximized_on(mon: HMONITOR, fg: HWND, me: HWND) -> bool {
         let w = mi.rcWork;
         // Within a few pixels of the work area on every side (invisible resize borders included).
         wr.left <= w.left + 8 && wr.top <= w.top + 8 && wr.right >= w.right - 8 && wr.bottom >= w.bottom - 8
+    }
+}
+
+/// The foreground app window's visible frame (no invisible resize borders) meets `area` (screen
+/// pixels) on display `mon`: the dock's "hide when covered".
+pub fn covers(mon: HMONITOR, fg: HWND, me: HWND, area: RECT) -> bool {
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
+    unsafe {
+        if fg.is_invalid() || fg == me || IsIconic(fg).as_bool() || !IsWindowVisible(fg).as_bool() || !crate::dock::apps::is_app_window(fg) || MonitorFromWindow(fg, MONITOR_DEFAULTTONULL) != mon {
+            return false;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(fg, Some(&mut pid));
+        if pid == std::process::id() {
+            return false;
+        }
+        let mut r = RECT::default();
+        if DwmGetWindowAttribute(fg, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut RECT as *mut _, std::mem::size_of::<RECT>() as u32).is_err() && GetWindowRect(fg, &mut r).is_err() {
+            return false;
+        }
+        r.left < area.right && r.right > area.left && r.top < area.bottom && r.bottom > area.top
     }
 }
 

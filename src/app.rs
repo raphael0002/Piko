@@ -3901,6 +3901,8 @@ impl App {
             }
             crate::dock::WM_DOCK_REFRESH => crate::dock::refresh_now(self),
             crate::dock::WM_DOCK_DODGE => crate::dock::dodge(self),
+            crate::dock::WM_DOCK_MIN => crate::dock::minimize_start(self, HWND(wp.0 as *mut _)),
+            crate::dock::WM_DOCK_RESTORE => crate::dock::restore_start(self, HWND(wp.0 as *mut _)),
             WM_APP_DRAG if wp.0 == 2 => {
                 let on = self.hit(x, y) == Some(Act::DropSend);
                 if on != self.drop_send {

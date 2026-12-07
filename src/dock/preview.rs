@@ -5,6 +5,10 @@
 //!
 //! The panel closes once the pointer has been away from both it and the icon for a moment
 //! (`T_POLL` reads the cursor position; nothing here moves it).
+//!
+//! Peek (after Muelle's): rest the pointer on a card for a quarter second and that window shows
+//! full size where it is (or comes back to, if minimized), as a DWM stand-in on a click-through
+//! window of ours. The real window is never moved, restored or activated.
 
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
@@ -25,6 +29,8 @@ const PAD: f32 = 10.0;
 const TITLE: f32 = 24.0;
 const GAP: f32 = 8.0;
 const MAX_WINDOWS: usize = 8;
+/// Rest on a card this long for its full-size peek.
+const PEEK_DWELL: std::time::Duration = std::time::Duration::from_millis(250);
 
 pub struct Preview {
     hwnd: HWND,
@@ -36,6 +42,9 @@ pub struct Preview {
     items: Vec<Item>,
     hot: Option<usize>,
     hot_close: bool,
+    /// When the pointer came to rest on the hot card, and the peek showing (card, window, thumb).
+    hot_since: Option<std::time::Instant>,
+    peek: Option<(usize, HWND, isize)>,
     dark: bool,
     w: f32,
     h: f32,
@@ -135,7 +144,7 @@ pub fn show(a: &mut App, key: &str, windows: &[HWND], anchor: RECT, edge: u8, da
     unsafe {
         SetTimer(Some(hwnd), T_POLL, 120, None);
     }
-    let p = Preview { hwnd, gfx, scale, key: key.to_string(), anchor, items, hot: None, hot_close: false, dark, w, h };
+    let p = Preview { hwnd, gfx, scale, key: key.to_string(), anchor, items, hot: None, hot_close: false, hot_since: None, peek: None, dark, w, h };
     draw(&p);
     if let Some(ds) = a.dock.as_mut() {
         ds.preview = Some(p);
@@ -148,13 +157,76 @@ pub fn hide(a: &mut App) {
     }
 }
 
-pub fn close(p: Preview) {
+pub fn close(mut p: Preview) {
+    unpeek(&mut p);
     unsafe {
         for it in &p.items {
             let _ = DwmUnregisterThumbnail(it.thumb);
         }
         let _ = KillTimer(Some(p.hwnd), T_POLL);
         let _ = DestroyWindow(p.hwnd);
+    }
+}
+
+unsafe extern "system" fn peek_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+}
+
+fn unpeek(p: &mut Preview) {
+    if let Some((_, h, thumb)) = p.peek.take() {
+        unsafe {
+            let _ = DwmUnregisterThumbnail(thumb);
+            let _ = DestroyWindow(h);
+        }
+    }
+}
+
+/// The full-size stand-in for card `i`, right under the panel.
+fn peek(p: &mut Preview, i: usize) {
+    unpeek(p);
+    let Some(win) = p.items.get(i).map(|it| it.win) else { return };
+    let whole = unsafe {
+        if IsIconic(win).as_bool() {
+            match super::flight::rect_before_minimize(win) {
+                Some((whole, _)) => whole,
+                None => return,
+            }
+        } else {
+            let mut r = RECT::default();
+            if GetWindowRect(win, &mut r).is_err() {
+                return;
+            }
+            r
+        }
+    };
+    if whole.right <= whole.left || whole.bottom <= whole.top {
+        return;
+    }
+    unsafe {
+        let Ok(inst) = GetModuleHandleW(None) else { return };
+        let class = w!("PerchDockPeek");
+        let wc = WNDCLASSEXW { cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32, lpfnWndProc: Some(peek_proc), hInstance: inst.into(), lpszClassName: class, ..Default::default() };
+        RegisterClassExW(&wc);
+        let ex = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST;
+        let Ok(h) = CreateWindowExW(ex, class, w!(""), WS_POPUP, whole.left, whole.top, whole.right - whole.left, whole.bottom - whole.top, None, None, Some(inst.into()), None) else { return };
+        let _ = SetLayeredWindowAttributes(h, windows::Win32::Foundation::COLORREF(0), 255, LWA_ALPHA);
+        let Ok(thumb) = DwmRegisterThumbnail(h, win) else {
+            let _ = DestroyWindow(h);
+            return;
+        };
+        // The thumbnail leaves the invisible resize borders out.
+        let shown = DwmQueryThumbnailSourceSize(thumb).map_or(whole, |s| super::flight::thumbnail_rect(whole, (s.cx, s.cy)));
+        let props = DWM_THUMBNAIL_PROPERTIES {
+            dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_SOURCECLIENTAREAONLY | DWM_TNP_OPACITY,
+            rcDestination: RECT { left: shown.left - whole.left, top: shown.top - whole.top, right: shown.right - whole.left, bottom: shown.bottom - whole.top },
+            opacity: 255,
+            fVisible: true.into(),
+            fSourceClientAreaOnly: false.into(),
+            ..Default::default()
+        };
+        let _ = DwmUpdateThumbnailProperties(thumb, &props);
+        let _ = SetWindowPos(h, Some(p.hwnd), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        p.peek = Some((i, h, thumb));
     }
 }
 
@@ -237,15 +309,28 @@ fn on_msg(a: &mut App, hwnd: HWND, msg: u32, _wp: WPARAM, lp: LPARAM) -> Option<
             let (x, y) = pt();
             let h = hit(&p.items, x, y);
             if (h.map(|h| h.0), h.is_some_and(|h| h.1)) != (p.hot, p.hot_close) {
+                if h.map(|h| h.0) != p.hot {
+                    p.hot_since = h.map(|_| std::time::Instant::now());
+                }
                 (p.hot, p.hot_close) = (h.map(|h| h.0), h.is_some_and(|h| h.1));
+                if p.peek.is_some_and(|(i, ..)| Some(i) != p.hot || p.hot_close) {
+                    unpeek(p);
+                }
                 draw(p);
             }
+            Some(LRESULT(0))
+        }
+        windows::Win32::UI::Controls::WM_MOUSELEAVE => {
+            (p.hot, p.hot_close, p.hot_since) = (None, false, None);
+            unpeek(p);
+            draw(p);
             Some(LRESULT(0))
         }
         WM_LBUTTONUP | WM_MBUTTONUP => {
             let (x, y) = pt();
             let (i, on_x) = hit(&p.items, x, y)?;
             let win = p.items[i].win;
+            unpeek(p);
             if on_x || msg == WM_MBUTTONUP {
                 unsafe {
                     let _ = PostMessageW(Some(win), WM_CLOSE, WPARAM(0), LPARAM(0));
@@ -276,6 +361,10 @@ fn on_msg(a: &mut App, hwnd: HWND, msg: u32, _wp: WPARAM, lp: LPARAM) -> Option<
             let near_bridge = inside(&bridge, c, 0) && (inside(&RECT { left: p.anchor.left, right: p.anchor.right, ..bridge }, c, slack) || inside(&RECT { top: p.anchor.top, bottom: p.anchor.bottom, ..bridge }, c, slack));
             if !(inside(&r, c, slack) || inside(&p.anchor, c, slack) || near_bridge) {
                 hide(a);
+            } else if let (Some(i), Some(t), false) = (p.hot, p.hot_since, p.hot_close) {
+                if p.peek.is_none() && t.elapsed() >= PEEK_DWELL {
+                    peek(p, i);
+                }
             }
             Some(LRESULT(0))
         }

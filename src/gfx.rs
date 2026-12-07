@@ -220,6 +220,38 @@ fn shared() -> Result<Shared> {
     }
 }
 
+/// The thread's compositor (every window's visuals come from it).
+pub fn compositor() -> Result<Compositor> {
+    Ok(shared()?.compositor)
+}
+
+/// A composition surface holding `px` (premultiplied BGRA, `w` × `h`) pixel for pixel.
+pub fn image_surface(w: u32, h: u32, px: &[u8]) -> Result<CompositionDrawingSurface> {
+    let s = shared()?;
+    unsafe {
+        let surface = s.gdev.CreateDrawingSurface(windows::Foundation::Size { Width: w as f32, Height: h as f32 }, DirectXPixelFormat::B8G8R8A8UIntNormalized, DirectXAlphaMode::Premultiplied)?;
+        let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
+        let mut off = POINT::default();
+        let dc: ID2D1DeviceContext = interop.BeginDraw(None, &mut off)?;
+        // 96 DPI: one DIP per pixel. The surface may sit inside an atlas at `off`.
+        dc.SetDpi(96.0, 96.0);
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT { format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            ..Default::default()
+        };
+        let bmp = dc.CreateBitmap(D2D_SIZE_U { width: w, height: h }, Some(px.as_ptr().cast()), w * 4, &props);
+        if let Ok(b) = &bmp {
+            let to = rect(off.x as f32, off.y as f32, w as f32, h as f32);
+            dc.DrawBitmap(b, Some(&to), 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None);
+        }
+        interop.EndDraw()?;
+        bmp?;
+        Ok(surface)
+    }
+}
+
 impl Gfx {
     pub fn new(hwnd: HWND, px_w: u32, px_h: u32) -> Result<Self> {
         unsafe {

@@ -531,6 +531,17 @@ pub struct DockCfg {
     pub hotkey: bool,
     /// The taskbar's auto-hide state before "Hide Windows taskbar" changed it (restored later).
     pub taskbar_saved: Option<u32>,
+    /// Genie: windows are sucked into their dock icon when minimized and fly back out
+    /// (`dock::flight`).
+    pub genie: bool,
+    /// Genie speed: 0 Normal (0.5 s), 1 Fast (0.35 s), 2 Faster (0.25 s); the motion profile and
+    /// speed re-time it like every dock animation.
+    pub genie_speed: u8,
+    /// Dodging also hides for a window that merely overlaps the dock, not only a maximized one.
+    pub smart_hide: bool,
+    /// Recently closed apps that aren't pinned stay on the dock, like the Mac's (newest first).
+    pub show_recents: bool,
+    pub recent: Vec<String>,
 }
 
 /// How much of its cell an icon fills by default (the Mac's proportion).
@@ -591,6 +602,11 @@ impl Default for DockCfg {
             front_click: 0,
             hotkey: true,
             taskbar_saved: None,
+            genie: true,
+            genie_speed: 1,
+            smart_hide: false,
+            show_recents: false,
+            recent: Vec::new(),
         }
     }
 }

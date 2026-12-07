@@ -246,6 +246,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             sys::set_native_osd_hidden(false);
             sys::set_tray_icon(hwnd, false);
             with_app(|a| dock::taskbar::release(&a.store.dock));
+            dock::flight::release_all(); // the genie's windows get their own animations back
             std::process::exit(0);
         }
         WM_DESTROY => {
@@ -253,6 +254,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             with_app(|a| a.store.save());
             sys::set_native_osd_hidden(false);
             with_app(|a| dock::taskbar::release(&a.store.dock));
+            dock::flight::release_all(); // the genie's windows get their own animations back
             unsafe { PostQuitMessage(0) };
             return LRESULT(0);
         }
@@ -331,6 +333,11 @@ fn run() {
 }
 
 fn main() {
+    // The watchdog started by a running Perch (see `dock::guard`).
+    if let Some(pid) = dock::guard_arg() {
+        dock::guard(pid);
+        return;
+    }
     // Install / uninstall / update steps, and the first run from a download.
     if setup::early() {
         return;
@@ -353,6 +360,7 @@ fn main() {
         let _ = OleInitialize(None); // STA: COM + OLE drag & drop
     }
     sys::migrate_from_islet();
+    dock::spawn_guard();
     // A crash leaves one line in %APPDATA%\\Perch\\crash.log (never sent anywhere).
     // Safe Mode: three crashes within a minute, or Shift held while Perch starts.
     let crashes = store::data_dir().and_then(|d| std::fs::read_to_string(d.join("crash.log")).ok()).unwrap_or_default();
@@ -368,6 +376,7 @@ fn main() {
                 let _ = std::fs::remove_file(&path); // keep it small
             }
             dock::taskbar::emergency_restore(); // a crash never leaves the taskbar hidden
+            dock::flight::release_all();
             if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
                 let at = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
                 let what = info.payload().downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| info.payload().downcast_ref::<String>().cloned()).unwrap_or_default();

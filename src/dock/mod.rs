@@ -14,6 +14,7 @@
 //! along the edge (left → right, or top → bottom), *cross* runs away from it (0 = the screen edge).
 
 pub mod apps;
+pub mod flight;
 pub mod jumplist;
 pub mod geom;
 pub mod icons;
@@ -26,7 +27,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use windows::core::{w, HSTRING};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{ClientToScreen, CreateRectRgn, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, ScreenToClient, SetWindowRgn, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::RevokeDragDrop;
@@ -72,6 +73,8 @@ const TASKBAR_MS: u32 = 2_000;
 /// Look at the open windows again shortly after a shell event: Windows announces a closing
 /// window while it still exists, and apps that close to the tray hide theirs a moment later.
 const T_RESCAN: usize = 9;
+/// Polls whether the Alt+Tab switcher is still open (it says nothing when it closes).
+const T_SWITCH: usize = 10;
 /// Hold this long on an open app for its window previews.
 const PREVIEW_MS: u32 = 600;
 
@@ -527,6 +530,10 @@ pub struct Docks {
     pub preview: Option<preview::Preview>,
     /// The jump list in the open app menu (`M_JUMP` + index).
     jump: Vec<jumplist::Task>,
+    /// Genie flights in the air (one at a time; see `flight`).
+    flights: Vec<flight::Flight>,
+    /// Alt+Tab is open: a hidden dock is up to show the open apps until it closes.
+    switching: bool,
 }
 
 impl Dock {
@@ -579,6 +586,14 @@ impl Dock {
         p
     }
 
+    /// Screen pixels of the shelf where it rests (shown, unmagnified), from the screen edge out.
+    pub fn shelf_screen(&self) -> RECT {
+        let l = &self.lay;
+        let a = self.to_screen(l.shelf_m, 0.0);
+        let b = self.to_screen(l.shelf_m + l.shelf_w, l.gap + l.off.max(0.0) + l.shelf_h);
+        RECT { left: a.x.min(b.x), top: a.y.min(b.y), right: a.x.max(b.x), bottom: a.y.max(b.y) }
+    }
+
     /// Screen rect [x, y, w, h] (pixels) of slot `i`'s icon, for menus and screen readers.
     pub fn slot_screen(&self, i: usize) -> [f32; 4] {
         let l = &self.lay;
@@ -620,7 +635,7 @@ impl Dock {
 
 impl Docks {
     fn new() -> Self {
-        Self { wins: Vec::new(), running: Vec::new(), ids: HashMap::new(), order: Vec::new(), expanded: HashMap::new(), attention: HashSet::new(), bin_full: None, user_hidden: false, focus: None, shellhook: 0, job: None, tk: theme::APPLE, pack: None, preview: None, jump: Vec::new() }
+        Self { wins: Vec::new(), running: Vec::new(), ids: HashMap::new(), order: Vec::new(), expanded: HashMap::new(), attention: HashSet::new(), bin_full: None, user_hidden: false, focus: None, shellhook: 0, job: None, tk: theme::APPLE, pack: None, preview: None, jump: Vec::new(), flights: Vec::new(), switching: false }
     }
 
     fn win_of(&self, hwnd: HWND) -> Option<usize> {
@@ -719,6 +734,9 @@ pub fn sync(a: &mut App) {
             }
             ds.wins.into_iter().for_each(destroy);
         }
+        // Windows get their own animations back, and nothing is watched any more.
+        flight::release_all();
+        dodge_hooks(false, HWND::default());
         return;
     }
     if a.store.dock.items.is_empty() && !a.store.dock.seeded {
@@ -1081,11 +1099,69 @@ pub mod taskbar {
     }
 
     /// Perch is quitting: put the taskbar back but keep the choice for next time.
+    /// From the watchdog: Perch is gone, so its `HIDDEN` flag is too. Puts the saved auto-hide
+    /// state back and shows every taskbar.
+    pub fn guard_restore(saved: u32) {
+        set(saved);
+        for h in bars() {
+            unsafe {
+                let _ = ShowWindow(h, SW_SHOWNA);
+            }
+        }
+    }
+
     pub fn release(cfg: &DockCfg) {
         if let Some(old) = cfg.taskbar_saved {
             set(old);
         }
         show_bars();
+    }
+}
+
+// ---------------- watchdog ----------------
+
+/// Starts `perch.exe --guard <pid>`: a tiny process that outlives a Perch killed from Task Manager
+/// (no panic hook runs then) and puts the taskbar and window animations back.
+pub fn spawn_guard() {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = std::process::Command::new(exe).args(["--guard", &std::process::id().to_string()]).creation_flags(CREATE_NO_WINDOW).spawn();
+    }
+}
+
+/// `--guard <pid>` on the command line.
+pub fn guard_arg() -> Option<u32> {
+    let mut args = std::env::args().skip(1);
+    (args.next()? == "--guard").then(|| args.next()?.parse().ok()).flatten()
+}
+
+/// The watchdog: waits for Perch `pid` to end. A clean quit (exit code 0) has put everything back
+/// itself; anything else (killed, crashed) leaves it to this.
+pub fn guard(pid: u32) {
+    use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+    use windows::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, WaitForSingleObject, INFINITE, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE};
+    let code = unsafe {
+        let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return };
+        let mut code = 0u32;
+        let ok = WaitForSingleObject(h, INFINITE) == WAIT_OBJECT_0 && GetExitCodeProcess(h, &mut code).is_ok();
+        let _ = CloseHandle(h);
+        if !ok {
+            return;
+        }
+        code
+    };
+    if code == 0 {
+        return;
+    }
+    flight::release_everywhere();
+    // Read-only: the state file as Perch last saved it.
+    let saved = crate::store::data_dir()
+        .and_then(|d| std::fs::read_to_string(d.join("state.json")).ok())
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(t.trim_start_matches('\u{feff}')).ok())
+        .and_then(|v| v["dock"]["taskbar_saved"].as_u64());
+    if let Some(s) = saved {
+        taskbar::guard_restore(s as u32);
     }
 }
 
@@ -1104,10 +1180,24 @@ fn refresh(a: &mut App) {
 /// `refresh`, leaving out a window that is on its way out (it still exists while Windows says so).
 fn refresh_without(a: &mut App, gone: Option<HWND>) {
     let has_bin = a.store.dock.items.iter().any(|i| i.kind == DockKind::RecycleBin);
+    let genie = genie_on(a);
     let Some(ds) = a.dock.as_mut() else { return };
-    ds.running = apps::app_windows(&mut ds.ids);
+    let old = std::mem::replace(&mut ds.running, apps::app_windows(&mut ds.ids));
     if let Some(g) = gone {
         ds.running.retain(|w| w.hwnd != g);
+    }
+    if a.store.dock.show_recents && note_recents(&mut a.store.dock, &old, &ds.running) {
+        a.store.save();
+    }
+    // The genie: the dock's windows lose Windows' own minimize animation (it would play first),
+    // and where each one is gets noted (a minimizing window no longer says).
+    let hwnds: Vec<HWND> = ds.running.iter().map(|w| w.hwnd).collect();
+    if genie {
+        flight::calm(&hwnds);
+        hwnds.iter().for_each(|h| flight::remember(*h));
+        flight::prune();
+    } else {
+        flight::release_all();
     }
     if has_bin {
         // The Recycle Bin's icon shows whether it's empty: fetch it again when that changes.
@@ -1152,6 +1242,31 @@ pub fn rebuild(a: &mut App) {
     request_icons(a);
     uia::changed(a);
 }
+
+/// Recently closed apps: an unpinned app whose last window just went joins the front of
+/// `cfg.recent` (three at most, as on the Mac); one that runs again leaves it. `true` if it changed.
+fn note_recents(cfg: &mut DockCfg, old: &[apps::WinApp], now: &[apps::WinApp]) -> bool {
+    let running: HashSet<String> = now.iter().map(apps::identity).collect();
+    let before = cfg.recent.clone();
+    cfg.recent.retain(|r| !running.contains(r));
+    for w in old {
+        let id = apps::identity(w);
+        let pinned = cfg.items.iter().any(|it| match &it.kind {
+            DockKind::App { app } => apps::matches_expanded(app, &apps::expand(app), w),
+            DockKind::Group { apps: ids, .. } => ids.iter().any(|app| apps::matches_expanded(app, &apps::expand(app), w)),
+            _ => false,
+        });
+        if !running.contains(&id) && !pinned {
+            cfg.recent.retain(|r| r != &id);
+            cfg.recent.insert(0, id);
+        }
+    }
+    cfg.recent.truncate(RECENTS);
+    cfg.recent != before
+}
+
+/// How many recently closed apps the dock keeps.
+const RECENTS: usize = 3;
 
 fn compute_slots(ds: &mut Docks, cfg: &DockCfg, names: &[crate::launcher::AppEntry], badges: &HashMap<String, u32>) -> Vec<Slot> {
     let mut cache = std::mem::take(&mut ds.expanded);
@@ -1268,6 +1383,24 @@ fn compute_slots(ds: &mut Docks, cfg: &DockCfg, names: &[crate::launcher::AppEnt
         }
     }
     extra.sort_by_key(|s| ds.order.iter().position(|k| k == &s.key));
+    // Recently closed apps after the open ones: no dot, a click starts them again.
+    if cfg.show_recents {
+        for id in &cfg.recent {
+            if extra.iter().any(|s| s.app.as_deref() == Some(id.as_str())) {
+                continue;
+            }
+            let entry = names.iter().find(|e| e.id.eq_ignore_ascii_case(id) || ds.expanded.get(&e.id).is_some_and(|x| *x == id.to_lowercase()));
+            let mut s = Slot::blank(format!("r{id}"), SlotKind::App);
+            s.name = entry.map(|e| e.name.clone()).unwrap_or_else(|| stem(id));
+            s.icon = match entry {
+                Some(e) => crate::launcher::shell_path(&e.id),
+                None if id.contains('!') => crate::launcher::shell_path(id),
+                None => id.clone(),
+            };
+            s.app = Some(id.clone());
+            extra.push(s);
+        }
+    }
     if !extra.is_empty() {
         // With the apps, before the trailing group of files, folders and the Recycle Bin (and the
         // separator in front of it), as on the Mac.
@@ -1348,10 +1481,11 @@ fn request_icons(a: &mut App) {
 // ---------------- frame ----------------
 
 pub fn needs_frame(a: &App) -> bool {
-    a.dock.as_ref().is_some_and(|ds| ds.wins.iter().any(|d| d.needs_frame()))
+    a.dock.as_ref().is_some_and(|ds| !ds.flights.is_empty() || ds.wins.iter().any(|d| d.needs_frame()))
 }
 
 pub fn frame(a: &mut App) {
+    step_flights(a);
     if !needs_frame(a) {
         return;
     }
@@ -1893,7 +2027,8 @@ fn on_msg(a: &mut App, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<L
                         reveal(d, true, cfg.slide);
                     }
                 }
-                T_HIDE if !d.tracking && d.drag.is_none() && ds.focus.is_none() => reveal(d, false, cfg.slide),
+                T_HIDE if !d.tracking && d.drag.is_none() && ds.focus.is_none() && !ds.switching => reveal(d, false, cfg.slide),
+                T_SWITCH => switcher(a),
                 T_LAUNCH => {
                     for f in d.fx.values_mut() {
                         if let Some(b) = f.bounce.as_mut().filter(|b| b.cycles == u32::MAX) {
@@ -2086,6 +2221,7 @@ fn on_shell(a: &mut App, code: usize, h: HWND) {
 
 /// The window in front changed: in "follow" mode the dock moves to its display.
 pub fn foreground(a: &mut App) {
+    switcher(a);
     if a.store.dock.mode != 1 {
         return;
     }
@@ -2503,18 +2639,157 @@ pub fn click(a: &mut App, wi: usize, key: &str, new: bool, locate: bool, others:
     }
 }
 
+/// Ends the processes behind `windows`, like Task Manager's End task: for an app that no longer
+/// answers. Never the shared hosts (a UWP app's frame host or Explorer, which run other windows too)
+/// and never Perch.
+fn end_task(windows: &[HWND]) {
+    let mut pids = HashSet::new();
+    for h in windows {
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(*h, Some(&mut pid)) };
+        let host = crate::sys::window_exe(*h).is_some_and(|e| shared_host(&e));
+        if pid != 0 && pid != std::process::id() && !host {
+            pids.insert(pid);
+        }
+    }
+    for pid in pids {
+        crate::sysmon::stop(pid);
+    }
+}
+
+fn shared_host(exe: &str) -> bool {
+    let name = exe.rsplit(['\\', '/']).next().unwrap_or(exe).to_ascii_lowercase();
+    matches!(name.as_str(), "applicationframehost.exe" | "explorer.exe" | "dwm.exe" | "csrss.exe" | "svchost.exe")
+}
+
 fn minimize(h: HWND) {
     unsafe {
         let _ = ShowWindow(h, SW_MINIMIZE);
     }
 }
 
+/// Brings a window forward. A minimized one flies out of the dock if it flew in (`restore_start`,
+/// posted: callers hold the App); otherwise it gets Windows' own restore animation back first.
 fn activate(h: HWND) {
     unsafe {
         if IsIconic(h).as_bool() {
+            if flight::has_snapshot(h) {
+                crate::sys::post_raw(WM_DOCK_RESTORE, h.0 as usize, 0);
+                return;
+            }
+            flight::uncalm(h);
             let _ = ShowWindow(h, SW_RESTORE);
         }
         let _ = SetForegroundWindow(h);
+    }
+}
+
+/// Restores and fronts a window as the genie lands (its transitions stay off: the genie was its
+/// animation).
+fn bring(h: HWND) {
+    unsafe {
+        let _ = ShowWindow(h, SW_RESTORE);
+        let _ = SetForegroundWindow(h);
+    }
+}
+
+// ---------------- genie ----------------
+
+/// A window started minimizing (notch window; `wp` = its handle). Normally handled at once, inside
+/// the event hook; this is the fallback when the App was busy.
+pub const WM_DOCK_MIN: u32 = WM_APP + 97;
+/// Fly a minimized window back out of the dock (notch window; `wp` = its handle).
+pub const WM_DOCK_RESTORE: u32 = WM_APP + 98;
+
+/// The genie flies windows into and out of the dock: on, and animations allowed (Windows'
+/// animation effects, Perch's motion, the dock's Instant profile and Safe Mode all turn it off).
+fn genie_on(a: &App) -> bool {
+    let c = &a.store.dock;
+    c.on && c.genie && c.motion != 4 && a.anim_ok && !safe()
+}
+
+fn genie_seconds(a: &App) -> f32 {
+    let c = &a.store.dock;
+    flight::seconds(c.genie_speed, c.motion, c.motion_speed)
+}
+
+/// Where window `h` lives on the dock — its app's icon, at the window's proportions — and where a
+/// flight to it is shown: the dock on the window's own display if that one shows the app, else
+/// the first that does; the overlay spans both displays.
+fn genie_target(a: &App, h: HWND, window: RECT, aspect: f32) -> Option<(RECT, flight::Place)> {
+    use windows::Win32::Graphics::Gdi::MonitorFromRect;
+    let ds = a.dock.as_ref()?;
+    let mon = unsafe { MonitorFromRect(&window, MONITOR_DEFAULTTONEAREST) };
+    let has = |d: &Dock| d.slots.iter().position(|s| !s.leaving && s.windows.contains(&h));
+    let (d, i) = ds.wins.iter().filter(|d| d.mon == mon).chain(ds.wins.iter()).find_map(|d| has(d).map(|i| (d, i)))?;
+    if d.fs_hidden || !unsafe { IsWindowVisible(d.hwnd) }.as_bool() {
+        return None;
+    }
+    let slot = flight::fit(d.slot_screen(i), aspect);
+    let screen = flight::union(flight::monitor_rect(d.mon)?, flight::monitor_rect(mon)?);
+    Some((slot, flight::Place { screen, edge: d.edge, behind: d.hwnd }))
+}
+
+/// A window has started minimizing: its stand-in goes up at once and it flies into its icon.
+pub fn minimize_start(a: &mut App, h: HWND) {
+    // One genie at a time: Win+D minimizes everything at once (a screen copy each).
+    if !genie_on(a) || !flight::flies(h) || a.dock.as_ref().is_none_or(|ds| !ds.flights.is_empty()) {
+        return;
+    }
+    let Some((from, frame)) = flight::rect_before_minimize(h) else { return };
+    let aspect = (frame.right - frame.left) as f32 / (frame.bottom - frame.top).max(1) as f32;
+    let Some((slot, place)) = genie_target(a, h, frame, aspect) else { return };
+    let seconds = genie_seconds(a);
+    if let (Some(f), Some(ds)) = (flight::Flight::minimize(h, from, frame, slot, place, seconds), a.dock.as_mut()) {
+        ds.flights.push(f);
+    }
+}
+
+/// Flies a minimized window out of its icon, restoring it when it lands; without a usable copy it
+/// is restored at once with Windows' own animation.
+pub fn restore_start(a: &mut App, h: HWND) {
+    let flown = (|| {
+        let snap = flight::snapshot_for_restore(h)?;
+        if !genie_on(a) || a.dock.as_ref()?.flights.iter().any(|f| f.hwnd == h) || !unsafe { IsIconic(h) }.as_bool() {
+            return None;
+        }
+        let (slot, place) = genie_target(a, h, snap.window(), snap.aspect())?;
+        let f = flight::Flight::restore(h, snap, slot, place, genie_seconds(a))?;
+        a.dock.as_mut()?.flights.push(f);
+        Some(())
+    })();
+    if flown.is_none() {
+        flight::uncalm(h);
+        bring(h);
+    }
+}
+
+/// Advances the genie. The compositor flies the strips; only the ends are handled here.
+fn step_flights(a: &mut App) {
+    let Some(ds) = a.dock.as_mut() else { return };
+    if ds.flights.is_empty() {
+        return;
+    }
+    let now = Instant::now();
+    let fg = unsafe { GetForegroundWindow() };
+    // Alt+Tab can briefly leave no window in front: a pending restore must not fight it.
+    let switching = unsafe { GetAsyncKeyState(VK_MENU.0 as i32) < 0 && GetAsyncKeyState(VK_TAB.0 as i32) < 0 };
+    let mut restore = Vec::new();
+    ds.flights.retain_mut(|f| {
+        if switching || !f.is_current(fg) {
+            return false;
+        }
+        let going = f.step(now);
+        if f.take_restore(!going) {
+            restore.push(f.hwnd);
+        }
+        if !going {
+            f.keep_snapshot();
+        }
+        going
+    });
+    for h in restore {
+        bring(h);
     }
 }
 
@@ -2537,6 +2812,7 @@ const M_ICON_RESET: u32 = 15;
 const M_GROUP_NEW: u32 = 16;
 const M_UNGROUP: u32 = 17;
 const M_PROFILE_NEW: u32 = 18;
+const M_END_TASK: u32 = 19;
 /// "Add to group n" and "Profile n" entries.
 const M_GROUP: u32 = 300;
 const M_PROFILE: u32 = 400;
@@ -2604,6 +2880,7 @@ fn menu_for(a: &mut App, wi: usize, key: &str) -> Vec<Entry> {
                 if !s.windows.is_empty() {
                     e.push(Entry::Sep);
                     e.push(Entry::item(M_CLOSE, if s.windows.len() > 1 { "Close all windows" } else { "Close window" }));
+                    e.push(Entry::item(M_END_TASK, "End task"));
                 }
             }
             SlotKind::File | SlotKind::Folder => {
@@ -2717,6 +2994,10 @@ fn menu_cmd(a: &mut App, wi: usize, key: &str, cmd: u32) -> bool {
             }
             true
         }
+        M_END_TASK => {
+            end_task(&slot.map(|s| s.windows).unwrap_or_default());
+            false
+        }
         M_CLOSE => {
             for h in slot.map(|s| s.windows).unwrap_or_default() {
                 unsafe {
@@ -2827,6 +3108,48 @@ fn menu_cmd(a: &mut App, wi: usize, key: &str, cmd: u32) -> bool {
 /// With the notch's full-screen check: hide a dock while a full-screen app runs on its display.
 /// The dock stays out of the way: always (auto-hide), on request (the hotkey), or while the app
 /// in front is maximized on its display.
+/// Windows' Alt+Tab switcher (or Task View, which shares its window).
+fn is_task_switcher(h: HWND) -> bool {
+    let mut buf = [0u16; 64];
+    let n = unsafe { GetClassNameW(h, &mut buf) }.max(0) as usize;
+    matches!(String::from_utf16_lossy(&buf[..n]).as_str(), "XamlExplorerHostIslandWindow" | "MultitaskingViewFrame")
+}
+
+/// Alt+Tab opened or closed (from the foreground hook, and polled while open): a dock that hides
+/// comes up to show the open apps, and goes again when the switcher closes, as Muelle's does.
+/// Task View alone (Win+Tab) is left alone: its desktops sit along the bottom edge.
+fn switcher(a: &mut App) {
+    let cfg = a.store.dock.clone();
+    let Some(ds) = a.dock.as_mut() else { return };
+    let fg = unsafe { GetForegroundWindow() };
+    let alt = unsafe { GetAsyncKeyState(VK_MENU.0 as i32) < 0 };
+    let open = cfg.on && is_task_switcher(fg) && (alt || ds.switching);
+    if open == ds.switching {
+        if open {
+            if let Some(d) = ds.wins.first() {
+                unsafe { SetTimer(Some(d.hwnd), T_SWITCH, 120, None) };
+            }
+        }
+        return;
+    }
+    ds.switching = open;
+    if open {
+        ds.flights.clear();
+        if let Some(p) = ds.preview.take() {
+            preview::close(p);
+        }
+    }
+    let user_hidden = ds.user_hidden;
+    for d in &mut ds.wins {
+        if auto_hides(&cfg, user_hidden, d) && !d.fs_hidden && !d.tracking && d.drag.is_none() {
+            reveal(d, open, cfg.slide);
+        }
+    }
+    if let (true, Some(d)) = (open, ds.wins.first()) {
+        unsafe { SetTimer(Some(d.hwnd), T_SWITCH, 120, None) };
+    }
+}
+
 fn auto_hides(cfg: &DockCfg, user_hidden: bool, d: &Dock) -> bool {
     cfg.autohide || user_hidden || d.dodge
 }
@@ -2835,7 +3158,18 @@ fn auto_hides(cfg: &DockCfg, user_hidden: bool, d: &Dock) -> bool {
 pub const WM_DOCK_DODGE: u32 = WM_APP + 93;
 static DODGE_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-unsafe extern "system" fn dodge_event(_: HWINEVENTHOOK, event: u32, hwnd: HWND, id_object: i32, _: i32, _: u32, _: u32) {
+unsafe extern "system" fn dodge_event(_: HWINEVENTHOOK, event: u32, hwnd: HWND, id_object: i32, id_child: i32, _: u32, _: u32) {
+    if event == EVENT_SYSTEM_MINIMIZESTART {
+        // The genie, right here when the App is free: the window has already vanished, and every
+        // millisecond until its stand-in shows is a flash of the desktop.
+        if crate::with_app_pub(|a| minimize_start(a, hwnd)).is_none() {
+            crate::sys::post_raw(WM_DOCK_MIN, hwnd.0 as usize, 0);
+        }
+    } else if event == EVENT_SYSTEM_MINIMIZEEND {
+        flight::forget(hwnd); // restored some other way: its genie copy is stale
+    } else if id_object == OBJID_WINDOW.0 && id_child == 0 {
+        flight::remember(hwnd); // where it is, for when it minimizes
+    }
     // Moves of the window itself (not its caret, scroll bars …), and any minimize.
     let ours = event == EVENT_SYSTEM_MINIMIZESTART || event == EVENT_SYSTEM_MINIMIZEEND || (id_object == OBJID_WINDOW.0 && hwnd == unsafe { GetForegroundWindow() });
     if ours && !DODGE_PENDING.swap(true, std::sync::atomic::Ordering::Relaxed) {
@@ -2848,8 +3182,8 @@ thread_local! {
     static DODGE_HOOKS: std::cell::Cell<(isize, isize, u32)> = const { std::cell::Cell::new((0, 0, 0)) };
 }
 
-/// Hooks for `dodge`: minimize everywhere (rare), and moves only in the foreground app's
-/// process, so pointer moves and other apps' windows cost nothing. Off: all unhooked.
+/// Hooks for `dodge` and the genie: minimize everywhere (rare), and moves only in the foreground
+/// app's process, so pointer moves and other apps' windows cost nothing. Off: all unhooked.
 fn dodge_hooks(on: bool, fg: HWND) {
     let (mut min, mut loc, mut pid) = DODGE_HOOKS.get();
     let unhook = |h: isize| unsafe {
@@ -2883,8 +3217,10 @@ pub fn dodge(a: &mut App) {
     let cfg = a.store.dock.clone();
     let on = cfg.on && cfg.dodge && !cfg.autohide;
     let fg = unsafe { GetForegroundWindow() };
-    dodge_hooks(on, fg);
-    let wants: Vec<bool> = a.dock.as_ref().map(|ds| ds.wins.iter().map(|d| on && crate::sys::maximized_on(d.mon, fg, d.hwnd)).collect()).unwrap_or_default();
+    dodge_hooks(on || genie_on(a), fg);
+    // Smart hide: also when the window in front merely reaches over the shelf.
+    let covered = |d: &Dock| cfg.smart_hide && crate::sys::covers(d.mon, fg, d.hwnd, d.shelf_screen());
+    let wants: Vec<bool> = a.dock.as_ref().map(|ds| ds.wins.iter().map(|d| on && (crate::sys::maximized_on(d.mon, fg, d.hwnd) || covered(d))).collect()).unwrap_or_default();
     set_dodge(a, &wants);
 }
 
@@ -2996,6 +3332,43 @@ mod tests {
         assert_eq!(stem("D:\\Docs\\report.final.pdf"), "Report.final");
         assert_eq!(stem("D:\\Docs\\Projects\\"), "Projects");
         assert_eq!(stem("C:\\Users\\me\\.config"), ".config");
+    }
+
+    #[test]
+    fn the_watchdog_waits_for_its_process_and_leaves_a_clean_quit_alone() {
+        let mut child = std::process::Command::new("cmd").args(["/c", "ping -n 2 127.0.0.1 >nul"]).spawn().expect("child");
+        let t = Instant::now();
+        guard(child.id());
+        assert!(t.elapsed() >= std::time::Duration::from_millis(500), "it waited for the process");
+        assert!(child.wait().expect("ended").success());
+        guard(u32::MAX - 3); // no such process: returns at once
+    }
+
+    #[test]
+    fn end_task_spares_shared_hosts() {
+        assert!(shared_host(r"C:\Windows\System32\ApplicationFrameHost.exe"));
+        assert!(shared_host("c:/windows/explorer.exe"));
+        assert!(!shared_host(r"C:\Program Files\App\app.exe"));
+    }
+
+    #[test]
+    fn closed_apps_become_recents_unless_pinned_or_running() {
+        let w = |n: isize, exe: &str| WinApp { hwnd: HWND(n as _), aumid: None, exe: exe.into() };
+        let mut cfg = DockCfg::default();
+        cfg.add(0, DockKind::App { app: r"c:\pinned.exe".into() });
+        let old = vec![w(1, r"c:\a.exe"), w(2, r"c:\pinned.exe"), w(3, r"c:\b.exe"), w(4, r"c:\b.exe")];
+        assert!(note_recents(&mut cfg, &old, &[w(3, r"c:\b.exe")]), "a.exe closed");
+        assert_eq!(cfg.recent, [r"c:\a.exe"], "pinned and still-running apps aren't recents");
+        for x in ["c", "d", "e"] {
+            note_recents(&mut cfg, &[w(9, &format!(r"c:\{x}.exe"))], &[]);
+        }
+        assert_eq!(cfg.recent, [r"c:\e.exe", r"c:\d.exe", r"c:\c.exe"], "newest first, three at most");
+        assert!(note_recents(&mut cfg, &[], &[w(5, r"c:\d.exe")]), "started again: leaves the recents");
+        assert_eq!(cfg.recent, [r"c:\e.exe", r"c:\c.exe"]);
+        cfg.show_recents = true;
+        let mut ds = Docks::new();
+        let keys: Vec<String> = compute_slots(&mut ds, &cfg, &[], &HashMap::new()).into_iter().map(|s| s.key).collect();
+        assert_eq!(keys, ["i1", "sep", r"rc:\e.exe", r"rc:\c.exe"]);
     }
 
     #[test]

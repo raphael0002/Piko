@@ -147,6 +147,9 @@ pub enum Key {
     DockPreviews,
     DockBounceAttn,
     DockHideStyle,
+    DockGenie,
+    DockGenieSpeed,
+    DockRecents,
     DockMiddle,
     DockMagStyle,
     DockSmoothing,
@@ -875,7 +878,7 @@ fn rows(a: &App, page: u8) -> Vec<Row> {
                 }
             }
             v.push(Head("Behaviour"));
-            v.push(Seg(Key::DockAutohide, "Hide automatically", if d.autohide { "Point at the edge to show it" } else if d.dodge { "While the app in front is maximized; point at the edge to show it" } else { "" }));
+            v.push(Seg(Key::DockAutohide, "Hide automatically", if d.autohide { "Point at the edge to show it" } else if d.dodge && d.smart_hide { "While the app in front covers it; point at the edge to show it" } else if d.dodge { "While the app in front is maximized; point at the edge to show it" } else { "" }));
             if d.autohide {
                 v.push(Slider(Key::DockReveal, "Show delay"));
                 v.push(Seg(Key::DockHideStyle, "Hide by", ""));
@@ -888,6 +891,7 @@ fn rows(a: &App, page: u8) -> Vec<Row> {
             v.push(Seg(Key::DockMiddle, "Middle-click an app", ""));
             v.push(Head("More"));
             v.push(Toggle(Key::DockOnlyRunning, "Show only open apps", ""));
+            v.push(Toggle(Key::DockRecents, "Show recent apps", "The last apps you closed stay on the dock, after the open ones"));
             v.push(Toggle(Key::DockDimMin, "Dim minimized apps", ""));
             v.push(Toggle(Key::DockHideFs, "Hide in full-screen apps", ""));
             v.push(Toggle(Key::DockHotkey, "Keyboard shortcuts", "Ctrl + Alt + D shows or hides, + Shift moves focus to the dock"));
@@ -925,6 +929,11 @@ fn rows(a: &App, page: u8) -> Vec<Row> {
                 if d.bounce_launch {
                     v.push(Seg(Key::DockBounceCount, "Bounces when opening", ""));
                 }
+            }
+            v.push(Head("Minimize"));
+            v.push(Toggle(Key::DockGenie, "Genie effect", "Windows pour into their icon when minimized and flow back out"));
+            if d.genie {
+                v.push(Seg(Key::DockGenieSpeed, "Genie speed", ""));
             }
             v.push(Button(Key::DockResetMotion, "This page", "Back to the Apple feel", "Reset"));
             v.push(Info("With Windows' animation effects off, the dock fades instead of sliding and never bounces.".into()));
@@ -1072,6 +1081,7 @@ fn disabled(a: &App, k: Key) -> Option<&'static str> {
         Key::DockAlong | Key::DockGap if crate::dock::theme::resolve(&a.store.dock.theme).full_width => Some("This theme runs the whole length of the edge"),
         Key::DockDisplay if a.store.dock.mode != 0 => Some("Choose One under Displays to pick the display"),
         Key::DockReveal | Key::DockHideStyle if !a.store.dock.autohide => Some("Turn on Hide automatically to use this"),
+        Key::DockGenie | Key::DockGenieSpeed if !a.anim_ok || a.store.dock.motion == 4 => Some("Needs animations: Windows' animation effects on, and a Feel other than Instant"),
         Key::DockMagStyle | Key::DockWave | Key::DockLift | Key::DockMagSpeed | Key::DockSmoothing if !a.store.dock.magnify => Some("Turn on Magnification to use this"),
         _ => None,
     }
@@ -1117,6 +1127,8 @@ fn keywords(k: Key) -> &'static str {
         Key::DockPreviews => "preview thumbnail windows hover peek",
         Key::DockBounceAttn => "attention flash bounce notify",
         Key::DockHideStyle => "hide fade slide autohide animation",
+        Key::DockGenie | Key::DockGenieSpeed => "genie minimize minimise restore window animation effect suck lamp magic",
+        Key::DockRecents => "recent apps closed recently used history",
         Key::DockMiddle => "middle click wheel button close new window",
         Key::DockMagStyle => "magnification style wave hop lens smooth zoom",
         Key::DockSmoothing => "pointer smoothing trackpad jitter mouse",
@@ -1184,6 +1196,8 @@ fn flag(a: &mut App, k: Key) -> Option<&mut bool> {
         Key::DockHotkey => &mut s.dock.hotkey,
         Key::DockPreviews => &mut s.dock.previews,
         Key::DockBounceAttn => &mut s.dock.bounce_attention,
+        Key::DockGenie => &mut s.dock.genie,
+        Key::DockRecents => &mut s.dock.show_recents,
         _ => return None,
     })
 }
@@ -1209,7 +1223,8 @@ fn seg_opts(k: Key) -> Vec<&'static str> {
         Key::DockFront => vec!["Minimize", "Nothing", "Next window"],
         Key::DockMode => vec!["One", "Follow active", "All"],
         Key::DockHideStyle => vec!["Sliding", "Fading"],
-        Key::DockAutohide => vec!["Never", "When maximized", "Always"],
+        Key::DockAutohide => vec!["Never", "When maximized", "When covered", "Always"],
+        Key::DockGenieSpeed => vec!["Normal", "Fast", "Faster"],
         Key::DockMiddle => vec!["New window", "Close"],
         Key::DockMagStyle => vec!["Smooth", "Wave", "Hop", "Lens"],
         Key::DockSmoothing => vec!["Off", "Light", "Medium"],
@@ -1231,7 +1246,8 @@ fn seg_get(a: &App, k: Key) -> usize {
         Key::DockFront => a.store.dock.front_click.min(2) as usize,
         Key::DockMode => a.store.dock.mode.min(2) as usize,
         Key::DockHideStyle => a.store.dock.hide_style.min(1) as usize,
-        Key::DockAutohide => if a.store.dock.autohide { 2 } else if a.store.dock.dodge { 1 } else { 0 },
+        Key::DockAutohide => if a.store.dock.autohide { 3 } else if a.store.dock.dodge && a.store.dock.smart_hide { 2 } else if a.store.dock.dodge { 1 } else { 0 },
+        Key::DockGenieSpeed => a.store.dock.genie_speed.min(2) as usize,
         Key::DockMiddle => a.store.dock.middle_click.min(1) as usize,
         Key::DockMagStyle => a.store.dock.mag_style.min(3) as usize,
         Key::DockSmoothing => a.store.dock.smoothing.min(2) as usize,
@@ -1257,7 +1273,8 @@ fn seg_set(a: &mut App, k: Key, i: u8) {
         Key::DockFront => a.store.dock.front_click = i.min(2),
         Key::DockMode => a.store.dock.mode = i.min(2),
         Key::DockHideStyle => a.store.dock.hide_style = i.min(1),
-        Key::DockAutohide => (a.store.dock.autohide, a.store.dock.dodge) = (i >= 2, i == 1),
+        Key::DockAutohide => (a.store.dock.autohide, a.store.dock.dodge, a.store.dock.smart_hide) = (i >= 3, i == 1 || i == 2, i == 2),
+        Key::DockGenieSpeed => a.store.dock.genie_speed = i.min(2),
         Key::DockMiddle => a.store.dock.middle_click = i.min(1),
         Key::DockMagStyle => a.store.dock.mag_style = i.min(3),
         Key::DockSmoothing => a.store.dock.smoothing = i.min(2),
@@ -1793,6 +1810,7 @@ fn act(a: &mut App, p: SAct) {
             (c.theme, c.glass, c.tile, c.magnify, c.max, c.edge, c.mode, c.display) = (d.theme, d.glass, d.tile, d.magnify, d.max, d.edge, d.mode, d.display);
             (c.autohide, c.dodge, c.reveal_ms, c.hide_style, c.dots, c.labels, c.previews, c.badges, c.front_click, c.middle_click) = (d.autohide, d.dodge, d.reveal_ms, d.hide_style, d.dots, d.labels, d.previews, d.badges, d.front_click, d.middle_click);
             (c.only_running, c.dim_minimized, c.hide_fullscreen, c.hotkey, c.along, c.gap, c.spacing, c.icon) = (d.only_running, d.dim_minimized, d.hide_fullscreen, d.hotkey, d.along, d.gap, d.spacing, d.icon);
+            (c.smart_hide, c.show_recents) = (d.smart_hide, d.show_recents);
             a.apply_settings();
         }
         SAct::Button(Key::DockResetMotion) => {
@@ -1800,6 +1818,7 @@ fn act(a: &mut App, p: SAct) {
             let c = &mut a.store.dock;
             (c.motion, c.motion_speed, c.magnify, c.mag_style, c.max, c.wave, c.mag_lift, c.mag_speed, c.smoothing) = (d.motion, d.motion_speed, d.magnify, d.mag_style, d.max.max(c.tile), d.wave, d.mag_lift, d.mag_speed, d.smoothing);
             (c.bounce_launch, c.bounce_attention, c.bounce_style, c.bounce_height, c.bounce_count) = (d.bounce_launch, d.bounce_attention, d.bounce_style, d.bounce_height, d.bounce_count);
+            (c.genie, c.genie_speed) = (d.genie, d.genie_speed);
             a.apply_settings();
         }
         SAct::Button(Key::DockReset) => {
@@ -1844,7 +1863,7 @@ fn dock_key(k: Key) -> bool {
     matches!(
         k,
         Key::DockOn | Key::DockEdge | Key::DockDisplay | Key::DockMode | Key::DockTheme | Key::DockTile | Key::DockMagnify | Key::DockMax | Key::DockGlass | Key::DockDots | Key::DockLabels | Key::DockBadges | Key::DockOnlyRunning | Key::DockDimMin | Key::DockAutohide | Key::DockReveal | Key::DockHideFs | Key::DockBounceLaunch | Key::DockFront | Key::DockHotkey | Key::DockReset | Key::DockThemeCopy
-            | Key::DockPreviews | Key::DockBounceAttn | Key::DockHideStyle | Key::DockMiddle | Key::DockMagStyle | Key::DockSmoothing | Key::DockBounceCount | Key::DockBounceStyle | Key::DockMotion | Key::DockPack | Key::DockProfile | Key::DockWave | Key::DockLift | Key::DockMagSpeed | Key::DockSpeed | Key::DockBounceHeight | Key::DockIconsReset | Key::DockProfileNew | Key::DockProfileDelete | Key::DockResetLook | Key::DockResetMotion | Key::DockAlong | Key::DockGap | Key::DockSpacing | Key::DockIcon
+            | Key::DockPreviews | Key::DockBounceAttn | Key::DockHideStyle | Key::DockMiddle | Key::DockMagStyle | Key::DockSmoothing | Key::DockBounceCount | Key::DockBounceStyle | Key::DockMotion | Key::DockPack | Key::DockProfile | Key::DockWave | Key::DockLift | Key::DockMagSpeed | Key::DockSpeed | Key::DockBounceHeight | Key::DockIconsReset | Key::DockProfileNew | Key::DockProfileDelete | Key::DockResetLook | Key::DockResetMotion | Key::DockAlong | Key::DockGap | Key::DockSpacing | Key::DockIcon | Key::DockGenie | Key::DockGenieSpeed | Key::DockRecents
     )
 }
 

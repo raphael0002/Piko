@@ -58,8 +58,9 @@ pub fn start() {
     }
 }
 
-/// Screen pixels (top-down BGRA) of a rectangle in physical coordinates.
-fn grab(x: i32, y: i32, w: i32, h: i32) -> Option<Vec<u8>> {
+/// Screen pixels (top-down BGRA) of a rectangle in physical coordinates. Also the genie's copy of
+/// a window that is minimizing (`dock::flight`).
+pub fn grab(x: i32, y: i32, w: i32, h: i32) -> Option<Vec<u8>> {
     unsafe {
         let screen = GetDC(None);
         let mem = CreateCompatibleDC(Some(screen));
