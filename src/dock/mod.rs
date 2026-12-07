@@ -695,7 +695,7 @@ impl Dock {
 
 impl Docks {
     fn new() -> Self {
-        Self { wins: Vec::new(), running: Vec::new(), ids: HashMap::new(), order: Vec::new(), expanded: HashMap::new(), attention: HashSet::new(), bin_full: None, user_hidden: false, focus: None, shellhook: 0, job: None, tk: theme::APPLE, pack: None, preview: None, jump: Vec::new(), flights: Vec::new(), closings: Vec::new(), switching: false, follow: None, last_front: HWND::default() }
+        Self { wins: Vec::new(), running: Vec::new(), ids: HashMap::new(), order: Vec::new(), expanded: HashMap::new(), attention: HashSet::new(), bin_full: None, user_hidden: false, focus: None, shellhook: unsafe { RegisterWindowMessageW(windows::core::w!("SHELLHOOK")) }, job: None, tk: theme::APPLE, pack: None, preview: None, jump: Vec::new(), flights: Vec::new(), closings: Vec::new(), switching: false, follow: None, last_front: HWND::default() }
     }
 
     fn win_of(&self, hwnd: HWND) -> Option<usize> {
@@ -1484,8 +1484,8 @@ fn note_recents(cfg: &mut DockCfg, old: &[apps::WinApp], now: &[apps::WinApp]) -
     for w in old {
         let id = apps::identity(w);
         let pinned = cfg.items.iter().any(|it| match &it.kind {
-            DockKind::App { app } => apps::matches_expanded(app, &apps::expand(app), w),
-            DockKind::Group { apps: ids, .. } => ids.iter().any(|app| apps::matches_expanded(app, &apps::expand(app), w)),
+            DockKind::App { app } => apps::matches(app, w),
+            DockKind::Group { apps: ids, .. } => ids.iter().any(|app| apps::matches(app, w)),
             _ => false,
         });
         if !running.contains(&id) && !pinned {
@@ -1502,7 +1502,7 @@ const RECENTS: usize = 3;
 
 fn compute_slots(ds: &mut Docks, cfg: &DockCfg, names: &[crate::launcher::AppEntry], badges: &HashMap<String, u32>) -> Vec<Slot> {
     let mut cache = std::mem::take(&mut ds.expanded);
-    let mut expand = |id: &str| -> String { cache.entry(id.to_string()).or_insert_with(|| apps::expand(id)).clone() };
+    let mut expand = |id: &str| -> String { cache.entry(id.to_string()).or_insert_with(|| apps::match_key(id)).clone() };
     let minimized = |ws: &[HWND]| !ws.is_empty() && ws.iter().all(|h| unsafe { IsIconic(*h).as_bool() });
     let mut claimed = vec![false; ds.running.len()];
     let mut slots = Vec::new();
@@ -3285,9 +3285,7 @@ fn window_hidden(a: &mut App, h: HWND) {
     if ds.flights.iter().any(|f| f.hwnd == h) {
         return;
     }
-    let mon = unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) };
-    let behind = ds.wins.iter().find(|d| d.mon == mon).or(ds.wins.first()).map(|d| d.hwnd);
-    if let Some(c) = flight::closed(h, behind, seconds).filter(|_| anim) {
+    if let Some(c) = flight::closed(h, seconds).filter(|_| anim) {
         ds.closings.push(c);
     }
 }
@@ -4935,6 +4933,53 @@ otepad.exe".into() }, DockKind::Separator, DockKind::File { path: r"C:\Windows".
 
     /// Windows says a window is closing while it still exists (and apps that close to the tray
     /// hide theirs a moment later): its icon and dot go at once, not at the next shell event.
+    /// The real path, not `on_shell` called by hand: Windows' shell posts "SHELLHOOK" messages to
+    /// the dock, which must know that message's id (it was never stored, so a closed app's icon
+    /// and dot stayed until something else made the dock look again).
+    #[test]
+    #[ignore = "opens a small window off screen and waits for the shell's own messages"]
+    fn native_the_shell_tells_the_dock_when_a_window_opens_and_closes() {
+        unsafe {
+            let _ = windows::Win32::System::Ole::OleInitialize(None);
+        }
+        let mut a = App::new(crate::create_window().expect("window")).expect("app");
+        a.store.dock = DockCfg { on: true, seeded: true, hotkey: false, dodge: false, ..DockCfg::default() };
+        sync(&mut a);
+        assert_ne!(a.dock.as_ref().unwrap().shellhook, 0, "the SHELLHOOK message id is known");
+        let dock = a.dock.as_ref().unwrap().wins[0].hwnd;
+        let h = unsafe {
+            CreateWindowExW(Default::default(), w!("STATIC"), w!("Perch shell hook test"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, -32000, -32000, 300, 200, None, None, None, None).unwrap()
+        };
+        let has = |a: &App| a.dock.as_ref().unwrap().wins[0].slots.iter().any(|s| s.windows.contains(&h));
+        // Only the shell's messages, through the dock's own window procedure; no rescans.
+        let pump_until = |a: &mut App, want: bool, what: &str| {
+            let t = Instant::now();
+            loop {
+                let mut m = MSG::default();
+                while unsafe { PeekMessageW(&mut m, Some(dock), 0, 0, PM_REMOVE) }.as_bool() {
+                    let sh = a.dock.as_ref().unwrap().shellhook;
+                    if m.message == sh {
+                        on_msg(a, dock, m.message, m.wParam, m.lParam);
+                    }
+                }
+                if has(a) == want {
+                    return t.elapsed();
+                }
+                assert!(t.elapsed() < std::time::Duration::from_secs(3), "{what}");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        let opened = pump_until(&mut a, true, "the shell said the window opened");
+        unsafe {
+            let _ = DestroyWindow(h);
+        }
+        let closed = pump_until(&mut a, false, "the shell said it closed");
+        println!("dock knew of the window {opened:?} after it opened, {closed:?} after it closed");
+        assert!(closed < std::time::Duration::from_millis(300), "gone at once: {closed:?}");
+        a.store.dock.on = false;
+        sync(&mut a);
+    }
+
     #[test]
     fn a_closing_window_leaves_the_dock_at_once() {
         unsafe {

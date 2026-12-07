@@ -64,6 +64,35 @@ pub fn on_other_desktop(h: HWND) -> bool {
     cloaked == CLOAKED_SHELL
 }
 
+#[cfg(test)]
+#[test]
+#[ignore = "reads this PC's Start menu"]
+fn native_start_ids_of_desktop_apps_match_their_program() {
+    crate::sys::com_mta();
+    let Some(code) = crate::launcher::list().into_iter().find(|a| a.name == "Visual Studio Code") else { return };
+    let k = match_key(&code.id);
+    println!("{} -> {k}", code.id);
+    assert!(k.ends_with("\\code.exe"), "{k}");
+    let w = WinApp { hwnd: HWND::default(), exe: k.clone(), aumid: None };
+    assert!(matches(&code.id, &w), "a VS Code window without an AUMID is VS Code's pinned tile");
+}
+
+/// A shell location rather than an app: `shell:RecycleBinFolder`, `shell:Downloads`, `::{CLSID}`.
+/// Opened as itself; as an Apps-folder id it names nothing (the Recycle Bin didn't open).
+pub fn is_shell_place(id: &str) -> bool {
+    let l = id.to_ascii_lowercase();
+    (l.starts_with("shell:") && !l.starts_with("shell:appsfolder")) || l.starts_with("::{")
+}
+
+#[cfg(test)]
+#[test]
+fn shell_places_open_as_themselves() {
+    assert!(is_shell_place("shell:RecycleBinFolder"));
+    assert!(is_shell_place("::{645FF040-5081-101B-9F08-00AA002F954E}"));
+    assert!(!is_shell_place("shell:AppsFolder\\Brave"));
+    assert!(!is_shell_place("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"));
+}
+
 /// File Explorer's AUMID (what Start and the taskbar know it by).
 pub const EXPLORER: &str = "Microsoft.Windows.Explorer";
 
@@ -209,12 +238,46 @@ fn expand_with(id: &str, folder: impl Fn(&GUID) -> Option<String>) -> String {
 
 /// Does a pinned id (from the Apps folder, or an exe path dropped on the dock) name this window's app?
 pub fn matches(id: &str, w: &WinApp) -> bool {
-    matches_expanded(id, &expand(id), w)
+    matches_expanded(id, &match_key(id), w)
 }
 
 /// `matches` with `expand(id)` already worked out (the dock caches it).
 pub fn matches_expanded(id: &str, expanded: &str, w: &WinApp) -> bool {
     w.aumid.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(id)) || expanded == w.exe
+}
+
+/// What a pinned id is matched against a window's program by: a path id expanded; an Apps-folder
+/// id of a desktop program, the program its Start shortcut runs (VS Code's windows don't carry
+/// its Start id, `Microsoft.VisualStudioCode`, so they'd otherwise show as a second tile); else
+/// the id itself. Lower case; looked up once per id.
+pub fn match_key(id: &str) -> String {
+    thread_local! {
+        static KEYS: std::cell::RefCell<std::collections::HashMap<String, String>> = Default::default();
+    }
+    if let Some(k) = KEYS.with(|m| m.borrow().get(id).cloned()) {
+        return k;
+    }
+    let ex = expand(id);
+    let k = if std::path::Path::new(&ex).is_absolute() || id.contains('\\') {
+        ex
+    } else {
+        start_target(id).map(|t| t.to_lowercase()).unwrap_or(ex)
+    };
+    KEYS.with(|m| m.borrow_mut().insert(id.to_string(), k.clone()));
+    k
+}
+
+/// The program an Apps-folder entry's shortcut runs (desktop apps only).
+fn start_target(id: &str) -> Option<String> {
+    use windows::Win32::UI::Shell::PropertiesSystem::{SHGetPropertyStoreFromParsingName, GPS_DEFAULT};
+    unsafe {
+        let store: IPropertyStore = SHGetPropertyStoreFromParsingName(&HSTRING::from(crate::launcher::shell_path(id)), None, GPS_DEFAULT).ok()?;
+        let pv = store.GetValue(&PKEY_LINK_TARGET_PARSING_PATH).ok()?;
+        let p = PropVariantToStringAlloc(&pv).ok()?;
+        let s = p.to_string().unwrap_or_default();
+        CoTaskMemFree(Some(p.0 as _));
+        (s.to_lowercase().ends_with(".exe") && std::path::Path::new(&s).is_absolute()).then_some(s)
+    }
 }
 
 /// What a shortcut (.lnk) starts: its AUMID if it carries one, else its target program.
@@ -270,7 +333,7 @@ pub fn open_with(id: String, files: Vec<String>) {
 
 /// Start a pinned item: Apps-folder ids through the shell, programs and files directly.
 pub fn launch(id: &str) -> bool {
-    if std::path::Path::new(id).is_absolute() {
+    if std::path::Path::new(id).is_absolute() || is_shell_place(id) {
         unsafe {
             let r = windows::Win32::UI::Shell::ShellExecuteW(None, windows::core::w!("open"), &HSTRING::from(id), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
             r.0 as isize > 32

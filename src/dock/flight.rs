@@ -889,7 +889,6 @@ struct Shot {
     hwnd: isize,
     window: RECT,
     visible: RECT,
-    screen: RECT,
     round: f32,
     rx: Receiver<Option<Px>>,
 }
@@ -961,7 +960,7 @@ pub fn face(h: HWND, fresh: bool) {
     });
     if worker.is_ok() {
         LAST_FACE.set(Some((k, Instant::now(), input)));
-        SHOT.with(|s| *s.borrow_mut() = Some(Shot { hwnd: k, window, visible, screen, round, rx }));
+        SHOT.with(|s| *s.borrow_mut() = Some(Shot { hwnd: k, window, visible, round, rx }));
     }
 }
 
@@ -984,7 +983,8 @@ pub fn face_ready() {
     }
     let made = (|| -> Option<Face> {
         let comp = crate::gfx::compositor().ok()?;
-        let (overlay, target, root) = create_overlay(&comp, shot.screen)?;
+        let (overlay, target, root) = create_overlay(&comp, shot.visible)?;
+        activatable(overlay);
         let build = || -> Result<windows::UI::Composition::SpriteVisual> {
             let surface = crate::gfx::image_surface(image.w, image.h, &image.bgra)?;
             let brush = comp.CreateSurfaceBrushWithSurface(&surface)?;
@@ -992,7 +992,6 @@ pub fn face_ready() {
             let visual = comp.CreateSpriteVisual()?;
             let (w, h) = (image.w as f32, image.h as f32);
             visual.SetSize(Vector2 { X: w, Y: h })?;
-            visual.SetOffset(Vector3 { X: (shot.visible.left - shot.screen.left) as f32, Y: (shot.visible.top - shot.screen.top) as f32, Z: 0.0 })?;
             visual.SetCenterPoint(Vector3 { X: w / 2.0, Y: h / 2.0, Z: 0.0 })?;
             visual.SetBrush(&brush)?;
             if shot.round > 0.0 {
@@ -1019,10 +1018,34 @@ pub fn face_ready() {
     }
 }
 
+/// Lets Windows activate the copy waiting behind its window. When the window goes, Windows
+/// activates the window next in line and brings it to the front, over the copy (the flash before
+/// the fade), unless that is the copy itself: still where it was, it fades, and once it is gone
+/// Windows activates the next window. Owned by a hidden window of Perch's, it stays out of the
+/// taskbar and Alt+Tab (as a tool window, Windows would pass it over).
+fn activatable(overlay: HWND) {
+    thread_local! {
+        static OWNER: HWND = unsafe {
+            CreateWindowExW(Default::default(), w!("STATIC"), w!(""), WS_POPUP, 0, 0, 0, 0, None, None, None, None).unwrap_or_default()
+        };
+    }
+    unsafe {
+        let ex = GetWindowLongW(overlay, GWL_EXSTYLE) as u32 & !(WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0);
+        SetWindowLongW(overlay, GWL_EXSTYLE, ex as i32);
+        SetWindowLongPtrW(overlay, GWLP_HWNDPARENT, OWNER.with(|o| o.0 as isize));
+    }
+}
+
 /// Shows `overlay` right behind `h`, not on top of everything.
 fn place_under(overlay: HWND, h: HWND) {
     unsafe {
-        let _ = SetWindowPos(overlay, Some(HWND_NOTOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        if GetWindow(h, GW_HWNDNEXT).ok() == Some(overlay) && IsWindowVisible(overlay).as_bool() {
+            return; // already there: moving it would only risk a frame of it in front
+        }
+        // Out of the always-on-top layer first (a new overlay starts there), while still hidden.
+        if GetWindowLongW(overlay, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 {
+            let _ = SetWindowPos(overlay, Some(HWND_NOTOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
         let _ = SetWindowPos(overlay, Some(h), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     }
 }
@@ -1049,33 +1072,71 @@ pub fn face_check() {
         let mut f = f.borrow_mut();
         let Some(face) = f.as_ref() else { return };
         let h = HWND(face.hwnd as *mut _);
-        let mut cloaked = 0u32;
-        unsafe {
-            let _ = windows::Win32::Graphics::Dwm::DwmGetWindowAttribute(h, windows::Win32::Graphics::Dwm::DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut _, 4);
-        }
-        if cloaked != 0 || !unsafe { IsWindowVisible(h) }.as_bool() || !flies(h) {
+        if cloaked(h) || !unsafe { IsWindowVisible(h) }.as_bool() || !flies(h) {
             f.take();
         }
     });
 }
 
+/// DWM hides `h` (another virtual desktop, a suspended Store app).
+fn cloaked(h: HWND) -> bool {
+    let mut c = 0u32;
+    unsafe {
+        let _ = windows::Win32::Graphics::Dwm::DwmGetWindowAttribute(h, windows::Win32::Graphics::Dwm::DWMWA_CLOAKED, &mut c as *mut u32 as *mut _, 4);
+    }
+    c != 0
+}
+
 /// A close animation playing; its overlay goes when it is dropped.
 pub struct Closing {
-    _face: Face,
+    face: Face,
     until: Instant,
 }
 
 impl Closing {
-    /// Still playing.
+    /// Still playing. A window that came over the copy anyway (Windows can refuse Perch the
+    /// front once another app is in the foreground) has the copy moved up among the
+    /// always-on-top windows, under the docks: a frame off screen, rather than the whole fade.
     pub fn step(&self, now: Instant) -> bool {
+        let overlay = self.face.overlay;
+        if unsafe { GetWindowLongW(overlay, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 == 0 && covered(overlay) {
+            unsafe {
+                let mut after = HWND_TOPMOST;
+                let mut dock = None;
+                while let Ok(d) = FindWindowExW(None, dock, w!("PerchDock"), None) {
+                    (after, dock) = (d, Some(d)); // in z-order: the last is the lowest
+                }
+                let _ = SetWindowPos(overlay, Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        }
         now < self.until
     }
 }
 
+/// A visible app window is in front of `overlay`, over some of it.
+fn covered(overlay: HWND) -> bool {
+    let mut r = RECT::default();
+    if unsafe { GetWindowRect(overlay, &mut r) }.is_err() {
+        return false;
+    }
+    let mut w = overlay;
+    while let Ok(above) = unsafe { GetWindow(w, GW_HWNDPREV) } {
+        w = above;
+        if unsafe { GetWindowLongW(w, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 != 0 {
+            return false; // always-on-top windows from here up, over every app
+        }
+        let mut a = RECT::default();
+        if unsafe { IsWindowVisible(w).as_bool() && GetWindowRect(w, &mut a).is_ok() } && !is_empty(intersect(a, r)) && !cloaked(w) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Window `h` was hidden (closed, or put away to the tray). It gets its transitions back, so when
 /// it is shown again Windows opens it with its own animation; and if it is the window last copied,
-/// that copy shrinks a little and fades where it was, under `behind` (the dock stays on top).
-pub fn closed(h: HWND, behind: Option<HWND>, seconds: f32) -> Option<Closing> {
+/// that copy shrinks a little and fades where it was, over the apps and under the dock.
+pub fn closed(h: HWND, seconds: f32) -> Option<Closing> {
     let k = h.0 as isize;
     let was_calm = flies(h);
     SEEN.with(|s| s.borrow_mut().remove(&k));
@@ -1111,13 +1172,12 @@ pub fn closed(h: HWND, behind: Option<HWND>, seconds: f32) -> Option<Closing> {
         face.visual.StartAnimation(h!("Scale"), &shrink)
     };
     play().ok()?;
-    match behind {
-        Some(b) => show_overlay(face.overlay, b),
-        None => unsafe {
-            let _ = SetWindowPos(face.overlay, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        },
+    // Windows has just activated another window and raised it over the copy: back in front, in
+    // its own layer (moved among the always-on-top windows, it would be off screen for a frame).
+    unsafe {
+        let _ = SetWindowPos(face.overlay, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     }
-    Some(Closing { _face: face, until: Instant::now() + Duration::from_secs_f32(seconds) + Duration::from_millis(50) })
+    Some(Closing { face, until: Instant::now() + Duration::from_secs_f32(seconds) + Duration::from_millis(50) })
 }
 
 impl Flight {
@@ -1570,9 +1630,107 @@ mod tests {
         assert_eq!(back, image);
     }
 
-    /// The close animation with a window this test owns: once calmed it is copied onto a hidden
-    /// overlay; hidden, it gets its transitions back (Windows opens it again with its own
-    /// animation) and the copy fades on screen, then everything is gone.
+    /// When its window hides, the copy waiting behind it must already be on screen: sampled
+    /// every few ms, the spot never shows what is behind both (the flash before the fade).
+    #[test]
+    #[ignore = "shows a window on screen and reads screen pixels"]
+    fn native_the_copy_is_on_screen_the_moment_its_window_hides() {
+        use windows::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
+        unsafe {
+            // An ordinary window, as apps are (not always on top), brought to the front.
+            let win = CreateWindowExW(WS_EX_TOOLWINDOW, w!("STATIC"), w!("Perch flash test"), WS_POPUP | WS_BORDER, 300, 300, 400, 300, None, None, None, None).expect("window");
+            let _ = ShowWindow(win, SW_SHOW);
+            let _ = SetWindowPos(win, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+            let pump = || {
+                let mut m = MSG::default();
+                while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                    let _ = TranslateMessage(&m);
+                    DispatchMessageW(&m);
+                }
+            };
+            for _ in 0..20 {
+                pump();
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            calm(&[win]);
+            std::thread::sleep(OPENING);
+            calm(&[win]);
+            LAST_FACE.set(None);
+            face(win, true);
+            let t = Instant::now();
+            while FACE.with(|f| f.borrow().is_none()) {
+                assert!(t.elapsed() < Duration::from_secs(3));
+                pump();
+                face_ready();
+            }
+            for _ in 0..10 {
+                pump();
+                std::thread::sleep(Duration::from_millis(16));
+            }
+            // A copy of the composed screen (CAPTUREBLT: layered windows, like the overlay, too).
+            use windows::Win32::Graphics::Gdi::{BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, SelectObject, CAPTUREBLT, SRCCOPY};
+            let dc = GetDC(None);
+            let mem = CreateCompatibleDC(Some(dc));
+            let bmp = CreateCompatibleBitmap(dc, 4, 4);
+            SelectObject(mem, bmp.into());
+            let px = || {
+                let _ = BitBlt(mem, 0, 0, 4, 4, Some(dc), 498, 448, SRCCOPY | CAPTUREBLT);
+                GetPixel(mem, 2, 2).0
+            };
+            let light = |p: u32| (0..3).map(|i| ((p >> (i * 8)) & 255) as i32).sum::<i32>() / 3;
+            assert!(light(px()) > 230, "the window is on screen");
+            // A dark window that comes to the front a moment later, as the window Windows activates
+            // when an app's window is gone (often only once its process ends, after it hid).
+            unsafe extern "system" fn dark_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+                unsafe { DefWindowProcW(h, m, w, l) }
+            }
+            let class = w!("PerchFlashTestDark");
+            let _ = RegisterClassW(&WNDCLASSW {
+                lpfnWndProc: Some(dark_proc),
+                hbrBackground: windows::Win32::Graphics::Gdi::HBRUSH(windows::Win32::Graphics::Gdi::GetStockObject(windows::Win32::Graphics::Gdi::BLACK_BRUSH).0),
+                lpszClassName: class,
+                ..Default::default()
+            });
+            let dark = CreateWindowExW(WS_EX_TOOLWINDOW, class, w!(""), WS_POPUP, 250, 250, 500, 400, None, None, None, None).expect("dark");
+            let _ = SetWindowPos(dark, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            for _ in 0..5 {
+                pump();
+                std::thread::sleep(Duration::from_millis(16));
+            }
+            let _ = ShowWindow(win, SW_HIDE);
+            let closing = closed(win, 0.5);
+            assert!(closing.is_some());
+            let t = Instant::now();
+            let mut seen = Vec::new();
+            let mut raised = false;
+            while t.elapsed() < Duration::from_millis(160) {
+                seen.push((t.elapsed().as_millis(), light(px())));
+                if !raised && t.elapsed() > Duration::from_millis(50) {
+                    let _ = SetWindowPos(dark, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                    raised = true;
+                }
+                closing.as_ref().unwrap().step(Instant::now()); // as the dock does every frame
+                pump();
+            }
+            let _ = DestroyWindow(dark);
+            let _ = ReleaseDC(None, dc);
+            FACE.with(|f| f.borrow_mut().take());
+            uncalm(win);
+            let _ = DestroyWindow(win);
+            println!("{seen:?}");
+            // On screen by the next frame (the window went before Perch could know), then fading
+            // from white, it only ever darkens: never gone, then back.
+            let first = seen.iter().position(|s| s.1 > 200).expect("the copy shows");
+            assert!(seen[first].0 <= 17, "the copy is there by the next frame: {seen:?}");
+            let fading = &seen[first..];
+            assert!(fading.iter().all(|s| s.1 > 60), "the copy never leaves the screen: {seen:?}");
+            assert!(fading.windows(2).all(|w| w[1].1 <= w[0].1 + 12), "the copy never leaves the screen: {seen:?}");
+        }
+    }
+
+    /// The close animation with a window this test owns: once calmed it is copied onto an
+    /// overlay behind it; hidden, it gets its transitions back (Windows opens it again with its
+    /// own animation) and the copy fades on screen, then everything is gone.
     #[test]
     #[ignore = "needs an interactive desktop and DWM; shows a small window fading out"]
     fn native_a_hidden_window_fades_out_and_gets_its_transitions_back() {
@@ -1620,7 +1778,7 @@ mod tests {
             face(win, false);
             assert!(SHOT.with(|s| s.borrow().is_none()), "not copied again so soon");
             let _ = ShowWindow(win, SW_HIDE);
-            let c = closed(win, None, 0.2).expect("it fades");
+            let c = closed(win, 0.2).expect("it fades");
             assert!(!flies(win), "its own transitions are back");
             assert!(IsWindowVisible(overlay).as_bool(), "the copy is on screen");
             let t = Instant::now();
@@ -1630,7 +1788,7 @@ mod tests {
             }
             drop(c);
             assert!(!IsWindow(Some(overlay)).as_bool(), "nothing left on screen");
-            assert!(closed(win, None, 0.2).is_none(), "once");
+            assert!(closed(win, 0.2).is_none(), "once");
             let _ = DestroyWindow(win);
         }
     }
