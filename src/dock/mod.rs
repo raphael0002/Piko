@@ -510,6 +510,48 @@ enum Job {
     Menu { win: usize, key: String, at: Option<POINT> },
     Stack { win: usize, key: String, at: POINT },
     Group { win: usize, key: String, at: POINT },
+    /// "Add apps": every installed app, a page of names at a time (`page` None: the pages).
+    Apps { at: usize, page: Option<usize> },
+}
+
+/// Most apps one menu page lists (fits a 720 px screen).
+const APPS_PAGE: usize = 18;
+
+/// Every installed app (Start's list), split into alphabetical pages of at most `APPS_PAGE`,
+/// whole letters kept together where they fit; each page with its label ("A – C", "Sa – St").
+fn app_pages(apps: &[crate::launcher::AppEntry]) -> Vec<(String, std::ops::Range<usize>)> {
+    let first = |i: usize| apps[i].name.chars().next().map(|c| c.to_ascii_uppercase()).unwrap_or('#');
+    let mut pages: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut start = 0;
+    while start < apps.len() {
+        // Grow by whole letters while the page has room; a letter alone too big is cut.
+        let mut end = start;
+        while end < apps.len() {
+            let mut next = end;
+            while next < apps.len() && first(next) == first(end) {
+                next += 1;
+            }
+            if next - start <= APPS_PAGE {
+                end = next;
+            } else {
+                if end == start {
+                    end = start + APPS_PAGE;
+                }
+                break;
+            }
+        }
+        pages.push(start..end);
+        start = end;
+    }
+    let lead = |i: usize, n: usize| apps[i].name.chars().take(n).collect::<String>();
+    pages
+        .into_iter()
+        .map(|r| {
+            let (a, b) = (r.start, r.end - 1);
+            let label = if first(a) != first(b) { format!("{} – {}", first(a), first(b)) } else if a == b { lead(a, 12) } else { format!("{} – {}", lead(a, 2), lead(b, 2)) };
+            (label, r)
+        })
+        .collect()
 }
 
 /// Every dock window and what they share.
@@ -764,6 +806,10 @@ pub fn sync(a: &mut App) {
         seed(&mut a.store.dock);
         a.store.save();
     }
+    if !a.store.dock.essentials {
+        add_essentials(&mut a.store.dock, in_apps_folder);
+        a.store.save();
+    }
     let dl = if a.store.dock.show_downloads && a.store.dock.downloads_item.is_none() { downloads_dir() } else { None };
     if reconcile_downloads(&mut a.store.dock, dl) {
         a.store.save();
@@ -937,6 +983,43 @@ fn seed(cfg: &mut DockCfg) {
     let at = cfg.items.len();
     cfg.add(at, DockKind::Separator);
     cfg.add(at + 1, DockKind::RecycleBin);
+    add_essentials(cfg, in_apps_folder);
+}
+
+/// File Explorer, Settings and the Microsoft Store: the Finder, System Settings and App Store of
+/// the Mac's dock.
+const EXPLORER: &str = "Microsoft.Windows.Explorer";
+const SETTINGS_APP: &str = "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel";
+const STORE_APP: &str = "Microsoft.WindowsStore_8wekyb3d8bbwe!App";
+
+/// The Mac dock's standing items, once, around what is there: the Start button (Launchpad) and
+/// File Explorer (Finder) first, Settings and the Store after the apps, then Downloads and the
+/// Recycle Bin (Trash) at the end. Anything already on the dock stays where it is.
+fn add_essentials(cfg: &mut DockCfg, installed: impl Fn(&str) -> bool) {
+    cfg.essentials = true;
+    let has = |cfg: &DockCfg, id: &str| cfg.items.iter().any(|i| matches!(&i.kind, DockKind::App { app } if app.eq_ignore_ascii_case(id)));
+    if !has(cfg, START) {
+        cfg.add(0, DockKind::App { app: START.into() });
+    }
+    if !has(cfg, EXPLORER) && installed(EXPLORER) {
+        let at = cfg.items.iter().position(|i| matches!(&i.kind, DockKind::App { app } if app == START)).map_or(0, |p| p + 1);
+        cfg.add(at, DockKind::App { app: EXPLORER.into() });
+    }
+    for id in [SETTINGS_APP, STORE_APP] {
+        if !has(cfg, id) && installed(id) {
+            let at = cfg.items.iter().rposition(|i| matches!(i.kind, DockKind::App { .. } | DockKind::Group { .. })).map_or(0, |p| p + 1);
+            cfg.add(at, DockKind::App { app: id.into() });
+        }
+    }
+    cfg.show_downloads = true;
+    if !cfg.items.iter().any(|i| i.kind == DockKind::RecycleBin) {
+        if !cfg.items.last().is_some_and(|i| i.kind == DockKind::Separator) {
+            let at = cfg.items.len();
+            cfg.add(at, DockKind::Separator);
+        }
+        let at = cfg.items.len();
+        cfg.add(at, DockKind::RecycleBin);
+    }
 }
 
 fn in_apps_folder(id: &str) -> bool {
@@ -1230,10 +1313,17 @@ fn refresh_without(a: &mut App, gone: Option<HWND>) {
     // and where each one is gets noted (a minimizing window no longer says).
     let hwnds: Vec<HWND> = ds.running.iter().map(|w| w.hwnd).collect();
     if genie {
-        if flight::calm(&hwnds) {
-            // Windows only just shown keep their open animation; they are calmed in a moment.
-            if let Some(d) = ds.wins.first() {
+        let later = flight::calm(&hwnds);
+        if let Some(d) = ds.wins.first() {
+            if later {
+                // Windows only just shown keep their open animation; they are calmed in a moment.
                 rescan_soon_hwnd(d.hwnd);
+            }
+            // The window in front, just calmed, is copied at once for its close (closing it
+            // straight after opening it then animates too).
+            let fg = unsafe { GetForegroundWindow() };
+            if hwnds.contains(&fg) && flight::flies(fg) && !flight::has_face(fg) {
+                unsafe { SetTimer(Some(d.hwnd), T_FACE, 40, None) };
             }
         }
         hwnds.iter().for_each(|h| flight::remember(*h));
@@ -1971,8 +2061,60 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 
 /// Menus run their own message loop: shown here, after the App borrow, then acted on.
 fn run_job(hwnd: HWND) {
-    let Some(Some(job)) = crate::with_app_pub(|a| a.dock.as_mut().and_then(|ds| ds.job.take())) else { return };
+    // A menu may lead to another (Add apps → a page of them).
+    while let Some(Some(job)) = crate::with_app_pub(|a| a.dock.as_mut().and_then(|ds| ds.job.take())) {
+        run_one(hwnd, job);
+    }
+}
+
+fn run_one(hwnd: HWND, job: Job) {
     match job {
+        Job::Apps { at, page } => {
+            let Some(apps) = crate::with_app_pub(|a| {
+                if a.apps.is_empty() {
+                    a.apps = crate::launcher::list();
+                }
+                a.apps.clone()
+            }) else {
+                return;
+            };
+            let pages = app_pages(&apps);
+            match page.and_then(|p| pages.get(p).cloned()) {
+                None => {
+                    let e: Vec<Entry> = pages.iter().enumerate().map(|(i, (label, r))| Entry::item(100 + i as u32, format!("{label}\t{}", r.len()))).collect();
+                    let cmd = crate::menu::show(hwnd, e);
+                    if let Some(p) = cmd.checked_sub(100).filter(|&p| (p as usize) < pages.len()) {
+                        crate::with_app_pub(|a| {
+                            if let Some(ds) = a.dock.as_mut() {
+                                ds.job = Some(Job::Apps { at, page: Some(p as usize) });
+                            }
+                        });
+                    }
+                }
+                Some((_, r)) => {
+                    let list = &apps[r];
+                    let docked = |id: &str| crate::with_app_pub(|a| a.store.dock.items.iter().any(|i| matches!(&i.kind, DockKind::App { app } if app.eq_ignore_ascii_case(id)))).unwrap_or(false);
+                    let e: Vec<Entry> = list.iter().enumerate().map(|(i, app)| Entry::check(100 + i as u32, app.name.clone(), docked(&app.id))).collect();
+                    let cmd = crate::menu::show(hwnd, e);
+                    // A checked app (already in the dock) comes off; another goes on.
+                    if let Some(app) = cmd.checked_sub(100).and_then(|i| list.get(i as usize)) {
+                        crate::with_app_pub(|a| {
+                            let c = &mut a.store.dock;
+                            match c.items.iter().position(|i| matches!(&i.kind, DockKind::App { app: x } if x.eq_ignore_ascii_case(&app.id))) {
+                                Some(p) => {
+                                    c.items.remove(p);
+                                }
+                                None => {
+                                    c.add(at.min(c.items.len()), DockKind::App { app: app.id.clone() });
+                                }
+                            }
+                            a.store.save();
+                            rebuild(a);
+                        });
+                    }
+                }
+            }
+        }
         Job::Menu { win, key, at } => {
             let Some(entries) = crate::with_app_pub(|a| menu_for(a, win, &key)) else { return };
             // The pointer now belongs to the menu: the dock lets go of its hover (it would stay
@@ -2671,7 +2813,9 @@ fn drop_files(a: &mut App, wi: usize, files: Vec<String>, x: i32, y: i32) {
     let mut at = others.get(k).and_then(|o| a.store.dock.items.iter().position(|i| i.id == o.1)).unwrap_or_else(|| others.last().and_then(|o| a.store.dock.items.iter().position(|i| i.id == o.1)).map_or(a.store.dock.items.len(), |p| p + 1));
     for f in files {
         let lower = f.to_lowercase();
-        let kind = if lower.ends_with(".exe") {
+        let kind = if let Some(id) = apps_folder_id(&f) {
+            DockKind::App { app: id }
+        } else if lower.ends_with(".exe") {
             DockKind::App { app: f.clone() }
         } else if lower.ends_with(".lnk") {
             apps::link_app(&f).map_or(DockKind::File { path: f.clone() }, |app| DockKind::App { app })
@@ -2686,6 +2830,12 @@ fn drop_files(a: &mut App, wi: usize, files: Vec<String>, x: i32, y: i32) {
     }
     a.store.save();
     rebuild(a);
+}
+
+/// An app dragged from Start (an item of the shell's Apps folder): its AppUserModelID.
+fn apps_folder_id(parsing: &str) -> Option<String> {
+    let l = parsing.to_ascii_lowercase();
+    ["::{4234d49b-0245-4df3-b780-3893943456e1}\\", "shell:appsfolder\\"].iter().find(|p| l.starts_with(*p)).map(|p| parsing[p.len()..].to_string()).filter(|id| !id.is_empty())
 }
 
 /// Posted (to the notch window, which forwards here) when a worker changed something the dock shows.
@@ -3206,6 +3356,7 @@ const M_UNGROUP: u32 = 17;
 const M_PROFILE_NEW: u32 = 18;
 const M_END_TASK: u32 = 19;
 const M_ADD_START: u32 = 20;
+const M_ADD_APPS: u32 = 21;
 /// The Start button tile's app id: a drawn tile that opens the Start menu.
 pub const START: &str = "perch:start";
 /// "Add to group n" and "Profile n" entries.
@@ -3331,6 +3482,7 @@ fn menu_for(a: &mut App, wi: usize, key: &str) -> Vec<Entry> {
     }
     e.push(Entry::item(M_PROFILE_NEW, "New profile"));
     e.push(Entry::Sep);
+    e.push(Entry::item(M_ADD_APPS, "Add apps…"));
     e.push(Entry::item(M_ADD_SEP, "Add separator"));
     e.push(Entry::item(M_ADD_SPACE, "Add spacer"));
     if !has_bin {
@@ -3416,6 +3568,12 @@ fn menu_cmd(a: &mut App, wi: usize, key: &str, cmd: u32) -> bool {
             let end = a.store.dock.items.len();
             a.store.dock.add(end, DockKind::RecycleBin);
             true
+        }
+        M_ADD_APPS => {
+            if let Some(ds) = a.dock.as_mut() {
+                ds.job = Some(Job::Apps { at, page: None });
+            }
+            false
         }
         M_ADD_START => {
             // First on the dock, where the Start button sits on the taskbar.
@@ -3714,6 +3872,14 @@ unsafe extern "system" fn dodge_event(_: HWINEVENTHOOK, event: u32, hwnd: HWND, 
             flight::face(unsafe { GetForegroundWindow() }, true);
             return;
         }
+        EVENT_OBJECT_SHOW if id_object == OBJID_WINDOW.0 && id_child == 0 => {
+            // An app window shown again (from the tray, say): calmed once its open animation has
+            // played. Only app windows: menus and tooltips would keep pushing the rescan back.
+            if apps::is_app_window(hwnd) {
+                crate::with_app_pub(|a| rescan_soon(a));
+            }
+            return;
+        }
         EVENT_SYSTEM_CAPTUREEND | EVENT_SYSTEM_MOVESIZESTART | EVENT_OBJECT_SHOW | EVENT_OBJECT_DESTROY => return,
         EVENT_OBJECT_HIDE => {
             if id_object == OBJID_WINDOW.0 && id_child == 0 && crate::with_app_pub(|a| window_hidden(a, hwnd)).is_none() {
@@ -3900,6 +4066,52 @@ mod tests {
         let glow = Bounce { start: Instant::now() - std::time::Duration::from_millis(350), cycles: 1, height: 1.0, decay: false, glow: true };
         assert_eq!(glow.lift(), 0.0, "a glow never moves the icon");
         assert!(glow.level() > 0.9);
+    }
+
+    #[test]
+    fn essentials_go_around_the_apps_once() {
+        let app = |a: &str| DockKind::App { app: a.into() };
+        let mut c = DockCfg { items: Vec::new(), ..DockCfg::default() };
+        c.add(0, app("Brave"));
+        c.add(1, app("Code"));
+        c.add(2, DockKind::Separator);
+        c.add(3, DockKind::File { path: r"C:
+otes.txt".into() });
+        add_essentials(&mut c, |_| true);
+        let kinds: Vec<DockKind> = c.items.iter().map(|i| i.kind.clone()).collect();
+        assert_eq!(kinds, vec![app(START), app(EXPLORER), app("Brave"), app("Code"), app(SETTINGS_APP), app(STORE_APP), DockKind::Separator, DockKind::File { path: r"C:
+otes.txt".into() }, DockKind::Separator, DockKind::RecycleBin]);
+        assert!(c.essentials && c.show_downloads);
+        // Already there (any case), or not installed: not added again.
+        let mut d = DockCfg { items: Vec::new(), ..DockCfg::default() };
+        d.add(0, app("microsoft.windows.explorer"));
+        d.add(1, DockKind::RecycleBin);
+        add_essentials(&mut d, |id| id != STORE_APP);
+        let kinds: Vec<DockKind> = d.items.iter().map(|i| i.kind.clone()).collect();
+        assert_eq!(kinds, vec![app(START), app("microsoft.windows.explorer"), app(SETTINGS_APP), DockKind::RecycleBin]);
+    }
+
+    #[test]
+    fn app_pages_keep_letters_together_and_stay_short() {
+        let mk = |names: &[&str]| names.iter().map(|n| crate::launcher::AppEntry { name: n.to_string(), id: n.to_string() }).collect::<Vec<_>>();
+        let few = mk(&["Brave", "Calculator", "Edge"]);
+        assert_eq!(app_pages(&few), vec![("B – E".to_string(), 0..3)]);
+        // 30 S apps and 5 T apps: S is cut into pages of 18, T gets its own page.
+        let mut names: Vec<String> = (0..30).map(|i| format!("S{i:02}")).collect();
+        names.extend((0..5).map(|i| format!("T{i}")));
+        let refs: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
+        let p = app_pages(&mk(&refs));
+        assert!(p.iter().all(|(_, r)| r.len() <= APPS_PAGE));
+        assert_eq!(p.iter().map(|(_, r)| r.len()).sum::<usize>(), 35, "every app on a page");
+        assert_eq!(p.last().unwrap().0, "S – T", "the rest of S shares a page with T");
+        assert!(p.windows(2).all(|w| w[0].1.end == w[1].1.start));
+    }
+
+    #[test]
+    fn apps_dragged_from_start_become_app_items() {
+        assert_eq!(apps_folder_id("::{4234D49B-0245-4DF3-B780-3893943456E1}\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App").as_deref(), Some("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"));
+        assert_eq!(apps_folder_id("shell:AppsFolder\\Brave").as_deref(), Some("Brave"));
+        assert_eq!(apps_folder_id(r"C:\Windows\notepad.exe"), None);
     }
 
     #[test]

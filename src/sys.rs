@@ -325,6 +325,9 @@ pub fn spawn_icons(items: Vec<(u64, String)>, size: i32) {
             let image = std::path::Path::new(&path).extension().is_some_and(|x| ["png", "jpg", "jpeg", "bmp", "ico"].iter().any(|e| x.eq_ignore_ascii_case(e)));
             let flags = if image { SIIGBF_BIGGERSIZEOK } else { SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK };
             if let Some((w, h, px)) = thumb_flags(&path, size, flags) {
+                // App icons come on canvases with margins of their own (Store apps' plates, small
+                // icons centred in a big one): cropped to what shows, they all draw the same size.
+                let (w, h, px) = if image { (w, h, px) } else { crate::app::normalize_icon(w, h, &px) };
                 post(WM_APP_THUMB, Decoded { key, w, h, px });
             }
         }
@@ -1062,6 +1065,35 @@ fn read_files(d: &IDataObject) -> Vec<String> {
     out
 }
 
+/// Files, or shell items without a file (an app dragged from Start).
+fn has_items(d: &IDataObject) -> bool {
+    let idlist = FORMATETC { cfFormat: unsafe { RegisterClipboardFormatW(windows::core::w!("Shell IDList Array")) } as u16, ..hdrop_format() };
+    has_files(d) || unsafe { d.QueryGetData(&idlist) } == S_OK
+}
+
+/// File paths; for items that aren't files, the shell's parsing name (Start's apps:
+/// `::{4234D49B-…}\<AppUserModelID>`).
+fn read_items(d: &IDataObject) -> Vec<String> {
+    let files = read_files(d);
+    if !files.is_empty() {
+        return files;
+    }
+    let mut out = Vec::new();
+    unsafe {
+        let Ok(arr) = SHCreateShellItemArrayFromDataObject::<_, IShellItemArray>(d) else { return out };
+        for i in 0..arr.GetCount().unwrap_or(0) {
+            let Ok(item) = arr.GetItemAt(i) else { continue };
+            let name = item.GetDisplayName(SIGDN_FILESYSPATH).or_else(|_| item.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING));
+            if let Ok(p) = name {
+                out.push(p.to_string().unwrap_or_default());
+                windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as _));
+            }
+        }
+    }
+    out.retain(|s| !s.is_empty());
+    out
+}
+
 #[implement(IDropTarget)]
 struct DropTarget;
 
@@ -1151,7 +1183,7 @@ impl FilesTo_Impl {
 
 impl IDropTarget_Impl for FilesTo_Impl {
     fn DragEnter(&self, data: Ref<IDataObject>, _: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
-        let ok = data.as_ref().map(has_files).unwrap_or(false);
+        let ok = data.as_ref().map(has_items).unwrap_or(false);
         self.accept.set(ok);
         self.last.set(-2);
         unsafe { *effect = if ok { DROPEFFECT_COPY } else { DROPEFFECT_NONE } };
@@ -1173,8 +1205,8 @@ impl IDropTarget_Impl for FilesTo_Impl {
         Ok(())
     }
     fn Drop(&self, data: Ref<IDataObject>, _: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
-        let files = data.as_ref().map(read_files).unwrap_or_default();
-        unsafe { *effect = if files.is_empty() { DROPEFFECT_NONE } else { DROPEFFECT_COPY } };
+        let files = data.as_ref().map(read_items).unwrap_or_default();
+        unsafe { *effect = if files.is_empty() { DROPEFFECT_NONE } else { DROPEFFECT_LINK } };
         if !files.is_empty() {
             let p = Box::into_raw(Box::new((files, pt.x, pt.y)));
             unsafe {
@@ -1902,6 +1934,62 @@ pub fn set_hotkey(hwnd: HWND, on: bool) {
 
 #[cfg(test)]
 mod tests {
+    /// Fetches real app icons the way the dock does, crops them, and lays them side by side in
+    /// `PERCH_SHOTS\icons.png` (each on a 96 px cell), printing how much of its canvas each icon
+    /// filled before cropping.
+    #[test]
+    #[ignore = "reads this PC's apps; writes icons.png into PERCH_SHOTS"]
+    fn native_dock_icons_come_out_the_same_size() {
+        let Some(dir) = std::env::var_os("PERCH_SHOTS") else { return };
+        use super::*;
+        com_mta();
+        let apps = crate::launcher::list();
+        let want = ["Brave", "Visual Studio Code", "Terminal", "WhatsApp", "File Explorer", "Settings", "Microsoft Store", "Calculator", "Notepad", "Photos"];
+        let mut paths: Vec<(String, String)> = want.iter().filter_map(|w| apps.iter().find(|a| a.name.eq_ignore_ascii_case(w)).map(|a| (a.name.clone(), crate::launcher::shell_path(&a.id)))).collect();
+        paths.push(("Recycle Bin".into(), "shell:RecycleBinFolder".into()));
+        for exe in [r"C:\Program Files\WindowsApps\Microsoft.WindowsTerminal_1.25.3131.0_x64__8wekyb3d8bbwe\WindowsTerminal.exe", r"C:\Windows\regedit.exe", r"C:\Program Files\NVIDIA Corporation\NVIDIA App\CEF\NVIDIA Overlay.exe"] {
+            if std::path::Path::new(exe).exists() {
+                paths.push((exe.rsplit(std::path::MAIN_SEPARATOR).next().unwrap().into(), exe.into()));
+            }
+        }
+        paths.push(("Downloads".into(), format!(r"{}\Downloads", std::env::var("USERPROFILE").unwrap_or_default())));
+        let cell = 96usize;
+        let mut sheet = vec![0u8; cell * paths.len() * cell * 4];
+        let sw = cell * paths.len();
+        for (n, (name, path)) in paths.iter().enumerate() {
+            let Some((w, h, px)) = thumb_flags(path, 256, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK) else {
+                println!("{name}: no icon");
+                continue;
+            };
+            let (tw, th, tp) = crate::app::normalize_icon(w, h, &px);
+            let solid: Vec<(usize, usize)> = (0..(w * h) as usize).filter(|i| px[i * 4 + 3] > 128).map(|i| (i % w as usize, i / w as usize)).collect();
+            let bw = solid.iter().map(|p| p.0).max().unwrap_or(0) - solid.iter().map(|p| p.0).min().unwrap_or(0) + 1;
+            let bh = solid.iter().map(|p| p.1).max().unwrap_or(0) - solid.iter().map(|p| p.1).min().unwrap_or(0) + 1;
+            println!("{name}: {w}x{h} -> {tw}x{th} (filled {:.0} %), solid box {bw}x{bh}, solid area {:.0} %", 100.0 * tw as f32 / w as f32, 100.0 * solid.len() as f32 / (w * h) as f32);
+            // Nearest-neighbour into the cell, at 80 % of it (the dock's icon inside its tile).
+            let side = cell * 8 / 10;
+            let off = (cell - side) / 2;
+            for y in 0..side {
+                for x in 0..side {
+                    let (sx, sy) = (x * tw as usize / side, y * th as usize / side);
+                    let si = (sy * tw as usize + sx) * 4;
+                    let di = ((off + y) * sw + n * cell + off + x) * 4;
+                    sheet[di..di + 4].copy_from_slice(&tp[si..si + 4]);
+                }
+            }
+        }
+        // On grey, so the icons' own edges show.
+        for p in sheet.chunks_exact_mut(4) {
+            let a = p[3] as u32;
+            for c in &mut p[..3] {
+                *c = (*c as u32 + 70 * (255 - a) / 255) as u8;
+            }
+            p[3] = 255;
+        }
+        let png = super::png_bytes(sw as u32, cell as u32, &sheet).expect("png");
+        std::fs::write(std::path::PathBuf::from(dir).join("icons.png"), png).unwrap();
+    }
+
     /// Dock icon probe: corner alpha of Store-app icons per size and flag.
     /// `cargo test icon_plate_probe -- --ignored --nocapture`
     #[test]

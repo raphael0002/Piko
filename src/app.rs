@@ -4395,7 +4395,7 @@ fn eq_step(prev: [f32; 5], peak: f32, seed: &mut u32) -> [f32; 5] {
 
 /// Crop an icon to its visible pixels (plus a 1 px margin): app logos often sit small inside a
 /// large transparent canvas, and would draw as a tiny dot. Premultiplied BGRA, row-major.
-fn trim_alpha(w: u32, h: u32, px: &[u8]) -> (u32, u32, Vec<u8>) {
+pub(crate) fn trim_alpha(w: u32, h: u32, px: &[u8]) -> (u32, u32, Vec<u8>) {
     let (w_, h_) = (w as usize, h as usize);
     let visible = |x: usize, y: usize| px.get((y * w_ + x) * 4 + 3).is_some_and(|a| *a > 8);
     let rows: Vec<usize> = (0..h_).filter(|&y| (0..w_).any(|x| visible(x, y))).collect();
@@ -4412,6 +4412,42 @@ fn trim_alpha(w: u32, h: u32, px: &[u8]) -> (u32, u32, Vec<u8>) {
     let mut out = Vec::with_capacity(side * side * 4);
     for y in oy..oy + side {
         out.extend_from_slice(&px[(y * w_ + ox) * 4..(y * w_ + ox + side) * 4]);
+    }
+    (side as u32, side as u32, out)
+}
+
+/// How much of its square an icon's shape may cover and still draw full size (Apple's icon grid:
+/// a full-bleed square plate comes out at ~85 %, a circle ~96 %).
+const ICON_AREA: f32 = 0.72;
+
+/// An app icon cropped to what shows, then given back a transparent margin by how much of its
+/// square its shape covers, so all icons look the same size (Android's `IconNormalizer`, Apple's
+/// grid): a solid square plate (WhatsApp) is drawn smaller than a shield (Brave) or a wide bar
+/// (Terminal), which would otherwise look smaller. The shape's area is measured row by row,
+/// between its outermost solid pixels (holes in a logo don't count).
+pub(crate) fn normalize_icon(w: u32, h: u32, px: &[u8]) -> (u32, u32, Vec<u8>) {
+    let (w, h, px) = trim_alpha(w, h, px);
+    let (w_, h_) = (w as usize, h as usize);
+    let mut area = 0usize;
+    for y in 0..h_ {
+        let row = &px[y * w_ * 4..(y + 1) * w_ * 4];
+        let solid = |x: &usize| row[x * 4 + 3] > 128;
+        if let (Some(l), Some(r)) = ((0..w_).find(solid), (0..w_).rev().find(solid)) {
+            area += r - l + 1;
+        }
+    }
+    let cover = area as f32 / (w_ * h_).max(1) as f32;
+    let scale = (ICON_AREA / cover.max(1e-3)).sqrt().min(1.0);
+    let side = ((w_.max(h_) as f32 / scale).round() as usize).max(w_.max(h_));
+    if side <= w_.max(h_) + 1 {
+        return (w, h, px);
+    }
+    // The same pixels, centred on a bigger transparent square: no resampling, no blur.
+    let (ox, oy) = ((side - w_) / 2, (side - h_) / 2);
+    let mut out = vec![0u8; side * side * 4];
+    for y in 0..h_ {
+        let d = ((oy + y) * side + ox) * 4;
+        out[d..d + w_ * 4].copy_from_slice(&px[y * w_ * 4..(y + 1) * w_ * 4]);
     }
     (side as u32, side as u32, out)
 }
@@ -4463,6 +4499,17 @@ mod tests {
         // A full icon is left alone; an empty one too.
         let full = vec![255u8; 8 * 8 * 4];
         assert_eq!(super::trim_alpha(8, 8, &full).0, 8);
+        // A full square plate gets a margin (~85 %); a disc barely (~96 %); a thin bar none.
+        let shape = |inside: &dyn Fn(f32, f32) -> bool| -> Vec<u8> {
+            (0..100 * 100).flat_map(|i| if inside((i % 100) as f32 - 49.5, (i / 100) as f32 - 49.5) { [255u8; 4] } else { [0u8; 4] }).collect()
+        };
+        let plate = super::normalize_icon(100, 100, &shape(&|_, _| true));
+        assert!((plate.0 as f32 * 0.85 - 100.0).abs() < 2.0, "plate drawn at 85 %: {}", plate.0);
+        assert_eq!(&plate.2[0..4], &[0, 0, 0, 0], "its new margin is clear");
+        let disc = super::normalize_icon(100, 100, &shape(&|x, y| x * x + y * y < 50.0 * 50.0));
+        assert!(disc.0 > 100 && (disc.0 as f32) < 106.0, "disc nearly full size: {}", disc.0);
+        let bar = super::normalize_icon(100, 100, &shape(&|_, y| y.abs() < 30.0));
+        assert_eq!(bar.0, 100, "a wide bar already looks small: unchanged");
         assert_eq!(super::trim_alpha(8, 8, &[0u8; 256]).0, 8);
     }
 

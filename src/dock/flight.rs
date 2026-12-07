@@ -285,7 +285,7 @@ thread_local! {
 }
 
 /// How long a newly shown window keeps its transitions: Windows' open animation takes ~250 ms.
-const OPENING: Duration = Duration::from_millis(500);
+const OPENING: Duration = Duration::from_millis(350);
 
 /// Turns a window's DWM transitions (minimize, maximize, restore, close animations) on or off.
 /// Works across processes; `false` if Windows refused.
@@ -371,6 +371,12 @@ pub fn release_everywhere() {
 }
 
 /// The genie can fly this window (its own animation is off).
+/// Window `h`'s close copy is ready (or on its way).
+pub fn has_face(h: HWND) -> bool {
+    let k = h.0 as isize;
+    FACE.with(|f| f.borrow().as_ref().is_some_and(|f| f.hwnd == k)) || SHOT.with(|s| s.borrow().as_ref().is_some_and(|s| s.hwnd == k))
+}
+
 pub fn flies(h: HWND) -> bool {
     CALMED.lock().is_ok_and(|c| c.contains(&(h.0 as isize)))
 }

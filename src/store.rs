@@ -561,6 +561,10 @@ pub struct DockCfg {
     /// Which of Muelle's later settings the dock has had (`MUELLE_REV`).
     #[serde(default)]
     pub muelle_rev: u8,
+    /// The Mac's standing items (Start, File Explorer, Settings, Store, Downloads, Recycle Bin)
+    /// were added once; removing them afterwards sticks.
+    #[serde(default)]
+    pub essentials: bool,
     pub recent: Vec<String>,
 }
 
@@ -637,6 +641,7 @@ impl Default for DockCfg {
             downloads_item: None,
             muelle_look: false,
             muelle_rev: 0,
+            essentials: true, // new docks get them from `seed`; older files lack the field
             recent: Vec::new(),
         };
         c.use_muelle_look();
