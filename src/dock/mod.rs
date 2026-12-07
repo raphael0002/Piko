@@ -514,6 +514,35 @@ enum Job {
     Apps { at: usize, page: Option<usize> },
 }
 
+/// The icons of apps `ids` (Start's), for a menu: those not loaded yet are asked for, and waited
+/// for a moment (the menu can't add them once open).
+fn app_icons(ids: &[String]) -> Vec<Option<crate::gfx::Image>> {
+    let keys: Vec<(u64, String)> = ids.iter().map(|id| crate::launcher::shell_path(id)).map(|p| (crate::app::path_key(&p), p)).collect();
+    crate::with_app_pub(|a| {
+        let want: Vec<(u64, String)> = keys.iter().filter(|(k, _)| !a.thumbs.contains_key(k) && !a.icon_req.contains(k)).cloned().collect();
+        a.icon_req.extend(want.iter().map(|w| w.0));
+        if !want.is_empty() {
+            crate::sys::spawn_thumbs(want);
+        }
+    });
+    let t = Instant::now();
+    loop {
+        let have = crate::with_app_pub(|a| keys.iter().filter(|(k, _)| a.thumbs.contains_key(k)).count()).unwrap_or(0);
+        if have == keys.len() || t.elapsed() > std::time::Duration::from_millis(400) {
+            break;
+        }
+        let mut msg = MSG::default();
+        unsafe {
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    crate::with_app_pub(|a| keys.iter().map(|(k, _)| a.thumbs.get(k).map(|i| crate::gfx::Image::new(i.w, i.h, i.px.clone()))).collect()).unwrap_or_else(|| keys.iter().map(|_| None).collect())
+}
+
 /// Most apps one menu page lists (fits a 720 px screen).
 const APPS_PAGE: usize = 18;
 
@@ -2142,7 +2171,11 @@ fn run_one(hwnd: HWND, job: Job) {
             let pages = app_pages(&apps);
             match page.and_then(|p| pages.get(p).cloned()) {
                 None => {
-                    let e: Vec<Entry> = pages.iter().enumerate().map(|(i, (label, r))| Entry::item(100 + i as u32, format!("{label}\t{}", r.len()))).collect();
+                    // The pages, each with its first app's icon.
+                    let firsts: Vec<String> = pages.iter().map(|(_, r)| apps[r.start].id.clone()).collect();
+                    let icons = app_icons(&firsts);
+                    let mut e = vec![Entry::header("Add apps", format!("{} apps installed", apps.len()), None), Entry::Sep];
+                    e.extend(pages.iter().zip(icons).enumerate().map(|(i, ((label, r), img))| Entry::item(100 + i as u32, format!("{label}\t{}", r.len())).icon(crate::theme::ic::APPS).image(img)));
                     let cmd = crate::menu::show(hwnd, e);
                     if let Some(p) = cmd.checked_sub(100).filter(|&p| (p as usize) < pages.len()) {
                         crate::with_app_pub(|a| {
@@ -2152,12 +2185,23 @@ fn run_one(hwnd: HWND, job: Job) {
                         });
                     }
                 }
-                Some((_, r)) => {
+                Some((label, r)) => {
                     let list = &apps[r];
+                    let ids: Vec<String> = list.iter().map(|x| x.id.clone()).collect();
+                    let icons = app_icons(&ids);
                     let docked = |id: &str| crate::with_app_pub(|a| a.store.dock.items.iter().any(|i| matches!(&i.kind, DockKind::App { app } if app.eq_ignore_ascii_case(id)))).unwrap_or(false);
-                    let e: Vec<Entry> = list.iter().enumerate().map(|(i, app)| Entry::check(100 + i as u32, app.name.clone(), docked(&app.id))).collect();
+                    let mut e = vec![
+                        Entry::header("Add apps", format!("{label} · checked apps are in the dock"), None),
+                        Entry::Sep,
+                        Entry::item(M_APPS_BACK, "All apps").icon(crate::theme::ic::BACK),
+                        Entry::Sep,
+                    ];
+                    e.extend(list.iter().zip(icons).enumerate().map(|(i, (app, img))| Entry::check(100 + i as u32, app.name.clone(), docked(&app.id)).image(img).icon(crate::theme::ic::APPS)));
                     let cmd = crate::menu::show(hwnd, e);
-                    // A checked app (already in the dock) comes off; another goes on.
+                    let next = if cmd == M_APPS_BACK { Some(None) } else { None };
+                    // A checked app (already in the dock) comes off; another goes on. The page
+                    // opens again, for the next one.
+                    let mut again = next;
                     if let Some(app) = cmd.checked_sub(100).and_then(|i| list.get(i as usize)) {
                         crate::with_app_pub(|a| {
                             let c = &mut a.store.dock;
@@ -2171,6 +2215,14 @@ fn run_one(hwnd: HWND, job: Job) {
                             }
                             a.store.save();
                             rebuild(a);
+                        });
+                        again = Some(page);
+                    }
+                    if let Some(p) = again {
+                        crate::with_app_pub(|a| {
+                            if let Some(ds) = a.dock.as_mut() {
+                                ds.job = Some(Job::Apps { at, page: p });
+                            }
                         });
                     }
                 }
@@ -3492,6 +3544,8 @@ const M_UNGROUP: u32 = 17;
 const M_PROFILE_NEW: u32 = 18;
 const M_END_TASK: u32 = 19;
 const M_ADD_START: u32 = 20;
+/// "All apps" on a page of "Add apps".
+const M_APPS_BACK: u32 = 22;
 const M_ADD_APPS: u32 = 21;
 /// The Start button tile's app id: a drawn tile that opens the Start menu.
 pub const START: &str = "perch:start";
@@ -3522,18 +3576,45 @@ fn jump_list(ds: &Docks, s: &Slot) -> Vec<jumplist::Task> {
     jumplist::for_app(&ids, exe.as_deref())
 }
 
+/// Segoe Fluent Icons for the dock's menu beyond the shared set: a window (Task View), End task
+/// (a blocked sign), a profile (a person), a separator (a bar) and a spacer (an empty square).
+const WINDOW_GLYPH: char = '\u{E7C4}';
+const END_GLYPH: char = '\u{E733}';
+const PROFILE_GLYPH: char = '\u{E77B}';
+const SEPARATOR_GLYPH: char = '\u{E76F}';
+const SPACER_GLYPH: char = '\u{E739}';
+
 fn menu_for(a: &mut App, wi: usize, key: &str) -> Vec<Entry> {
     let has_bin = a.store.dock.items.iter().any(|i| i.kind == DockKind::RecycleBin);
     let Some(ds) = a.dock.as_ref() else { return Vec::new() };
     let Some(d) = ds.wins.get(wi) else { return Vec::new() };
+    use crate::theme::ic;
     let mut e = Vec::new();
     let mut jump = Vec::new();
     if let Some(s) = d.slots.iter().find(|s| s.key == key) {
+        // On top: what the menu is about, with its icon.
+        let image = a.thumbs.get(&icon_key(s.icon_src())).filter(|_| s.live == 0).map(|i| crate::gfx::Image::new(i.w, i.h, i.px.clone()));
+        let sub = match s.kind {
+            SlotKind::App if s.windows.len() > 1 => format!("{} windows open", s.windows.len()),
+            SlotKind::App if !s.windows.is_empty() => "Open".to_string(),
+            SlotKind::App if s.app.as_deref() == Some(START) => "Windows".to_string(),
+            SlotKind::App => "Not open".to_string(),
+            SlotKind::Folder => "Folder".to_string(),
+            SlotKind::File => "File".to_string(),
+            SlotKind::Bin if a.dock.as_ref().and_then(|ds| ds.bin_full) == Some(false) => "Empty".to_string(),
+            SlotKind::Bin => "Has items".to_string(),
+            SlotKind::Group => format!("{} apps", s.members.len()),
+            _ => String::new(),
+        };
+        if !s.name.is_empty() && !sub.is_empty() {
+            e.push(Entry::header(s.name.clone(), sub, image));
+            e.push(Entry::Sep);
+        }
         match s.kind {
             SlotKind::App => {
                 for (n, h) in s.windows.iter().take(12).enumerate() {
                     let t = window_title(*h);
-                    e.push(Entry::item(M_WINDOW + n as u32, if t.is_empty() { s.name.clone() } else { t }));
+                    e.push(Entry::item(M_WINDOW + n as u32, if t.is_empty() { s.name.clone() } else { t }).icon(WINDOW_GLYPH));
                 }
                 if !s.windows.is_empty() {
                     e.push(Entry::Sep);
@@ -3549,61 +3630,62 @@ fn menu_for(a: &mut App, wi: usize, key: &str) -> Vec<Entry> {
                         e.push(Entry::note(t.category.clone().unwrap_or_else(|| "Tasks".into())));
                         last = Some(t.category.as_deref());
                     }
-                    e.push(Entry::item(M_JUMP + i as u32, t.title.clone()));
+                    let it = Entry::item(M_JUMP + i as u32, t.title.clone());
+                    e.push(if t.category.is_some() { it.icon(ic::DOC) } else { it });
                 }
                 if !jump.is_empty() {
                     e.push(Entry::Sep);
                 }
                 // With the app's own "New window" above, this one is the app itself (as on the taskbar).
                 let label = if !jump.is_empty() { s.name.clone() } else if s.windows.is_empty() { format!("Open {}", s.name) } else { "New window".into() };
-                e.push(Entry::item(M_NEW, label));
-                e.push(Entry::check(M_PIN, "Keep in dock", s.item.is_some()));
-                e.push(Entry::item(M_LOCATION, "Open file location"));
+                e.push(Entry::item(M_NEW, label).icon(ic::OPEN));
+                e.push(Entry::check(M_PIN, "Keep in dock", s.item.is_some()).icon(ic::PIN));
+                e.push(Entry::item(M_LOCATION, "Open file location").icon(ic::FOLDER_OPEN));
                 if !s.windows.is_empty() {
                     e.push(Entry::Sep);
-                    e.push(Entry::item(M_CLOSE, if s.windows.len() > 1 { "Close all windows" } else { "Close window" }));
-                    e.push(Entry::item(M_END_TASK, "End task"));
+                    e.push(Entry::item(M_CLOSE, if s.windows.len() > 1 { "Close all windows" } else { "Close window" }).icon(ic::CLOSE));
+                    e.push(Entry::item(M_END_TASK, "End task").icon(END_GLYPH).danger());
                 }
             }
             SlotKind::File | SlotKind::Folder => {
-                e.push(Entry::item(M_NEW, "Open"));
-                e.push(Entry::item(M_LOCATION, "Show in folder"));
-                e.push(Entry::item(M_REMOVE, "Remove from dock"));
+                e.push(Entry::item(M_NEW, "Open").icon(ic::OPEN));
+                e.push(Entry::item(M_LOCATION, "Show in folder").icon(ic::FOLDER_OPEN));
+                e.push(Entry::item(M_REMOVE, "Remove from dock").icon(ic::REMOVE));
             }
             SlotKind::Bin => {
-                e.push(Entry::item(M_NEW, "Open"));
+                e.push(Entry::item(M_NEW, "Open").icon(ic::OPEN));
                 let full = a.dock.as_ref().and_then(|ds| ds.bin_full).unwrap_or(true);
-                e.push(Entry::Item { id: M_EMPTY_BIN, label: "Empty Recycle Bin".into(), enabled: full, checked: false });
-                e.push(Entry::item(M_REMOVE, "Remove from dock"));
+                e.push(Entry::item(M_EMPTY_BIN, "Empty Recycle Bin").icon(ic::DELETE).danger().enabled(full));
+                e.push(Entry::item(M_REMOVE, "Remove from dock").icon(ic::REMOVE));
             }
-            SlotKind::Separator | SlotKind::Spacer(_) if s.item.is_some() => e.push(Entry::item(M_REMOVE, "Remove")),
+            SlotKind::Separator | SlotKind::Spacer(_) if s.item.is_some() => e.push(Entry::item(M_REMOVE, "Remove").icon(ic::REMOVE)),
             _ => {}
         }
         if let (SlotKind::App, Some(_), Some(_)) = (s.kind, s.item, s.app.as_ref()) {
             e.push(Entry::Sep);
-            e.push(Entry::item(M_GROUP_NEW, "Add to new group"));
+            e.push(Entry::item(M_GROUP_NEW, "Add to new group").icon(ic::ADD));
             for (n, it) in a.store.dock.items.iter().filter(|i| matches!(i.kind, DockKind::Group { .. })).enumerate().take(50) {
                 if let DockKind::Group { name, .. } = &it.kind {
-                    e.push(Entry::item(M_GROUP + n as u32, format!("Add to “{}”", it.label.as_deref().unwrap_or(name))));
+                    e.push(Entry::item(M_GROUP + n as u32, format!("Add to “{}”", it.label.as_deref().unwrap_or(name))).icon(ic::APPS));
                 }
             }
         }
         if s.kind == SlotKind::Group {
-            e.push(Entry::item(M_UNGROUP, "Ungroup"));
-            e.push(Entry::item(M_REMOVE, "Remove from dock"));
+            e.push(Entry::item(M_UNGROUP, "Ungroup").icon(ic::APPS));
+            e.push(Entry::item(M_REMOVE, "Remove from dock").icon(ic::REMOVE));
         }
         if s.ident().is_some() {
             e.push(Entry::Sep);
-            e.push(Entry::item(M_ICON, "Custom icon…"));
+            e.push(Entry::item(M_ICON, "Custom icon…").icon(ic::IMAGE));
             if s.ident().is_some_and(|id| a.store.dock.icons.contains_key(&id)) {
-                e.push(Entry::item(M_ICON_RESET, "Original icon"));
+                e.push(Entry::item(M_ICON_RESET, "Original icon").icon(ic::REFRESH));
             }
         }
         // Moving without dragging (keyboard and screen-reader users).
         if s.item.is_some() {
             e.push(Entry::Sep);
-            e.push(Entry::item(M_LEFT, if d.edge == 0 { "Move left" } else { "Move up" }));
-            e.push(Entry::item(M_RIGHT, if d.edge == 0 { "Move right" } else { "Move down" }));
+            e.push(Entry::item(M_LEFT, if d.edge == 0 { "Move left" } else { "Move up" }).icon(if d.edge == 0 { ic::BACK } else { ic::CHEVRON_UP }));
+            e.push(Entry::item(M_RIGHT, if d.edge == 0 { "Move right" } else { "Move down" }).icon(if d.edge == 0 { ic::FORWARD } else { ic::CHEVRON_DOWN }));
         }
     }
     if !e.is_empty() {
@@ -3613,23 +3695,23 @@ fn menu_for(a: &mut App, wi: usize, key: &str) -> Vec<Entry> {
     let profiles = a.store.dock.profile_names();
     if profiles.len() > 1 {
         for (n, p) in profiles.iter().enumerate().take(50) {
-            e.push(Entry::check(M_PROFILE + n as u32, format!("Profile: {p}"), *p == a.store.dock.profile));
+            e.push(Entry::check(M_PROFILE + n as u32, format!("Profile: {p}"), *p == a.store.dock.profile).icon(PROFILE_GLYPH));
         }
     }
-    e.push(Entry::item(M_PROFILE_NEW, "New profile"));
+    e.push(Entry::item(M_PROFILE_NEW, "New profile").icon(PROFILE_GLYPH));
     e.push(Entry::Sep);
-    e.push(Entry::item(M_ADD_APPS, "Add apps…"));
-    e.push(Entry::item(M_ADD_SEP, "Add separator"));
-    e.push(Entry::item(M_ADD_SPACE, "Add spacer"));
+    e.push(Entry::item(M_ADD_APPS, "Add apps…").icon(ic::ADD));
+    e.push(Entry::item(M_ADD_SEP, "Add separator").icon(SEPARATOR_GLYPH));
+    e.push(Entry::item(M_ADD_SPACE, "Add spacer").icon(SPACER_GLYPH));
     if !has_bin {
-        e.push(Entry::item(M_ADD_BIN, "Add Recycle Bin"));
+        e.push(Entry::item(M_ADD_BIN, "Add Recycle Bin").icon(ic::DELETE));
     }
     if !a.store.dock.items.iter().any(|i| matches!(&i.kind, DockKind::App { app } if app == START)) {
-        e.push(Entry::item(M_ADD_START, "Add Start button"));
+        e.push(Entry::item(M_ADD_START, "Add Start button").icon(ic::HOME));
     }
     e.push(Entry::Sep);
-    e.push(Entry::item(M_OFF, "Turn off dock"));
-    e.push(Entry::item(M_SETTINGS, "Dock settings…"));
+    e.push(Entry::item(M_SETTINGS, "Dock settings…").icon(ic::SETTINGS));
+    e.push(Entry::item(M_OFF, "Turn off dock").icon(ic::POWER));
     if let Some(ds) = a.dock.as_mut() {
         ds.jump = jump;
     }

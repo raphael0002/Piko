@@ -1066,6 +1066,12 @@ fn read_files(d: &IDataObject) -> Vec<String> {
 }
 
 /// Files, or shell items without a file (an app dragged from Start).
+/// The effect a drop on the dock shows, among those the source allows: a copy, else a link (Start
+/// lets its apps be linked only). Never a move: the source would delete what it sent.
+fn allowed(offered: DROPEFFECT) -> DROPEFFECT {
+    [DROPEFFECT_COPY, DROPEFFECT_LINK].into_iter().find(|e| offered.0 & e.0 != 0).unwrap_or(DROPEFFECT_NONE)
+}
+
 fn has_items(d: &IDataObject) -> bool {
     let idlist = FORMATETC { cfFormat: unsafe { RegisterClipboardFormatW(windows::core::w!("Shell IDList Array")) } as u16, ..hdrop_format() };
     has_files(d) || unsafe { d.QueryGetData(&idlist) } == S_OK
@@ -1186,7 +1192,7 @@ impl IDropTarget_Impl for FilesTo_Impl {
         let ok = data.as_ref().map(has_items).unwrap_or(false);
         self.accept.set(ok);
         self.last.set(-2);
-        unsafe { *effect = if ok { DROPEFFECT_COPY } else { DROPEFFECT_NONE } };
+        unsafe { *effect = if ok { allowed(*effect) } else { DROPEFFECT_NONE } };
         if ok {
             self.hover(Some(pt));
         }
@@ -1194,7 +1200,7 @@ impl IDropTarget_Impl for FilesTo_Impl {
     }
     fn DragOver(&self, _: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
         let ok = self.accept.get();
-        unsafe { *effect = if ok { DROPEFFECT_COPY } else { DROPEFFECT_NONE } };
+        unsafe { *effect = if ok { allowed(*effect) } else { DROPEFFECT_NONE } };
         if ok {
             self.hover(Some(pt));
         }
@@ -1206,7 +1212,7 @@ impl IDropTarget_Impl for FilesTo_Impl {
     }
     fn Drop(&self, data: Ref<IDataObject>, _: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
         let files = data.as_ref().map(read_items).unwrap_or_default();
-        unsafe { *effect = if files.is_empty() { DROPEFFECT_NONE } else { DROPEFFECT_LINK } };
+        unsafe { *effect = if files.is_empty() { DROPEFFECT_NONE } else { allowed(*effect) } };
         if !files.is_empty() {
             let p = Box::into_raw(Box::new((files, pt.x, pt.y)));
             unsafe {
@@ -1934,6 +1940,15 @@ pub fn set_hotkey(hwnd: HWND, on: bool) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_dock_takes_drops_the_way_their_source_allows() {
+        use windows::Win32::System::Ole::*;
+        assert_eq!(super::allowed(DROPEFFECT(DROPEFFECT_COPY.0 | DROPEFFECT_LINK.0)), DROPEFFECT_COPY);
+        assert_eq!(super::allowed(DROPEFFECT_LINK), DROPEFFECT_LINK, "Start's apps");
+        assert_eq!(super::allowed(DROPEFFECT_MOVE), DROPEFFECT_NONE, "the source would delete it");
+        assert_eq!(super::allowed(DROPEFFECT_NONE), DROPEFFECT_NONE);
+    }
+
     /// Fetches real app icons the way the dock does, crops them, and lays them side by side in
     /// `PERCH_SHOTS\icons.png` (each on a 96 px cell), printing how much of its canvas each icon
     /// filled before cropping.

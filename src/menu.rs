@@ -17,27 +17,76 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::anim::{self, Spring};
-use crate::gfx::{hex, Align, Gfx, MEDIUM, SEMIBOLD};
+use crate::gfx::{hex, Align, Gfx, Rgba, MEDIUM, SEMIBOLD};
+
+/// macOS's blue: the hovered item.
+const ACCENT: Rgba = hex(0x0A84FF, 1.0);
 
 pub enum Entry {
-    Item { id: u32, label: String, enabled: bool, checked: bool },
+    /// A choice: a glyph before it (Segoe Fluent Icons), a check after it if `checked`; a
+    /// `danger` one (End task, Empty) is red.
+    Item { id: u32, label: String, enabled: bool, checked: bool, icon: Option<char>, danger: bool, image: Option<crate::gfx::Image> },
+    /// What the menu is about, on top: an image (an app's icon), a title, a line under it.
+    Header { title: String, sub: String, image: Option<crate::gfx::Image> },
     Sep,
 }
 
 impl Entry {
     pub fn item(id: u32, label: impl Into<String>) -> Self {
-        Entry::Item { id, label: label.into(), enabled: true, checked: false }
+        Entry::Item { id, label: label.into(), enabled: true, checked: false, icon: None, danger: false, image: None }
     }
     pub fn check(id: u32, label: impl Into<String>, on: bool) -> Self {
-        Entry::Item { id, label: label.into(), enabled: true, checked: on }
+        Entry::Item { id, label: label.into(), enabled: true, checked: on, icon: None, danger: false, image: None }
     }
+    /// A section's name: small, not a choice.
     pub fn note(label: impl Into<String>) -> Self {
-        Entry::Item { id: 0, label: label.into(), enabled: false, checked: false }
+        Entry::Item { id: 0, label: label.into(), enabled: false, checked: false, icon: None, danger: false, image: None }
+    }
+    pub fn header(title: impl Into<String>, sub: impl Into<String>, image: Option<crate::gfx::Image>) -> Self {
+        Entry::Header { title: title.into(), sub: sub.into(), image }
+    }
+    pub fn icon(mut self, glyph: char) -> Self {
+        if let Entry::Item { icon, .. } = &mut self {
+            *icon = Some(glyph);
+        }
+        self
+    }
+    /// A picture (an app's icon) where the glyph goes.
+    pub fn image(mut self, img: Option<crate::gfx::Image>) -> Self {
+        if let Entry::Item { image, .. } = &mut self {
+            *image = img;
+        }
+        self
+    }
+    pub fn danger(mut self) -> Self {
+        if let Entry::Item { danger, .. } = &mut self {
+            *danger = true;
+        }
+        self
+    }
+    pub fn enabled(mut self, on: bool) -> Self {
+        if let Entry::Item { enabled, .. } = &mut self {
+            *enabled = on;
+        }
+        self
+    }
+    fn is_note(&self) -> bool {
+        matches!(self, Entry::Item { id: 0, enabled: false, .. })
+    }
+    fn height(&self) -> f32 {
+        match self {
+            Entry::Sep => SEP,
+            Entry::Header { .. } => HEADER,
+            e if e.is_note() => NOTE,
+            _ => ITEM,
+        }
     }
 }
 
-const W: f32 = 268.0;
-const ITEM: f32 = 32.0;
+const W: f32 = 280.0;
+const ITEM: f32 = 30.0;
+const NOTE: f32 = 24.0;
+const HEADER: f32 = 54.0;
 const SEP: f32 = 9.0;
 const PAD: f32 = 6.0;
 
@@ -151,7 +200,7 @@ fn layout(entries: &[Entry]) -> (Vec<f32>, f32) {
     let mut y = PAD;
     for e in entries {
         ys.push(y);
-        y += if matches!(e, Entry::Sep) { SEP } else { ITEM };
+        y += e.height();
     }
     (ys, y + PAD)
 }
@@ -375,27 +424,58 @@ fn draw(m: &Menu) {
     {
         let _ = g.set_shape(&geo, [0.10, 0.10, 0.11, 0.42], 0.0);
     }
-    // Sliding highlight under the hovered item.
+    // A light rim, as on frosted glass.
+    g.stroke_rrect(0.5, 0.5, W - 1.0, h - 1.0, 8.0, 1.0, hex(0xFFFFFF, 0.09));
+    // Sliding highlight under the hovered item, in the accent (red for a destructive one).
+    let hot_danger = m.hot.and_then(|i| m.entries.get(i)).is_some_and(|e| matches!(e, Entry::Item { danger: true, .. }));
     if m.hot.is_some() {
         let i = m.glow.value;
         let lo = (i.floor() as usize).min(ys.len() - 1);
         let hi = (lo + 1).min(ys.len() - 1);
         let y = ys[lo] + (ys[hi] - ys[lo]) * i.fract();
-        g.fill_rrect(PAD, y, W - PAD * 2.0, ITEM, 8.0, hex(0xFFFFFF, 0.13));
+        let fill = if hot_danger { hex(0xE5484D, 0.92) } else { [ACCENT[0], ACCENT[1], ACCENT[2], 0.88] };
+        g.fill_rrect(PAD, y, W - PAD * 2.0, ITEM, 7.0, fill);
     }
     for (i, e) in m.entries.iter().enumerate() {
         let y = ys[i];
+        let hot = m.hot == Some(i);
         match e {
             Entry::Sep => g.fill_rect(PAD + 10.0, y + SEP / 2.0, W - PAD * 2.0 - 20.0, 1.0, hex(0xFFFFFF, 0.1)),
-            Entry::Item { label, enabled, checked, .. } => {
-                let (text, tab) = label.split_once('\t').unwrap_or((label.as_str(), ""));
-                let c = if *enabled { hex(0xFFFFFF, 0.95) } else { hex(0xFFFFFF, 0.38) };
-                if *checked {
-                    g.icon(crate::theme::ic::CHECK, PAD + 18.0, y + ITEM / 2.0, 11.0, hex(0x0A84FF, 1.0));
+            Entry::Header { title, sub, image } => {
+                let (side, x) = (32.0, PAD + 8.0);
+                if let Some(img) = image {
+                    g.image(img, x, y + (HEADER - side) / 2.0 - 1.0, side, side, 0.0, 1.0);
                 }
-                g.text(text, PAD + 34.0, y, W - PAD * 2.0 - 44.0, ITEM, 13.0, if *enabled { MEDIUM } else { MEDIUM }, Align::Left, c);
-                if !tab.is_empty() {
-                    g.text(tab, PAD + 34.0, y, W - PAD * 2.0 - 46.0, ITEM, 11.5, SEMIBOLD, Align::Right, hex(0xFFFFFF, 0.4));
+                let tx = if image.is_some() { x + side + 10.0 } else { x + 4.0 };
+                let tw = W - tx - PAD - 8.0;
+                g.text(title, tx, y + 8.0, tw, 20.0, 13.5, SEMIBOLD, Align::Left, hex(0xFFFFFF, 0.96));
+                g.text(sub, tx, y + 27.0, tw, 16.0, 11.5, MEDIUM, Align::Left, hex(0xFFFFFF, 0.5));
+            }
+            e if e.is_note() => {
+                if let Entry::Item { label, .. } = e {
+                    g.text(label, PAD + 12.0, y + 6.0, W - PAD * 2.0 - 24.0, NOTE - 6.0, 11.0, SEMIBOLD, Align::Left, hex(0xFFFFFF, 0.42));
+                }
+            }
+            Entry::Item { label, enabled, checked, icon, danger, image, .. } => {
+                let (text, tab) = label.split_once('\t').unwrap_or((label.as_str(), ""));
+                let c = match (hot, *enabled, *danger) {
+                    (true, ..) => hex(0xFFFFFF, 1.0),
+                    (_, false, _) => hex(0xFFFFFF, 0.34),
+                    (_, _, true) => hex(0xFF6961, 1.0),
+                    _ => hex(0xFFFFFF, 0.93),
+                };
+                if let Some(img) = image {
+                    g.image(img, PAD + 8.0, y + (ITEM - 18.0) / 2.0, 18.0, 18.0, 0.0, if *enabled { 1.0 } else { 0.4 });
+                } else if let Some(glyph) = icon {
+                    let ic = if hot || *danger { c } else { hex(0xFFFFFF, if *enabled { 0.72 } else { 0.3 }) };
+                    g.icon(*glyph, PAD + 17.0, y + ITEM / 2.0, 14.0, ic);
+                }
+                let right = if *checked { 30.0 } else { 12.0 };
+                g.text(text, PAD + 34.0, y, W - PAD * 2.0 - 34.0 - right, ITEM, 13.0, MEDIUM, Align::Left, c);
+                if *checked {
+                    g.icon(crate::theme::ic::CHECK, W - PAD - 17.0, y + ITEM / 2.0, 12.0, if hot { c } else { ACCENT });
+                } else if !tab.is_empty() {
+                    g.text(tab, PAD + 34.0, y, W - PAD * 2.0 - 46.0, ITEM, 11.5, SEMIBOLD, Align::Right, hex(0xFFFFFF, if hot { 0.8 } else { 0.4 }));
                 }
             }
         }
@@ -407,7 +487,7 @@ fn draw(m: &Menu) {
 
 fn item_at(m: &Menu, y: f32) -> Option<usize> {
     let (ys, _) = layout(&m.entries);
-    m.entries.iter().enumerate().position(|(i, e)| matches!(e, Entry::Item { enabled: true, .. }) && y >= ys[i] && y < ys[i] + ITEM)
+    m.entries.iter().enumerate().position(|(i, e)| matches!(e, Entry::Item { enabled: true, .. }) && y >= ys[i] && y < ys[i] + e.height())
 }
 
 fn move_hot(m: &mut Menu, dir: i32) {
@@ -525,10 +605,56 @@ mod tests {
 
     #[test]
     fn layout_counts_items_and_separators() {
-        let e = vec![Entry::item(1, "A"), Entry::Sep, Entry::item(2, "B"), Entry::note("C")];
+        let e = vec![Entry::header("App", "Running", None), Entry::item(1, "A"), Entry::Sep, Entry::item(2, "B"), Entry::note("C")];
         let (ys, h) = layout(&e);
-        assert_eq!(ys, vec![PAD, PAD + ITEM, PAD + ITEM + SEP, PAD + ITEM + SEP + ITEM]);
-        assert_eq!(h, PAD + ITEM * 3.0 + SEP + PAD);
+        let top = PAD + HEADER;
+        assert_eq!(ys, vec![PAD, top, top + ITEM, top + ITEM + SEP, top + ITEM + SEP + ITEM]);
+        assert_eq!(h, top + ITEM * 2.0 + SEP + NOTE + PAD);
+    }
+
+    /// Draws a dock-style menu on screen and saves it as `menu.png` in `PERCH_SHOTS`.
+    #[test]
+    #[ignore = "shows a menu on screen"]
+    fn native_menu_shot() {
+        let Some(dir) = std::env::var_os("PERCH_SHOTS") else { return };
+        use crate::theme::ic;
+        let img = crate::gfx::Image::new(2, 2, [255u8, 132, 10, 255].repeat(4));
+        let entries = vec![
+            Entry::header("Visual Studio Code", "2 windows open", Some(img)),
+            Entry::Sep,
+            Entry::item(1, "main.rs — win-notch").icon('\u{E7C4}'),
+            Entry::item(2, "README.md — docs").icon('\u{E7C4}'),
+            Entry::Sep,
+            Entry::note("Recent"),
+            Entry::item(3, r"D:\Projects\win-notch").icon(ic::DOC),
+            Entry::Sep,
+            Entry::item(4, "New window").icon(ic::OPEN),
+            Entry::check(5, "Keep in dock", true).icon(ic::PIN),
+            Entry::item(6, "Open file location").icon(ic::FOLDER_OPEN),
+            Entry::Sep,
+            Entry::item(7, "Close all windows").icon(ic::CLOSE),
+            Entry::item(8, "End task").icon('\u{E733}').danger(),
+            Entry::item(9, "Empty Recycle Bin").icon(ic::DELETE).danger().enabled(false),
+        ];
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            let h = unsafe { FindWindowW(w!("IsletMenu"), w!("Perch menu")) }.unwrap_or_default();
+            let mut r = RECT::default();
+            let _ = unsafe { GetWindowRect(h, &mut r) };
+            // The third item hovered, to show the highlight.
+            let s = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(h) } as f32 / 96.0;
+            let y = ((PAD + HEADER + SEP + ITEM * 2.0 + SEP + NOTE + ITEM / 2.0) * s) as isize;
+            let _ = unsafe { PostMessageW(Some(h), WM_MOUSEMOVE, WPARAM(0), LPARAM((y << 16) | 40)) };
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let (w, hh) = (r.right - r.left + 40, r.bottom - r.top + 40);
+            if let Some(mut px) = crate::ocr::grab(r.left - 20, r.top - 20, w, hh) {
+                px.chunks_exact_mut(4).for_each(|p| p[3] = 255);
+                let _ = std::fs::write(std::path::PathBuf::from(dir).join("menu.png"), crate::sys::png_bytes(w as u32, hh as u32, &px).unwrap());
+            }
+            let _ = unsafe { PostMessageW(Some(h), WM_KEYDOWN, WPARAM(VK_ESCAPE.0 as usize), LPARAM(0)) };
+        });
+        let owner = unsafe { CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!(""), WS_POPUP, 0, 0, 0, 0, None, None, None, None) }.unwrap();
+        assert_eq!(show_at(owner, entries, POINT { x: 400, y: 200 }), 0);
     }
 
     /// The outside-click hook, fed synthetic low-level events (no real mouse): a press outside
