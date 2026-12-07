@@ -454,7 +454,7 @@ fn reg_set(key: &str, name: &str, v: RegValue) {
     }
 }
 
-fn reg_dword(key: &str, name: &str) -> Option<u32> {
+pub(crate) fn reg_dword(key: &str, name: &str) -> Option<u32> {
     let (k, n) = (HSTRING::from(key), HSTRING::from(name));
     let (mut v, mut size) = (0u32, 4u32);
     unsafe { RegGetValueW(HKEY_CURRENT_USER, &k, &n, RRF_RT_REG_DWORD, None, Some((&mut v as *mut u32).cast()), Some(&mut size)) == ERROR_SUCCESS }.then_some(v)

@@ -12,11 +12,13 @@
 //! An app reads the property when it creates its `ITaskbarList`: apps started after Perch reach
 //! it; one already running may keep talking to Explorer until restarted.
 //!
-//! ponytail: overlay icons (`SetOverlayIcon`, Slack's red dot) are answered but not shown; Perch's
-//! notification badges cover most of them. Add a copied-HICON store here if they're missed.
+//! Overlay icons (`SetOverlayIcon`: Slack's or Teams' red dot, an unread count) come the same
+//! way and show at the foot of the icon, as on the taskbar.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
+use std::time::Instant;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows::core::{w, BOOL, PCWSTR};
@@ -28,6 +30,9 @@ const PROPERTY: PCWSTR = w!("TaskbandHWND");
 /// The class of the window that takes the calls, so the watchdog can tell a property left behind
 /// by a Perch that died.
 const WINDOW_CLASS: PCWSTR = w!("PerchTaskband");
+/// `ITaskbarList3::SetOverlayIcon`: the button's window in `wParam`, the icon in `lParam` (null
+/// removes it). The app may destroy the icon once the message returns: it is copied at once.
+const SET_OVERLAY_ICON: u32 = WM_USER + 79;
 /// `ITaskbarList3::SetProgressValue`: the button's window in `wParam`, how much is done in
 /// `lParam`, scaled to `0..=0xFFFF` whatever the app's own total.
 const SET_PROGRESS_VALUE: u32 = WM_USER + 64;
@@ -86,6 +91,34 @@ thread_local! {
     /// Our window while it holds the property, and each app window's bar.
     static WINDOW: RefCell<Option<HWND>> = const { RefCell::new(None) };
     static BARS: RefCell<HashMap<isize, Progress>> = RefCell::new(HashMap::new());
+    static OVERLAYS: RefCell<HashMap<isize, Rc<crate::gfx::Image>>> = RefCell::new(HashMap::new());
+}
+
+/// The overlay icon of the first of `windows` that has one.
+pub fn overlay_of(windows: &[HWND]) -> Option<Rc<crate::gfx::Image>> {
+    OVERLAYS.with(|o| {
+        let o = o.borrow();
+        windows.iter().find_map(|h| o.get(&(h.0 as isize)).cloned())
+    })
+}
+
+/// Some app shows a busy bar with no fraction: the docks keep drawing to move it.
+pub fn animating() -> bool {
+    BARS.with(|b| b.borrow().values().any(|p| p.state == State::Indeterminate))
+}
+
+/// Where a busy bar's moving part is (0..=1, back and forth once a second and a half).
+pub fn sweep() -> f32 {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let t = START.get_or_init(Instant::now).elapsed().as_secs_f32() / 1.5;
+    let x = t.fract() * 2.0;
+    if x > 1.0 { 2.0 - x } else { x }
+}
+
+fn changed() {
+    if !PAINT_PENDING.swap(true, Ordering::Relaxed) {
+        crate::sys::post_raw(WM_DOCK_PROGRESS, 0, 0);
+    }
 }
 
 /// The bar of the first of `windows` that has one.
@@ -138,11 +171,21 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                 None => b.remove(&k),
             };
         });
-        if !PAINT_PENDING.swap(true, Ordering::Relaxed) {
-            crate::sys::post_raw(WM_DOCK_PROGRESS, 0, 0);
-        }
+        changed();
     };
     match msg {
+        SET_OVERLAY_ICON => {
+            // Copied now: the app may destroy its icon once this returns.
+            let img = (lp.0 != 0).then(|| crate::sys::icon_pixels(windows::Win32::UI::WindowsAndMessaging::HICON(lp.0 as *mut _), 64)).flatten();
+            OVERLAYS.with(|o| {
+                let mut o = o.borrow_mut();
+                match img {
+                    Some((w, h, px)) => o.insert(wp.0 as isize, Rc::new(crate::gfx::Image::new(w, h, px))),
+                    None => o.remove(&(wp.0 as isize)),
+                };
+            });
+            changed();
+        }
         SET_PROGRESS_VALUE => set(&|c| Some(Progress::with_value(c, lp.0))),
         SET_PROGRESS_STATE => set(&|c| Progress::with_state(c, lp.0)),
         m if CALLS.contains(&m) => {}
@@ -178,7 +221,7 @@ pub fn claim() {
 /// Gives the calls back to Explorer and forgets every bar.
 pub fn release() {
     let Some(h) = WINDOW.with(|w| w.borrow_mut().take()) else { return };
-    let had = BARS.with(|b| std::mem::take(&mut *b.borrow_mut())).len();
+    let had = BARS.with(|b| std::mem::take(&mut *b.borrow_mut())).len() + OVERLAYS.with(|o| std::mem::take(&mut *o.borrow_mut())).len();
     if let Some(tray) = tray() {
         if unsafe { GetPropW(tray, PROPERTY) }.0 == h.0 {
             give_back(tray);
@@ -272,6 +315,17 @@ mod tests {
             let _ = list.SetProgressState(app, TBPF_NOPROGRESS);
             pump();
             let gone = progress_of(&[app]).is_none();
+            // As Slack does: an unread dot, then none.
+            let icon = LoadIconW(None, IDI_INFORMATION).expect("icon");
+            let _ = list.SetOverlayIcon(app, icon, w!("3 unread"));
+            pump();
+            let dot = overlay_of(&[app]).map(|i| (i.w, i.h));
+            let _ = list.SetOverlayIcon(app, HICON::default(), None);
+            pump();
+            let undotted = overlay_of(&[app]).is_none();
+            let _ = list.SetProgressState(app, windows::Win32::UI::Shell::TBPF_INDETERMINATE);
+            pump();
+            let busy = animating();
             // Always given back before anything is checked.
             release();
             let after = GetPropW(tray, PROPERTY);
@@ -280,6 +334,10 @@ mod tests {
             assert!((got.fraction - 0.3).abs() < 0.01);
             assert_eq!(paused.map(|p| p.state), Some(State::Paused));
             assert!(gone, "a removed bar goes");
+            assert!(dot.is_some_and(|(w, h)| w > 0 && h > 0), "the overlay icon reached us");
+            assert!(undotted, "a removed overlay goes");
+            assert!(busy, "a busy bar keeps the dock drawing");
+            assert!(!animating() && overlay_of(&[app]).is_none(), "released: nothing left over");
             assert_eq!(after.0, before.0, "Explorer has its calls back");
         }
     }

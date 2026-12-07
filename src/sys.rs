@@ -361,6 +361,16 @@ fn thumb_flags(path: &str, size: i32, flags: SIIGBF) -> Option<(u32, u32, Vec<u8
     }
 }
 
+/// An icon's pixels (premultiplied BGRA), at most `max` px a side: a copy, so the caller may
+/// destroy the icon after.
+pub fn icon_pixels(icon: HICON, max: u32) -> Option<(u32, u32, Vec<u8>)> {
+    let f = wic()?;
+    unsafe {
+        let bmp = f.CreateBitmapFromHICON(icon).ok()?;
+        wic_pixels(&f, &bmp.cast().ok()?, max)
+    }
+}
+
 /// Dominant, slightly saturated color of an image, for tinting UI.
 pub fn accent(px: &[u8]) -> [f32; 3] {
     let (mut r, mut g, mut b, mut wsum) = (0f32, 0f32, 0f32, 0f32);
@@ -903,8 +913,13 @@ pub fn covers(mon: HMONITOR, fg: HWND, me: HWND, area: RECT) -> bool {
         if DwmGetWindowAttribute(fg, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut RECT as *mut _, std::mem::size_of::<RECT>() as u32).is_err() && GetWindowRect(fg, &mut r).is_err() {
             return false;
         }
-        r.left < area.right && r.right > area.left && r.top < area.bottom && r.bottom > area.top
+        overlaps(r, area)
     }
+}
+
+/// Two rectangles share some area (touching edges don't count).
+pub fn overlaps(a: RECT, b: RECT) -> bool {
+    a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
 }
 
 pub fn fullscreen_on(mon: HMONITOR, me: HWND) -> bool {

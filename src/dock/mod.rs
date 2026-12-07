@@ -535,6 +535,10 @@ pub struct Docks {
     flights: Vec<flight::Flight>,
     /// Alt+Tab is open: a hidden dock is up to show the open apps until it closes.
     switching: bool,
+    /// The selection Alt+Tab is on, worked out from the keys (see `Follow`).
+    follow: Option<Follow>,
+    /// The last app window in front that wasn't the switcher.
+    last_front: HWND,
 }
 
 impl Dock {
@@ -630,13 +634,15 @@ impl Dock {
     }
 
     fn needs_frame(&self) -> bool {
-        self.dirty || !self.intensity.settled() || !self.pm.settled() || !self.reveal.settled() || !self.label.settled() || self.fx.values().any(|f| !f.settled()) || !self.poofs.is_empty()
+        // An app's busy bar sweeps while the dock shows.
+        let busy = self.reveal.value > 0.02 && taskband::animating() && self.slots.iter().any(|s| taskband::progress_of(&s.windows).is_some_and(|p| p.state == taskband::State::Indeterminate));
+        busy || self.dirty || !self.intensity.settled() || !self.pm.settled() || !self.reveal.settled() || !self.label.settled() || self.fx.values().any(|f| !f.settled()) || !self.poofs.is_empty()
     }
 }
 
 impl Docks {
     fn new() -> Self {
-        Self { wins: Vec::new(), running: Vec::new(), ids: HashMap::new(), order: Vec::new(), expanded: HashMap::new(), attention: HashSet::new(), bin_full: None, user_hidden: false, focus: None, shellhook: 0, job: None, tk: theme::APPLE, pack: None, preview: None, jump: Vec::new(), flights: Vec::new(), switching: false }
+        Self { wins: Vec::new(), running: Vec::new(), ids: HashMap::new(), order: Vec::new(), expanded: HashMap::new(), attention: HashSet::new(), bin_full: None, user_hidden: false, focus: None, shellhook: 0, job: None, tk: theme::APPLE, pack: None, preview: None, jump: Vec::new(), flights: Vec::new(), switching: false, follow: None, last_front: HWND::default() }
     }
 
     fn win_of(&self, hwnd: HWND) -> Option<usize> {
@@ -2479,6 +2485,12 @@ fn focus_enter(a: &mut App, wi: usize) {
 
 /// Point the wave and the label at the focused tile.
 fn focus_show(a: &mut App, wi: usize, key: &str) {
+    point_at(a, wi, key);
+    uia::focus_changed(a, wi, key);
+}
+
+/// The wave and the label on tile `key`, as if the pointer rested on it.
+fn point_at(a: &mut App, wi: usize, key: &str) {
     let cfg = a.store.dock.clone();
     let Some(d) = a.dock.as_mut().and_then(|ds| ds.wins.get_mut(wi)) else { return };
     if let Some(i) = d.slots.iter().position(|s| s.key == key) {
@@ -2493,7 +2505,6 @@ fn focus_show(a: &mut App, wi: usize, key: &str) {
     d.hot = Some(key.to_string());
     d.label.to(1.0, sp(0.12, 0.0));
     d.dirty = true;
-    uia::focus_changed(a, wi, key);
 }
 
 pub fn focus_leave(a: &mut App) {
@@ -3124,6 +3135,142 @@ fn menu_cmd(a: &mut App, wi: usize, key: &str, cmd: u32) -> bool {
 /// With the notch's full-screen check: hide a dock while a full-screen app runs on its display.
 /// The dock stays out of the way: always (auto-hide), on request (the hotkey), or while the app
 /// in front is maximized on its display.
+/// Which window Alt+Tab has selected. Windows 11's switcher tells no one (no accessible focus or
+/// selection), so, as Muelle does, it is worked out the way the switcher moves: it lists windows
+/// from the most recently used, starts on the second (the last with Alt+Shift+Tab, the first when
+/// opened from the desktop), and each Tab moves one on, Shift+Tab one back.
+#[derive(Clone, Debug, PartialEq)]
+struct Follow {
+    order: Vec<HWND>,
+    index: usize,
+    /// The Tab that opened the switcher is still down: not a new press.
+    tab_down: bool,
+}
+
+impl Follow {
+    fn start(order: Vec<HWND>, shift: bool, from_listed: bool) -> Option<Self> {
+        if order.len() < 2 {
+            return None;
+        }
+        let index = if shift { order.len() - 1 } else if from_listed { 1 } else { 0 };
+        Some(Self { order, index, tab_down: true })
+    }
+
+    /// One poll: `alive[i]` whether `order[i]` is still listed (the switcher can close windows),
+    /// and the Tab and Shift keys. `None` once the selection can't be followed any more.
+    fn step(&mut self, alive: &[bool], tab: bool, shift: bool, lost: bool) -> Option<()> {
+        if lost {
+            return None;
+        }
+        // A window closed from the switcher leaves the list; the selection keeps its place.
+        let left = alive.iter().filter(|a| **a).count();
+        if left == 0 {
+            return None;
+        }
+        let closed_before = alive[..self.index.min(alive.len())].iter().filter(|a| !**a).count();
+        let mut i = 0;
+        self.order.retain(|_| {
+            i += 1;
+            alive[i - 1]
+        });
+        self.index = (self.index - closed_before).min(left - 1);
+        let pressed = tab && !self.tab_down;
+        self.tab_down = tab;
+        if pressed {
+            let n = self.order.len();
+            self.index = if shift { (self.index + n - 1) % n } else { (self.index + 1) % n };
+        }
+        Some(())
+    }
+
+    fn selected(&self) -> HWND {
+        self.order[self.index]
+    }
+}
+
+/// Alt+Tab lists more than this desktop's windows (Edge tabs, other desktops): its order can't be
+/// worked out from the windows alone.
+fn alt_tab_lists_more(edge_open: bool) -> bool {
+    const ADVANCED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
+    // Absent means the default: three Edge tabs, this desktop only.
+    let tabs = crate::setup::reg_dword(ADVANCED, "MultiTaskingAltTabFilter").unwrap_or(2) != 3;
+    let all_desktops = crate::setup::reg_dword(ADVANCED, "VirtualDesktopAltTabFilter").unwrap_or(1) == 0;
+    (tabs && edge_open) || all_desktops
+}
+
+/// Starts following the switcher's selection (`switcher` just saw it open).
+fn follow_start(a: &mut App) {
+    let key = |k: VIRTUAL_KEY| unsafe { GetAsyncKeyState(k.0 as i32) < 0 };
+    let Some(ds) = a.dock.as_mut() else { return };
+    ds.follow = None;
+    if !key(VK_MENU) || key(VK_LWIN) || key(VK_RWIN) {
+        return;
+    }
+    // EnumWindows order: topmost first, which is the order of last use.
+    let order: Vec<HWND> = apps::app_windows(&mut ds.ids).into_iter().map(|w| w.hwnd).collect();
+    let edge = ds.running.iter().any(|w| w.exe.ends_with("\\msedge.exe"));
+    if alt_tab_lists_more(edge) {
+        return;
+    }
+    let from_listed = order.first() == Some(&ds.last_front);
+    ds.follow = Follow::start(order, key(VK_SHIFT), from_listed);
+    follow_point(a);
+}
+
+/// One poll of the switcher's selection while it is open.
+fn follow_poll(a: &mut App) {
+    let key = |k: VIRTUAL_KEY| unsafe { GetAsyncKeyState(k.0 as i32) < 0 };
+    let Some(f) = a.dock.as_mut().and_then(|ds| ds.follow.as_mut()) else { return };
+    // Arrows and Home/End move the selection in ways that can't be followed: the highlight goes
+    // rather than point at the wrong app.
+    let lost = [VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN, VK_HOME, VK_END].into_iter().any(key);
+    let alive: Vec<bool> = f.order.iter().map(|h| unsafe { IsWindow(Some(*h)).as_bool() && IsWindowVisible(*h).as_bool() }).collect();
+    let before = f.selected();
+    if f.step(&alive, key(VK_TAB), key(VK_SHIFT), lost).is_none() {
+        follow_stop(a);
+    } else if f.selected() != before {
+        follow_point(a);
+    }
+}
+
+/// Magnifies the dock icon of the selected window, as if the pointer rested on it, with its name.
+fn follow_point(a: &mut App) {
+    let Some(ds) = a.dock.as_ref() else { return };
+    let Some(sel) = ds.follow.as_ref().map(Follow::selected) else { return };
+    let mon = unsafe { MonitorFromWindow(sel, MONITOR_DEFAULTTONEAREST) };
+    let at = ds.wins.iter().enumerate().filter(|(_, d)| d.mon == mon).chain(ds.wins.iter().enumerate()).find_map(|(wi, d)| {
+        let s = d.slots.iter().find(|s| !s.leaving && (s.windows.contains(&sel)))?;
+        Some((wi, s.key.clone(), d.tracking))
+    });
+    match at {
+        // The pointer on the dock wins.
+        Some((_, _, true)) => {}
+        Some((wi, key, false)) => point_at(a, wi, &key),
+        None => follow_unpoint(a),
+    }
+}
+
+fn follow_stop(a: &mut App) {
+    if let Some(ds) = a.dock.as_mut() {
+        ds.follow = None;
+    }
+    follow_unpoint(a);
+}
+
+fn follow_unpoint(a: &mut App) {
+    let cfg = a.store.dock.clone();
+    let Some(ds) = a.dock.as_mut() else { return };
+    if ds.focus.is_some() {
+        return;
+    }
+    for d in ds.wins.iter_mut().filter(|d| !d.tracking && d.hot.is_some()) {
+        d.intensity.to(0.0, shrink(&cfg));
+        d.hot = None;
+        d.label.to(0.0, sp(0.12, 0.0));
+        d.dirty = true;
+    }
+}
+
 /// Windows' Alt+Tab switcher (or Task View, which shares its window).
 fn is_task_switcher(h: HWND) -> bool {
     let mut buf = [0u16; 64];
@@ -3143,8 +3290,11 @@ fn switcher(a: &mut App) {
     if open == ds.switching {
         if open {
             if let Some(d) = ds.wins.first() {
-                unsafe { SetTimer(Some(d.hwnd), T_SWITCH, 120, None) };
+                unsafe { SetTimer(Some(d.hwnd), T_SWITCH, 40, None) };
             }
+            follow_poll(a);
+        } else if !is_task_switcher(fg) && !fg.is_invalid() {
+            ds.last_front = fg;
         }
         return;
     }
@@ -3162,7 +3312,13 @@ fn switcher(a: &mut App) {
         }
     }
     if let (true, Some(d)) = (open, ds.wins.first()) {
-        unsafe { SetTimer(Some(d.hwnd), T_SWITCH, 120, None) };
+        // Often enough to catch every Tab press.
+        unsafe { SetTimer(Some(d.hwnd), T_SWITCH, 40, None) };
+    }
+    if open {
+        follow_start(a);
+    } else {
+        follow_stop(a);
     }
 }
 
@@ -3361,10 +3517,71 @@ mod tests {
     }
 
     #[test]
+    fn covered_means_sharing_area_with_the_shelf() {
+        let r = |l, t, rr, b| RECT { left: l, top: t, right: rr, bottom: b };
+        let shelf = r(600, 1000, 1300, 1080);
+        assert!(crate::sys::overlaps(r(0, 0, 1920, 1020), shelf), "a tall window reaching over it");
+        assert!(!crate::sys::overlaps(r(0, 0, 1920, 1000), shelf), "one ending right above it");
+        assert!(!crate::sys::overlaps(r(1300, 0, 1920, 1080), shelf), "one beside it");
+    }
+
+    /// End task on a window of a process this test starts: the process ends.
+    #[test]
+    #[ignore = "starts PowerShell with an off-screen form for a few seconds"]
+    fn native_end_task_ends_the_apps_process() {
+        let title = format!("Perch end task test {}", std::process::id());
+        let script = format!("Add-Type -AssemblyName System.Windows.Forms; $f = New-Object Windows.Forms.Form; $f.Text = '{title}'; $f.StartPosition = 'Manual'; $f.Location = New-Object Drawing.Point(-3000, -3000); $f.ShowInTaskbar = $false; [void]$f.ShowDialog()");
+        let mut child = std::process::Command::new("powershell").args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script]).spawn().expect("powershell");
+        let wide: Vec<u16> = title.encode_utf16().chain([0]).collect();
+        let t = Instant::now();
+        let h = loop {
+            if let Ok(h) = unsafe { FindWindowW(None, windows::core::PCWSTR(wide.as_ptr())) } {
+                break h;
+            }
+            assert!(t.elapsed() < std::time::Duration::from_secs(20), "the form appears");
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        };
+        end_task(&[h]);
+        let t = Instant::now();
+        while child.try_wait().expect("status").is_none() {
+            assert!(t.elapsed() < std::time::Duration::from_secs(5), "the process ends");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        // An app window of Perch itself (here, the test) is never ended.
+        end_task(&[HWND::default()]);
+    }
+
+    #[test]
     fn end_task_spares_shared_hosts() {
         assert!(shared_host(r"C:\Windows\System32\ApplicationFrameHost.exe"));
         assert!(shared_host("c:/windows/explorer.exe"));
         assert!(!shared_host(r"C:\Program Files\App\app.exe"));
+    }
+
+    #[test]
+    fn alt_tab_selection_is_followed_from_the_keys() {
+        let w = |n: isize| HWND(n as _);
+        assert!(Follow::start(vec![w(1)], false, true).is_none(), "one window: nothing to follow");
+        let mut f = Follow::start(vec![w(1), w(2), w(3)], false, true).unwrap();
+        assert_eq!(f.selected(), w(2), "starts on the second");
+        assert_eq!(Follow::start(vec![w(1), w(2), w(3)], true, true).unwrap().selected(), w(3), "Shift: the last");
+        assert_eq!(Follow::start(vec![w(1), w(2)], false, false).unwrap().selected(), w(1), "from the desktop: the first");
+        let all = [true; 3];
+        f.step(&all, true, false, false).unwrap();
+        assert_eq!(f.selected(), w(2), "the Tab that opened it is still down");
+        f.step(&all, false, false, false).unwrap();
+        f.step(&all, true, false, false).unwrap();
+        assert_eq!(f.selected(), w(3), "Tab moves on");
+        f.step(&all, false, false, false).unwrap();
+        f.step(&all, true, false, false).unwrap();
+        assert_eq!(f.selected(), w(1), "and wraps");
+        f.step(&all, false, true, false).unwrap();
+        f.step(&all, true, true, false).unwrap();
+        assert_eq!(f.selected(), w(3), "Shift+Tab moves back");
+        f.step(&[true, false, true], true, false, false).unwrap();
+        assert_eq!((f.order.len(), f.selected()), (2, w(3)), "a closed window leaves; the selection keeps its place");
+        assert!(f.step(&[true, true], false, false, true).is_none(), "an arrow key loses it");
+        assert!(f.step(&[false, false], false, false, false).is_none());
     }
 
     #[test]
