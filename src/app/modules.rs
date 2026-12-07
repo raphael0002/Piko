@@ -717,6 +717,7 @@ impl App {
                 self.apps_at = Some(Instant::now());
                 self.request_icons();
                 crate::dock::rebuild(self); // names for pinned apps
+                crate::dock::apps_listed(self);
             }
             sys::WM_APP_SYS => {
                 let s = *unsafe { take::<crate::sysmon::Sample>(lp) };

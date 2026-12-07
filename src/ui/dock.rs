@@ -429,12 +429,18 @@ fn live_tile(d: &Dock, kind: u8, r: [f32; 4], op: f32) {
     let white = hex(0xFFFFFF, op);
     let ink = hex(0x1D1D1F, op);
     if kind == 3 {
-        // The Start button: a dark rounded tile with a four-pane window in blue.
+        // The Start button: Windows 11's logo, four panes under one light-to-deep blue gradient,
+        // on a dark rounded tile.
         g.fill_rrect(r[0], r[1], side, side, side * 0.22, hex(0x1C1C1E, op));
-        let (pane, gap) = (side * 0.2, side * 0.035);
-        let (x0, y0) = (r[0] + side / 2.0 - pane - gap / 2.0, r[1] + side / 2.0 - pane - gap / 2.0);
+        let (pane, gap) = (side * 0.235, side * 0.022);
+        let logo = pane * 2.0 + gap;
+        let (x0, y0) = (r[0] + (side - logo) / 2.0, r[1] + (side - logo) / 2.0);
+        let (from, to) = (crate::gfx::v2(x0, y0), crate::gfx::v2(x0 + logo, y0 + logo));
+        let stops = [(0.0, hex(0x7AD8FF, op)), (0.5, hex(0x2A9DF4, op)), (1.0, hex(0x0063C6, op))];
         for (dx, dy) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
-            g.fill_rrect(x0 + dx * (pane + gap), y0 + dy * (pane + gap), pane, pane, side * 0.02, [BLUE[0], BLUE[1], BLUE[2], op]);
+            if let Some(p) = super::rrect_path(g, 1.0, x0 + dx * (pane + gap), y0 + dy * (pane + gap), pane, pane, pane * 0.07) {
+                g.fill_gradient(&p, from, to, &stops);
+            }
         }
         return;
     }

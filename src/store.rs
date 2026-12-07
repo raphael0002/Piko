@@ -565,6 +565,10 @@ pub struct DockCfg {
     /// were added once; removing them afterwards sticks.
     #[serde(default)]
     pub essentials: bool,
+    /// The Mac dock's apps (Brave as the browser, Mail, Calendar, Photos, Notes...) were added
+    /// once, those installed; removing them afterwards sticks.
+    #[serde(default)]
+    pub mac_apps: bool,
     pub recent: Vec<String>,
 }
 
@@ -642,6 +646,7 @@ impl Default for DockCfg {
             muelle_look: false,
             muelle_rev: 0,
             essentials: true, // new docks get them from `seed`; older files lack the field
+            mac_apps: false, // added once Start's list is in
             recent: Vec::new(),
         };
         c.use_muelle_look();

@@ -810,6 +810,7 @@ pub fn sync(a: &mut App) {
         add_essentials(&mut a.store.dock, in_apps_folder);
         a.store.save();
     }
+    apps_listed(a);
     let dl = if a.store.dock.show_downloads && a.store.dock.downloads_item.is_none() { downloads_dir() } else { None };
     if reconcile_downloads(&mut a.store.dock, dl) {
         a.store.save();
@@ -968,9 +969,10 @@ fn create() -> Option<Dock> {
 /// First run: the apps pinned to the taskbar (else a few Windows basics), then the Recycle Bin.
 fn seed(cfg: &mut DockCfg) {
     cfg.seeded = true;
-    let mut ids = taskbar_pins();
+    // Brave is the browser: other browsers pinned to the taskbar stay off the dock.
+    let mut ids: Vec<String> = taskbar_pins().into_iter().filter(|id| !other_browser(id)).collect();
     if ids.len() < 3 {
-        for id in ["Microsoft.Windows.Explorer", "MSEdge", "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel", "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App", "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"] {
+        for id in ["Microsoft.Windows.Explorer", "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel", "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App", "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"] {
             if !ids.iter().any(|i| i.eq_ignore_ascii_case(id)) && in_apps_folder(id) {
                 ids.push(id.to_string());
             }
@@ -984,6 +986,65 @@ fn seed(cfg: &mut DockCfg) {
     cfg.add(at, DockKind::Separator);
     cfg.add(at + 1, DockKind::RecycleBin);
     add_essentials(cfg, in_apps_folder);
+}
+
+/// Start's list of apps is in: the Mac dock's apps are added, once. Only apps it lists count as
+/// installed (an app's id can resolve in the Apps folder while Start hides it).
+pub fn apps_listed(a: &mut App) {
+    if a.store.dock.on && !a.store.dock.mac_apps && !a.apps.is_empty() {
+        let listed: HashSet<String> = a.apps.iter().map(|e| e.id.to_lowercase()).collect();
+        add_mac_apps(&mut a.store.dock, |id| listed.contains(&id.to_lowercase()));
+        a.store.save();
+        rebuild(a);
+    }
+}
+
+/// Edge, Chrome, Firefox, Opera, Vivaldi: browsers other than Brave.
+fn other_browser(id: &str) -> bool {
+    let id = id.to_lowercase();
+    ["msedge", "chrome", "firefox", "opera", "vivaldi"].iter().any(|b| id.contains(b))
+}
+
+/// The Mac dock's apps, as Windows has them, each the first of its candidates installed: Brave
+/// (Safari) after File Explorer; Mail, Calendar, Photos, Messages, Notes, Reminders and Music
+/// before Settings. Once; anything already on the dock stays where it is.
+fn add_mac_apps(cfg: &mut DockCfg, installed: impl Fn(&str) -> bool) {
+    cfg.mac_apps = true;
+    let has = |cfg: &DockCfg, id: &str| cfg.items.iter().any(|i| matches!(&i.kind, DockKind::App { app } if apps::match_key(app) == apps::match_key(id)));
+    if !has(cfg, "Brave") && installed("Brave") {
+        let at = cfg.items.iter().position(|i| matches!(&i.kind, DockKind::App { app } if app == EXPLORER || app == START)).map_or(0, |p| p + 1);
+        let at = cfg.items.iter().position(|i| matches!(&i.kind, DockKind::App { app } if app == EXPLORER)).map_or(at, |p| p + 1);
+        cfg.add(at, DockKind::App { app: "Brave".into() });
+    }
+    const MAC: &[&[&str]] = &[
+        // Mail
+        &["Microsoft.OutlookForWindows_8wekyb3d8bbwe!Microsoft.OutlookforWindows", "Microsoft.Office.OUTLOOK.EXE.15"],
+        // Calendar
+        &["Microsoft.M365Companions_8wekyb3d8bbwe!Calendar"],
+        // Photos
+        &["Microsoft.Windows.Photos_8wekyb3d8bbwe!App", "Microsoft.OneDrive.Photos_8wekyb3d8bbwe!OneDrive.App"],
+        // Messages
+        &["Microsoft.YourPhone_8wekyb3d8bbwe!App"],
+        // Notes
+        &["Microsoft.MicrosoftStickyNotes_8wekyb3d8bbwe!App", "Microsoft.Office.OneNote.MemoryPreview", "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"],
+        // Reminders
+        &["Microsoft.Todos_8wekyb3d8bbwe!App"],
+        // Music
+        &["Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic"],
+    ];
+    for kind in MAC {
+        if kind.iter().any(|id| has(cfg, id)) {
+            continue;
+        }
+        let Some(id) = kind.iter().find(|id| installed(id)) else { continue };
+        let at = cfg
+            .items
+            .iter()
+            .position(|i| matches!(&i.kind, DockKind::App { app } if app == SETTINGS_APP || app == STORE_APP))
+            .or_else(|| cfg.items.iter().rposition(|i| matches!(i.kind, DockKind::App { .. } | DockKind::Group { .. })).map(|p| p + 1))
+            .unwrap_or(0);
+        cfg.add(at, DockKind::App { app: id.to_string() });
+    }
 }
 
 /// File Explorer, Settings and the Microsoft Store: the Finder, System Settings and App Store of
@@ -3024,7 +3085,7 @@ pub fn click(a: &mut App, wi: usize, key: &str, new: bool, locate: bool, others:
     }
     let Some(app) = s.app.clone() else { return };
     if app == START {
-        open_start();
+        open_start(ds.wins[wi].mon);
         return;
     }
     if locate {
@@ -3092,11 +3153,88 @@ fn front_window() -> HWND {
 
 /// Opens the Start menu the way the taskbar's own button does: a message to the taskbar window,
 /// no simulated key press.
-fn open_start() {
+/// Opens Start on display `mon`: through that display's taskbar if Windows shows one there, and
+/// `place_start` moves it there otherwise.
+fn open_start(mon: HMONITOR) {
+    START_MON.set(Some((mon.0 as isize, Instant::now())));
     unsafe {
-        if let Ok(tray) = FindWindowW(windows::core::w!("Shell_TrayWnd"), None) {
-            let _ = PostMessageW(Some(tray), WM_SYSCOMMAND, WPARAM(SC_TASKLIST as usize), LPARAM(0));
+        let mut tray = FindWindowW(w!("Shell_TrayWnd"), None).ok();
+        let mut next = None;
+        while let Ok(t) = FindWindowExW(None, next, w!("Shell_SecondaryTrayWnd"), None) {
+            if MonitorFromWindow(t, MONITOR_DEFAULTTONEAREST) == mon {
+                tray = Some(t);
+            }
+            next = Some(t);
         }
+        if let Some(t) = tray {
+            // Sent: a posted one is ignored unless Explorer's taskbar has the input.
+            let _ = SendMessageTimeoutW(t, WM_SYSCOMMAND, WPARAM(SC_TASKLIST as usize), LPARAM(0), SMTO_ABORTIFHUNG, 500, None);
+        }
+    }
+}
+
+thread_local! {
+    /// The display Start was last opened for from a dock, and when.
+    static START_MON: std::cell::Cell<Option<(isize, Instant)>> = const { std::cell::Cell::new(None) };
+    static START_HOOK: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+}
+
+/// Start and Search (shown when typing in Start) open just above the taskbar, which the dock
+/// replaces: once Windows shows them, they are moved up to sit just above the dock's shelf, on
+/// the display Start was opened for from a dock (else where it opened).
+unsafe extern "system" fn start_event(_: HWINEVENTHOOK, _: u32, hwnd: HWND, id_object: i32, _: i32, _: u32, _: u32) {
+    if id_object != OBJID_WINDOW.0 {
+        return;
+    }
+    let mut class = [0u16; 32];
+    let n = unsafe { GetClassNameW(hwnd, &mut class) } as usize;
+    if String::from_utf16_lossy(&class[..n]) != "Windows.UI.Core.CoreWindow" {
+        return;
+    }
+    let mut title = [0u16; 16];
+    let n = unsafe { GetWindowTextW(hwnd, &mut title) } as usize;
+    let start = match String::from_utf16_lossy(&title[..n]).as_str() {
+        "Start" => true,
+        "Search" => false,
+        _ => return,
+    };
+    crate::with_app_pub(|a| place_start(a, hwnd, start));
+}
+
+fn place_start(a: &mut App, h: HWND, start: bool) {
+    let Some(ds) = a.dock.as_ref() else { return };
+    let mut r = RECT::default();
+    if unsafe { GetWindowRect(h, &mut r) }.is_err() {
+        return;
+    }
+    let here = unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) };
+    let asked = START_MON.get().filter(|(_, at)| at.elapsed() < std::time::Duration::from_secs(2)).map(|(m, _)| HMONITOR(m as *mut _));
+    let mon = if start { asked.unwrap_or(here) } else { here };
+    let Some(d) = ds.wins.iter().find(|d| d.mon == mon && d.edge == 0 && d.reveal.target > 0.5) else { return };
+    let Some(m) = flight::monitor_rect(mon) else { return };
+    let shelf = d.shelf_screen();
+    // Start's window reaches down to the work area's bottom, its panel a margin above that:
+    // its bottom at the shelf's top puts that margin between them.
+    let (x, w, h_) = if mon == here { (r.left, r.right - r.left, r.bottom - r.top) } else { (m.left, m.right - m.left, shelf.top - m.top) };
+    let y = shelf.top - h_;
+    if (x, y, w, h_) != (r.left, r.top, r.right - r.left, r.bottom - r.top) {
+        unsafe {
+            let _ = SetWindowPos(h, None, x, y, w, h_, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+}
+
+/// Watches for Start and Search showing (`start_event`), while the dock is on.
+fn start_hook(on: bool) {
+    let h = START_HOOK.get();
+    if on && h == 0 {
+        let hook = unsafe { SetWinEventHook(EVENT_OBJECT_UNCLOAKED, EVENT_OBJECT_UNCLOAKED, None, Some(start_event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS) };
+        START_HOOK.set(hook.0 as isize);
+    } else if !on && h != 0 {
+        unsafe {
+            let _ = UnhookWinEvent(HWINEVENTHOOK(h as *mut _));
+        }
+        START_HOOK.set(0);
     }
 }
 
@@ -3926,6 +4064,7 @@ fn dodge_hooks(on: bool, fg: HWND) {
         }
     };
     let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
+    start_hook(on);
     if !on {
         unhook(min);
         loc.into_iter().for_each(unhook);
@@ -4087,6 +4226,24 @@ otes.txt".into() }, DockKind::Separator, DockKind::RecycleBin]);
         add_essentials(&mut d, |id| id != STORE_APP);
         let kinds: Vec<DockKind> = d.items.iter().map(|i| i.kind.clone()).collect();
         assert_eq!(kinds, vec![app(START), app("microsoft.windows.explorer"), app(SETTINGS_APP), DockKind::RecycleBin]);
+    }
+
+    #[test]
+    fn mac_apps_go_in_once_installed_with_brave_as_the_browser() {
+        let app = |a: &str| DockKind::App { app: a.into() };
+        let mut c = DockCfg { items: Vec::new(), ..DockCfg::default() };
+        for (i, a) in [START, EXPLORER, "Code", SETTINGS_APP, STORE_APP].iter().enumerate() {
+            c.add(i, app(a));
+        }
+        let have = ["Brave", "Microsoft.Office.OUTLOOK.EXE.15", "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"];
+        add_mac_apps(&mut c, |id| have.contains(&id));
+        let kinds: Vec<DockKind> = c.items.iter().map(|i| i.kind.clone()).collect();
+        assert_eq!(kinds, vec![app(START), app(EXPLORER), app("Brave"), app("Code"), app(have[1]), app(have[2]), app(SETTINGS_APP), app(STORE_APP)]);
+        assert!(c.mac_apps);
+        // Again: nothing more.
+        add_mac_apps(&mut c, |id| have.contains(&id));
+        assert_eq!(c.items.len(), kinds.len());
+        assert!(other_browser("MSEdge") && other_browser(r"C:\Program Files\Google\Chrome\Application\chrome.exe") && !other_browser("Brave"));
     }
 
     #[test]
@@ -4349,6 +4506,7 @@ otes.txt".into() }, DockKind::Separator, DockKind::RecycleBin]);
             for (i, p) in [r"C:\Windows\explorer.exe", r"C:\Windows\notepad.exe", r"C:\Windows\regedit.exe", r"C:\Windows\System32\calc.exe", r"C:\Windows\System32\mspaint.exe"].iter().enumerate() {
                 cfg.add(i, DockKind::File { path: p.to_string() });
             }
+            cfg.add(0, DockKind::App { app: START.into() });
             let n = cfg.items.len();
             cfg.add(n, DockKind::Separator);
             cfg.add(n + 1, DockKind::RecycleBin);
