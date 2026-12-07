@@ -332,6 +332,8 @@ pub fn calm(windows: &[HWND]) -> bool {
 /// Gives one window its transitions back (it is restored without the genie).
 pub fn uncalm(h: HWND) {
     let k = h.0 as isize;
+    // Its own animations would show its copy behind it.
+    let _ = FACE.try_with(|f| f.try_borrow_mut().map(|mut f| f.take_if(|f| f.hwnd == k)));
     if let Ok(mut calmed) = CALMED.lock() {
         if let Some(i) = calmed.iter().position(|&c| c == k) {
             calmed.swap_remove(i);
@@ -847,15 +849,15 @@ fn foreground() -> HWND {
 // A calmed window has lost Windows' close animation, and once it is hidden there is nothing left
 // of it to animate. So the window in front is copied now and then (when it comes to the front,
 // on a mouse press — it may be on the close button —, after a move, and every few seconds if the
-// user did something), each copy put on a hidden overlay of its own, ready: when the window hides,
-// the overlay shows on the next frame and the copy shrinks a little as it fades, like Windows'.
+// user did something), each copy on an overlay of its own that sits, shown, right behind the
+// window, where nobody sees it. When the window hides, its copy is already there: no frame shows
+// the desktop (showing the copy only then flickered). It comes up above the other windows and
+// shrinks a little as it fades, like Windows'. A move, a minimize or another desktop drops it.
 
 /// Posted by the copying worker when a copy is ready.
 pub const WM_DOCK_FACE: u32 = WM_APP + 94;
 /// Copies at most this often…
 const FACE_GAP: Duration = Duration::from_millis(350);
-/// …and one older than this is not shown: the window may look different by now.
-const FACE_MAX_AGE: Duration = Duration::from_secs(8);
 /// How far the copy shrinks as it fades (Windows 11's close).
 const CLOSE_SCALE: f32 = 0.94;
 
@@ -864,7 +866,6 @@ struct Face {
     hwnd: isize,
     /// Its rectangle when copied (a window moved since is not faded where it no longer is).
     window: RECT,
-    at: Instant,
     overlay: HWND,
     comp: Compositor,
     _target: DesktopWindowTarget,
@@ -918,6 +919,12 @@ pub fn face(h: HWND, fresh: bool) {
         }
     }
     let k = h.0 as isize;
+    // Its copy goes back right behind it (other windows may have come between).
+    FACE.with(|f| {
+        if let Some(f) = f.borrow().as_ref().filter(|f| f.hwnd == k) {
+            place_under(f.overlay, h);
+        }
+    });
     let input = last_input();
     if let Some((was, at, tick)) = LAST_FACE.get() {
         if at.elapsed() < FACE_GAP || (!fresh && was == k && tick == input) {
@@ -992,16 +999,58 @@ pub fn face_ready() {
             Ok(visual)
         };
         match build() {
-            Ok(visual) => Some(Face { hwnd: shot.hwnd, window: shot.window, at: Instant::now(), overlay, comp, _target: target, visual }),
+            Ok(visual) => Some(Face { hwnd: shot.hwnd, window: shot.window, overlay, comp, _target: target, visual }),
             Err(_) => {
                 destroy(overlay);
                 None
             }
         }
     })();
-    if made.is_some() {
-        FACE.with(|f| *f.borrow_mut() = made);
+    if let Some(f) = made {
+        place_under(f.overlay, h);
+        // The old copy goes after the new one is up (both behind the window).
+        FACE.with(|old| *old.borrow_mut() = Some(f));
     }
+}
+
+/// Shows `overlay` right behind `h`, not on top of everything.
+fn place_under(overlay: HWND, h: HWND) {
+    unsafe {
+        let _ = SetWindowPos(overlay, Some(HWND_NOTOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        let _ = SetWindowPos(overlay, Some(h), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    }
+}
+
+/// Window `h` moved, resized, (un)maximized or is minimizing: its copy would show around it, so
+/// it goes (a new one is made when the move ends).
+pub fn face_moved(h: HWND) {
+    let k = h.0 as isize;
+    FACE.with(|f| {
+        let mut f = f.borrow_mut();
+        let Some(face) = f.as_ref().filter(|f| f.hwnd == k) else { return };
+        let mut now = RECT::default();
+        let same = unsafe { GetWindowRect(h, &mut now).is_ok() && !IsIconic(h).as_bool() } && now == face.window;
+        if !same {
+            f.take();
+        }
+    });
+}
+
+/// The copy's window is gone from view without being hidden (another virtual desktop, cloaked by
+/// the shell): the copy goes too.
+pub fn face_check() {
+    FACE.with(|f| {
+        let mut f = f.borrow_mut();
+        let Some(face) = f.as_ref() else { return };
+        let h = HWND(face.hwnd as *mut _);
+        let mut cloaked = 0u32;
+        unsafe {
+            let _ = windows::Win32::Graphics::Dwm::DwmGetWindowAttribute(h, windows::Win32::Graphics::Dwm::DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut _, 4);
+        }
+        if cloaked != 0 || !unsafe { IsWindowVisible(h) }.as_bool() || !flies(h) {
+            f.take();
+        }
+    });
 }
 
 /// A close animation playing; its overlay goes when it is dropped.
@@ -1024,17 +1073,20 @@ pub fn closed(h: HWND, behind: Option<HWND>, seconds: f32) -> Option<Closing> {
     let k = h.0 as isize;
     let was_calm = flies(h);
     SEEN.with(|s| s.borrow_mut().remove(&k));
+    // Taken before `uncalm`, which drops a copy behind a window that animates itself.
+    let face = FACE.with(|f| f.borrow_mut().take_if(|f| f.hwnd == k));
     if was_calm {
         uncalm(h);
     }
     if SHOT.with(|s| s.borrow().as_ref().is_some_and(|s| s.hwnd == k)) {
         SHOT.with(|s| s.borrow_mut().take()); // what it copies now is what is behind it
     }
-    let face = FACE.with(|f| f.borrow_mut().take_if(|f| f.hwnd == k))?;
-    // Minimized first (to the tray): the genie took it. Moved since its copy: not where it was.
+    let face = face?;
+    // Minimized first (to the tray): the genie took it. Moved since its copy: not where it was
+    // (`face_moved` normally drops it before).
     let mut now = RECT::default();
     let moved = unsafe { GetWindowRect(h, &mut now) }.is_ok() && now != face.window;
-    if !was_calm || moved || unsafe { IsIconic(h) }.as_bool() || face.at.elapsed() > FACE_MAX_AGE {
+    if !was_calm || moved || unsafe { IsIconic(h) }.as_bool() {
         return None;
     }
     let play = || -> Result<()> {
@@ -1544,7 +1596,21 @@ mod tests {
                 face_ready(); // the worker's message goes to Perch's main window, absent here
             }
             let overlay = FACE.with(|f| f.borrow().as_ref().map(|f| f.overlay)).unwrap();
-            assert!(!IsWindowVisible(overlay).as_bool(), "ready, hidden");
+            assert!(IsWindowVisible(overlay).as_bool(), "ready, behind the window");
+            assert_eq!(GetWindow(win, GW_HWNDNEXT).ok(), Some(overlay), "right behind it");
+            let _ = SetWindowPos(win, None, 150, 140, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER);
+            face_moved(win);
+            assert!(!IsWindow(Some(overlay)).as_bool(), "a move drops it");
+            LAST_FACE.set(None);
+            face(win, true);
+            let t = Instant::now();
+            while FACE.with(|f| f.borrow().is_none()) {
+                assert!(t.elapsed() < Duration::from_secs(3), "copied again where it is now");
+                pump();
+                face_ready();
+            }
+            let overlay = FACE.with(|f| f.borrow().as_ref().map(|f| f.overlay)).unwrap();
+            LAST_FACE.set(Some((win.0 as isize, Instant::now(), last_input())));
             face(win, false);
             assert!(SHOT.with(|s| s.borrow().is_none()), "not copied again so soon");
             let _ = ShowWindow(win, SW_HIDE);

@@ -67,21 +67,66 @@ thread_local! {
 static MENU_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 const WM_MENU_DISMISS: u32 = WM_APP + 90;
 
-/// While the menu is open: any click outside it closes it, wherever it lands. Islet's notch
-/// never takes focus, so mouse capture alone can't see clicks in other apps.
+/// The button-up still to swallow after a click outside closed the menu (0: none).
+static EAT_UP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// While the menu is open: any click outside it closes it, wherever it lands, and goes no further
+/// (as with the system's menus): neither its press nor its release reaches the dock or another
+/// app, so closing the menu never clicks something by accident. Perch's windows never take focus,
+/// so mouse capture alone can't see clicks in other apps.
 unsafe extern "system" fn mouse_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    if code >= 0 && matches!(wp.0 as u32, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_NCLBUTTONDOWN | WM_NCRBUTTONDOWN) {
-        let h = HWND(MENU_HWND.load(std::sync::atomic::Ordering::Relaxed) as _);
-        let info = unsafe { &*(lp.0 as *const MSLLHOOKSTRUCT) };
-        let mut r = RECT::default();
-        if !h.is_invalid() && unsafe { GetWindowRect(h, &mut r) }.is_ok() {
-            let p = info.pt;
-            if p.x < r.left || p.x >= r.right || p.y < r.top || p.y >= r.bottom {
-                let _ = unsafe { PostMessageW(Some(h), WM_MENU_DISMISS, WPARAM(0), LPARAM(0)) };
+    use std::sync::atomic::Ordering::Relaxed;
+    if code >= 0 {
+        let msg = wp.0 as u32;
+        let up = match msg {
+            WM_LBUTTONDOWN => WM_LBUTTONUP,
+            WM_RBUTTONDOWN => WM_RBUTTONUP,
+            WM_MBUTTONDOWN => WM_MBUTTONUP,
+            _ => 0,
+        };
+        if up != 0 {
+            let h = HWND(MENU_HWND.load(Relaxed) as _);
+            let info = unsafe { &*(lp.0 as *const MSLLHOOKSTRUCT) };
+            let mut r = RECT::default();
+            if !h.is_invalid() && unsafe { GetWindowRect(h, &mut r) }.is_ok() {
+                let p = info.pt;
+                if p.x < r.left || p.x >= r.right || p.y < r.top || p.y >= r.bottom {
+                    let _ = unsafe { PostMessageW(Some(h), WM_MENU_DISMISS, WPARAM(0), LPARAM(0)) };
+                    EAT_UP.store(up, Relaxed);
+                    return LRESULT(1);
+                }
             }
+        } else if msg != 0 && msg == EAT_UP.load(Relaxed) {
+            EAT_UP.store(0, Relaxed);
+            return LRESULT(1);
         }
     }
     unsafe { CallNextHookEx(None, code, wp, lp) }
+}
+
+/// Handles waiting messages, and draws a frame of anything else of the app's that moves (the dock
+/// under the menu keeps animating). `true` if the app has more frames to draw.
+fn pump_and_app_frame() -> bool {
+    let mut msg = MSG::default();
+    unsafe {
+        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+            if msg.message == WM_QUIT {
+                PostQuitMessage(msg.wParam.0 as i32);
+                finish(0);
+                return false;
+            }
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    crate::with_app_pub(|a| {
+        let more = a.needs_frame();
+        if more {
+            a.frame();
+        }
+        more
+    })
+    .unwrap_or(false)
 }
 
 /// Esc, arrows and Enter drive the menu even when Windows didn't give it focus. Only these
@@ -209,6 +254,8 @@ pub fn show_at(owner: HWND, entries: Vec<Entry>, pt: POINT) -> u32 {
             }
         });
         let _ = ShowWindow(hwnd, SW_SHOWNA);
+        // Given back when the menu closes: the app the user was in stays the one in front.
+        let before = GetForegroundWindow();
         let _ = SetForegroundWindow(hwnd);
         let _ = SetFocus(Some(hwnd));
         SetCapture(hwnd); // clicks anywhere come here first: outside = dismiss
@@ -222,6 +269,17 @@ pub fn show_at(owner: HWND, entries: Vec<Entry>, pt: POINT) -> u32 {
         loop {
             if let Some(id) = MENU.with(|m| m.borrow().as_ref().and_then(|m| m.done)) {
                 MENU_HWND.store(0, std::sync::atomic::Ordering::Relaxed);
+                // The hook stays until the closing click's release is swallowed too.
+                let t0 = Instant::now();
+                while EAT_UP.load(std::sync::atomic::Ordering::Relaxed) != 0 && t0.elapsed().as_millis() < 1500 {
+                    let held = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].iter().any(|k| GetAsyncKeyState(k.0 as i32) < 0);
+                    if !held {
+                        break;
+                    }
+                    pump_and_app_frame();
+                    crate::gfx::wait_vblank();
+                }
+                EAT_UP.store(0, std::sync::atomic::Ordering::Relaxed);
                 if let Some(h) = mh {
                     let _ = UnhookWindowsHookEx(h);
                 }
@@ -240,26 +298,26 @@ pub fn show_at(owner: HWND, entries: Vec<Entry>, pt: POINT) -> u32 {
                     if !MENU.with(|m| m.borrow_mut().as_mut().is_some_and(frame)) {
                         break;
                     }
+                    pump_and_app_frame();
                     crate::gfx::wait_vblank();
                 }
                 // Hide and keep the window for next time (destroyed with the app).
                 let _ = ShowWindow(hwnd, SW_HIDE);
+                // Nothing chosen took the foreground elsewhere: back to the app that had it.
+                let now = GetForegroundWindow();
+                if (now == hwnd || now.is_invalid()) && !before.is_invalid() && before != hwnd && IsWindow(Some(before)).as_bool() {
+                    let _ = SetForegroundWindow(before);
+                }
                 if let Some(m) = MENU.with(|m| m.borrow_mut().take()) {
                     SPARE.with(|s| *s.borrow_mut() = Some((hwnd, owner, m.gfx, m.scale)));
                 }
                 return id;
             }
-            if MENU.with(|m| m.borrow_mut().as_mut().is_some_and(frame)) {
+            // The menu's own frame and the app's (the dock under it keeps moving).
+            let menu_moves = MENU.with(|m| m.borrow_mut().as_mut().is_some_and(frame));
+            if pump_and_app_frame() || menu_moves {
                 crate::gfx::wait_vblank();
-                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
-                    if msg.message == WM_QUIT {
-                        PostQuitMessage(msg.wParam.0 as i32);
-                        finish(0);
-                        break;
-                    }
-                    let _ = TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
-                }
+                pump_and_app_frame();
             } else if GetMessageW(&mut msg, None, 0, 0).0 > 0 {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
@@ -491,6 +549,15 @@ mod tests {
             assert!(fire(WM_LBUTTONDOWN, 20, 20), "left click outside");
             assert!(fire(WM_RBUTTONDOWN, 400, 120), "right click outside");
             assert!(fire(WM_LBUTTONDOWN, 300, 120), "just past the right edge");
+            // The closing click goes no further: its press and its release are both swallowed.
+            let info = MSLLHOOKSTRUCT { pt: POINT { x: 20, y: 20 }, ..Default::default() };
+            let raw = |msg: u32| mouse_hook(0, WPARAM(msg as usize), LPARAM(&info as *const _ as isize)).0;
+            EAT_UP.store(0, std::sync::atomic::Ordering::Relaxed);
+            assert_eq!(raw(WM_LBUTTONDOWN), 1, "the press is eaten");
+            assert_eq!(raw(WM_MOUSEMOVE), 0, "moves pass");
+            assert_eq!(raw(WM_LBUTTONUP), 1, "and its release");
+            let inside = MSLLHOOKSTRUCT { pt: POINT { x: 150, y: 150 }, ..Default::default() };
+            assert_eq!(mouse_hook(0, WPARAM(WM_LBUTTONDOWN as usize), LPARAM(&inside as *const _ as isize)).0, 0, "inside: the menu gets it");
             MENU_HWND.store(0, std::sync::atomic::Ordering::Relaxed);
             let _ = DestroyWindow(h);
         }

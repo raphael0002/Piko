@@ -1977,10 +1977,24 @@ fn run_job(hwnd: HWND) {
     match job {
         Job::Menu { win, key, at } => {
             let Some(entries) = crate::with_app_pub(|a| menu_for(a, win, &key)) else { return };
+            // The pointer now belongs to the menu: the dock lets go of its hover (it would stay
+            // magnified, frozen, under the menu) and picks it up again on the next move.
+            let dock_hwnd = crate::with_app_pub(|a| a.dock.as_ref().and_then(|ds| ds.wins.get(win)).map(|d| d.hwnd)).flatten();
+            if let Some(h) = dock_hwnd {
+                crate::with_app_pub(|a| on_msg(a, h, WM_MOUSELEAVE, WPARAM(0), LPARAM(0)));
+            }
             let cmd = match at {
                 Some(p) => crate::menu::show_at(hwnd, entries, p),
                 None => crate::menu::show(hwnd, entries),
             };
+            if let Some(h) = dock_hwnd {
+                // Left the dock while the menu was open: it hides now if it auto-hides.
+                let mut p = POINT::default();
+                let over = unsafe { GetCursorPos(&mut p).is_ok() && WindowFromPoint(p) == h };
+                if !over {
+                    crate::with_app_pub(|a| on_msg(a, h, WM_MOUSELEAVE, WPARAM(0), LPARAM(0)));
+                }
+            }
             if cmd == M_ICON {
                 // The picker is modal: chosen with the app released, then stored per app.
                 let id = crate::with_app_pub(|a| a.dock.as_ref().and_then(|ds| ds.wins.get(win)).and_then(|d| d.slots.iter().find(|s| s.key == key)).and_then(|s| s.ident())).flatten();
@@ -2276,7 +2290,7 @@ fn on_msg(a: &mut App, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<L
                         reveal(d, true, cfg.slide);
                     }
                 }
-                T_HIDE if !d.tracking && d.drag.is_none() && ds.focus.is_none() && !ds.switching => reveal(d, false, cfg.slide),
+                T_HIDE if !d.tracking && d.drag.is_none() && ds.focus.is_none() && !ds.switching && !crate::menu::is_open() => reveal(d, false, cfg.slide),
                 T_SWITCH => switcher(a),
                 T_FACE => face_tick(a, hwnd),
                 T_LAUNCH => {
@@ -2888,7 +2902,7 @@ pub fn click(a: &mut App, wi: usize, key: &str, new: bool, locate: bool, others:
         }
         return;
     }
-    let fg = unsafe { GetForegroundWindow() };
+    let fg = front_window();
     if s.windows.contains(&fg) && !others {
         match front_click {
             0 => minimize(fg),
@@ -2904,6 +2918,30 @@ pub fn click(a: &mut App, wi: usize, key: &str, new: bool, locate: bool, others:
                 minimize(*h);
             }
         }
+    }
+}
+
+/// The app window in front, as the user sees it: the foreground window's top-level owner (a dialog
+/// counts as its app's window); if Perch itself or nothing has the foreground (a menu just closed),
+/// the topmost app window on screen.
+fn front_window() -> HWND {
+    use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GetTopWindow, GA_ROOTOWNER, GW_HWNDNEXT};
+    unsafe {
+        let fg = GetForegroundWindow();
+        let root = GetAncestor(fg, GA_ROOTOWNER);
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(root, Some(&mut pid));
+        if !root.is_invalid() && pid != 0 && pid != std::process::id() {
+            return root;
+        }
+        let mut h = GetTopWindow(None).unwrap_or_default();
+        while !h.is_invalid() {
+            if apps::is_app_window(h) && !IsIconic(h).as_bool() {
+                return h;
+            }
+            h = GetWindow(h, GW_HWNDNEXT).unwrap_or_default();
+        }
+        fg
     }
 }
 
@@ -3691,6 +3729,7 @@ unsafe extern "system" fn dodge_event(_: HWINEVENTHOOK, event: u32, hwnd: HWND, 
         _ => {}
     }
     if event == EVENT_SYSTEM_MINIMIZESTART {
+        flight::face_moved(hwnd); // its close copy must not show behind the genie
         // The genie, right here when the App is free: the window has already vanished, and every
         // millisecond until its stand-in shows is a flash of the desktop.
         if crate::with_app_pub(|a| minimize_start(a, hwnd)).is_none() {
@@ -3704,6 +3743,7 @@ unsafe extern "system" fn dodge_event(_: HWINEVENTHOOK, event: u32, hwnd: HWND, 
         crate::sys::post_raw(WM_DOCK_REFRESH, 0, 0);
     } else if id_object == OBJID_WINDOW.0 && id_child == 0 {
         flight::remember(hwnd); // where it is, for when it minimizes
+        flight::face_moved(hwnd);
     }
     // Moves of the window itself (not its caret, scroll bars …), and any minimize.
     let ours = event == EVENT_SYSTEM_MINIMIZESTART || event == EVENT_SYSTEM_MINIMIZEEND || (id_object == OBJID_WINDOW.0 && hwnd == unsafe { GetForegroundWindow() });
@@ -3765,9 +3805,10 @@ pub fn dodge(a: &mut App) {
         thread_local! {
             static FRONT: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
         }
+        flight::face_check();
         if FRONT.replace(fg.0 as isize) != fg.0 as isize && genie_on(a) {
             if let Some(d) = a.dock.as_ref().and_then(|ds| ds.wins.first()) {
-                unsafe { SetTimer(Some(d.hwnd), T_FACE, 300, None) };
+                unsafe { SetTimer(Some(d.hwnd), T_FACE, 150, None) };
             }
         }
     }
