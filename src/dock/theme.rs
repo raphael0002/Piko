@@ -60,11 +60,15 @@ pub struct Tokens {
     /// Applied once when the theme is chosen, like a preset.
     pub tile: Option<f32>,
     pub magnify: Option<bool>,
-    /// Light falling on the glass: white at this alpha at the top, gone by the middle (Muelle).
-    pub sheen: f32,
+    /// Light falling on the glass: white at this alpha at the top, gone by the middle (Muelle);
+    /// light and dark.
+    pub sheen: [f32; 2],
     /// Glass rim lit along a diagonal: white alphas at 0, 35, 65 and 100 % from the top-left
-    /// corner. All zero: the two hairlines instead.
-    pub rim: [f32; 4],
+    /// corner, light and dark. All zero: the two hairlines instead.
+    pub rim: [[f32; 4]; 2],
+    /// Liquid Glass's lens coating: highlights at opposite edges and a quiet middle, like curved
+    /// glass (the sheen then fades by a fifth of the way).
+    pub lens: bool,
     /// Shelf shadow softness and drop (DIPs).
     pub shadow_blur: f32,
     pub shadow_y: f32,
@@ -96,8 +100,9 @@ pub const APPLE: Tokens = Tokens {
     mono: false,
     tile: Some(48.0),
     magnify: Some(true),
-    sheen: 0.0,
-    rim: [0.0; 4],
+    sheen: [0.0; 2],
+    rim: [[0.0; 4]; 2],
+    lens: false,
     shadow_blur: 10.0,
     shadow_y: 4.0,
 };
@@ -116,16 +121,60 @@ pub const MUELLE: Tokens = Tokens {
     outline: 0.0,
     highlight: 0.0,
     shadow: 0.34,
-    sheen: 38.0 / 255.0,
-    rim: [150.0 / 255.0, 40.0 / 255.0, 30.0 / 255.0, 105.0 / 255.0],
+    sheen: [38.0 / 255.0; 2],
+    rim: [u8s([150, 40, 30, 105]); 2],
     shadow_blur: 22.0,
     shadow_y: 8.0,
     ..APPLE
 };
 
+const fn u8s(a: [u8; 4]) -> [f32; 4] {
+    [a[0] as f32 / 255.0, a[1] as f32 / 255.0, a[2] as f32 / 255.0, a[3] as f32 / 255.0]
+}
+
+const fn c8(r: u8, g: u8, b: u8, a: u8) -> Rgba {
+    [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, a as f32 / 255.0]
+}
+
+/// Muelle's Frosted material: a denser, milkier tint over the blur.
+pub const MUELLE_FROSTED: Tokens = Tokens {
+    tint: [c8(250, 251, 253, 104), c8(34, 38, 46, 144)],
+    sheen: [46.0 / 255.0, 30.0 / 255.0],
+    rim: [u8s([190, 60, 50, 135]), u8s([115, 35, 28, 90])],
+    tile: None,
+    magnify: None,
+    ..MUELLE
+};
+
+/// Muelle's Clear material: almost bare glass, all the light on its edge like a lens; always
+/// light marks.
+pub const MUELLE_CLEAR: Tokens = Tokens {
+    tint: [c8(255, 255, 255, 14), c8(255, 255, 255, 14)],
+    dot: Some([c8(255, 255, 255, 215), c8(255, 255, 255, 215)]),
+    sheen: [56.0 / 255.0; 2],
+    rim: [u8s([235, 80, 60, 190]); 2],
+    tile: None,
+    magnify: None,
+    ..MUELLE
+};
+
+/// Muelle's Liquid Glass: a thin tint, a strong sheen and rim, and the lens coating.
+pub const LIQUID_GLASS: Tokens = Tokens {
+    tint: [c8(245, 249, 255, 36), c8(22, 28, 38, 68)],
+    sheen: [76.0 / 255.0; 2],
+    rim: [u8s([245, 95, 25, 220]); 2],
+    lens: true,
+    tile: None,
+    magnify: None,
+    ..MUELLE
+};
+
 /// Built-in themes, in the order Settings lists them.
-pub const BUILTIN: [(&str, Tokens); 9] = [
+pub const BUILTIN: [(&str, Tokens); 12] = [
     ("Muelle", MUELLE),
+    ("Muelle Frosted", MUELLE_FROSTED),
+    ("Muelle Clear", MUELLE_CLEAR),
+    ("Liquid Glass", LIQUID_GLASS),
     ("Apple", APPLE),
     ("Clear Glass", Tokens { tint: [[1.0, 1.0, 1.0, 0.05], [0.0, 0.0, 0.0, 0.12]], outline: 0.10, highlight: 1.6, shadow: 0.06, tile: None, magnify: None, ..APPLE }),
     ("Graphite", Tokens { tint: [rgba(0x1C1C1E, 0.66), rgba(0x1C1C1E, 0.66)], dot: Some([WHITE, WHITE]), outline: 0.35, shadow: 0.22, tile: None, magnify: None, ..APPLE }),

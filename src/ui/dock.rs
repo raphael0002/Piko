@@ -97,20 +97,34 @@ pub fn draw(d: &Dock, cfg: &DockCfg, tk: &Tokens, thumbs: &HashMap<u64, Image>, 
                 g.clear_geom(&body);
             }
             g.fill_geom(&body, [lk.tint[0], lk.tint[1], lk.tint[2], lk.tint[3] * shown]);
-            if tk.sheen > 0.0 && !st.high_contrast {
-                // Light falling on the glass from above, gone by the middle.
-                let w = |a: f32| [1.0, 1.0, 1.0, a * shown];
-                g.fill_gradient(&body, crate::gfx::v2(0.0, sr[1]), crate::gfx::v2(0.0, sr[1] + sr[3]), [(0.0, w(tk.sheen)), (0.55, w(0.0)), (1.0, w(0.0))]);
+            let lens = tk.lens && lk.glass > 0.0 && !st.high_contrast;
+            // Muelle's reflection axis: down the shelf; with the lens, away from the screen edge.
+            let (from, to) = match (lens, d.edge) {
+                (true, 1) => (crate::gfx::v2(sr[0] + sr[2], 0.0), crate::gfx::v2(sr[0], 0.0)),
+                (true, 2) => (crate::gfx::v2(sr[0], 0.0), crate::gfx::v2(sr[0] + sr[2], 0.0)),
+                _ => (crate::gfx::v2(0.0, sr[1]), crate::gfx::v2(0.0, sr[1] + sr[3])),
+            };
+            let w = |a: f32| [1.0, 1.0, 1.0, a * shown];
+            if lens {
+                // Highlights at opposite edges and a quiet middle approximate curved glass.
+                let k = |c: Rgba| [c[0], c[1], c[2], c[3] * shown];
+                g.fill_gradient(&body, from, to, &[(0.0, w(76.0 / 255.0)), (0.22, w(12.0 / 255.0)), (0.48, w(0.0)), (0.76, k([0.0, 0.0, 0.0, 24.0 / 255.0])), (1.0, w(48.0 / 255.0))]);
+            }
+            let sheen = tk.sheen[lk.pair];
+            if sheen > 0.0 && !st.high_contrast {
+                // Light falling on the glass from above, gone by the middle (a fifth on a lens).
+                g.fill_gradient(&body, from, to, &[(0.0, w(sheen)), (if lens { 0.22 } else { 0.55 }, w(0.0))]);
             }
         }
-        let lit_rim = tk.rim.iter().any(|a| *a > 0.0);
+        let rim_light = tk.rim[lk.pair];
+        let lit_rim = rim_light.iter().any(|a| *a > 0.0);
         // Two hairlines, like the Mac's: a dark one outside (the shelf holds its shape on light
         // wallpaper) and a light one inside (the glass edge catching the light).
         if lit_rim && !st.high_contrast {
             // Muelle's rim: one pixel of glass edge, brightest at the corners it is lit from.
             let px = 1.0 / d.scale;
             if let Some(rim) = super::rrect_path(g, 1.0, sr[0] + px / 2.0, sr[1] + px / 2.0, sr[2] - px, sr[3] - px, (radius - px / 2.0).max(0.0)) {
-                let stops: Vec<(f32, Rgba)> = [0.0, 0.35, 0.65, 1.0].into_iter().zip(tk.rim).map(|(at, a)| (at, [1.0, 1.0, 1.0, a * shown])).collect();
+                let stops: Vec<(f32, Rgba)> = [0.0, 0.35, 0.65, 1.0].into_iter().zip(rim_light).map(|(at, a)| (at, [1.0, 1.0, 1.0, a * shown])).collect();
                 g.stroke_linear(&rim, px, crate::gfx::v2(sr[0], sr[1]), crate::gfx::v2(sr[0] + sr[2], sr[1] + sr[3]), &stops);
             }
         } else if st.high_contrast {

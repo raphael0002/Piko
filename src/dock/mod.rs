@@ -56,7 +56,7 @@ const T_REMOVE: usize = 4;
 /// A launch bounce gives up after this long without a window.
 const LAUNCH_MS: u32 = 10_000;
 /// One bounce: rise, fall, rest (seconds).
-pub const BOUNCE_SECS: f32 = 0.6;
+pub const BOUNCE_SECS: f32 = 0.7;
 /// Drag-off-to-remove: how long the tile must be held away from the shelf.
 const REMOVE_HOLD: f32 = 0.3;
 const POOF_SECS: f32 = 0.42;
@@ -359,17 +359,9 @@ impl Bounce {
 
 /// Height (0..1) of a bounce `t` seconds in: rise decelerating like a thrown object (ease-out
 /// quad), fall accelerating (ease-in quad), then a 60 ms rest on the shelf.
+/// Muelle's hop: one sine arch per `BOUNCE_SECS`, landing and taking off again in one beat.
 pub fn bounce_lift(t: f32) -> f32 {
-    let t = t.rem_euclid(BOUNCE_SECS);
-    if t < 0.27 {
-        let u = t / 0.27;
-        1.0 - (1.0 - u) * (1.0 - u)
-    } else if t < 0.54 {
-        let u = (t - 0.27) / 0.27;
-        1.0 - u * u
-    } else {
-        0.0
-    }
+    (std::f32::consts::PI * t / BOUNCE_SECS).sin().abs()
 }
 
 /// Per-slot motion.
@@ -1917,10 +1909,16 @@ fn collapse(d: &mut Dock, cfg: &DockCfg) {
     d.dirty = true;
 }
 
-fn on_shelf(d: &Dock, m: f32, c: f32) -> bool {
+/// Within `halo` DIPs of the shelf (0: on it).
+fn near_shelf(d: &Dock, m: f32, c: f32, halo: f32) -> bool {
     let l = &d.lay;
-    m >= l.shelf_m && m <= l.shelf_m + l.shelf_w && c <= l.gap + l.off + l.shelf_h
+    m >= l.shelf_m - halo && m <= l.shelf_m + l.shelf_w + halo && c <= l.gap + l.off + l.shelf_h + halo
 }
+
+/// Magnification starts this close to the shelf (DIPs; Muelle's `ENTER_HALO`)…
+const ENTER_HALO: f32 = 5.0;
+/// …and ends this far past the magnified band (`LEAVE_HALO`).
+const LEAVE_HALO: f32 = 15.0;
 
 /// Pinned slots (not `skip`), in row order: (slot index, item id).
 fn pinned(d: &Dock, skip: Option<u32>) -> Vec<(usize, u32)> {
@@ -2128,20 +2126,17 @@ fn on_msg(a: &mut App, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<L
             }
             let ds = a.dock.as_mut()?;
             let d = &mut ds.wins[wi];
-            if cfg.magnify && d.intensity.target < 0.5 && on_shelf(d, m, c) {
+            if cfg.magnify && d.intensity.target < 0.5 && near_shelf(d, m, c, ENTER_HALO) {
                 d.intensity.to(1.0, grow(&cfg));
             }
-            // Hysteresis: the wave stays while the pointer is in the magnified band; it collapses
-            // 8 DIPs outside it, or after 60 ms just outside it (skimming the top never flickers).
+            // Hysteresis (Muelle's): the wave starts within 5 DIPs of the shelf and stays until the
+            // pointer is 15 DIPs past the magnified band.
             if d.intensity.target > 0.5 && ds.focus.as_ref().is_none_or(|f| f.0 != wi) {
                 match band_out(d, m, c) {
-                    o if o > 8.0 => {
+                    o if o > LEAVE_HALO => {
                         collapse(d, &cfg);
                         return Some(LRESULT(0));
                     }
-                    o if o > 0.0 => unsafe {
-                        SetTimer(Some(hwnd), T_LEAVE, 60, None);
-                    },
                     _ => unsafe {
                         let _ = KillTimer(Some(hwnd), T_LEAVE);
                     },
@@ -3900,23 +3895,23 @@ mod tests {
     #[test]
     fn decaying_bounce_halves_each_hop() {
         let at = |ms: u64| Bounce { start: Instant::now() - std::time::Duration::from_millis(ms), cycles: 5, height: 1.0, decay: true, glow: false }.level();
-        let peak = |cycle: u64| at(cycle * (BOUNCE_SECS * 1000.0) as u64 + 270);
+        let peak = |cycle: u64| at(cycle * (BOUNCE_SECS * 1000.0) as u64 + 350);
         assert!((peak(0) - 1.0).abs() < 0.05 && (peak(1) - 0.5).abs() < 0.05 && (peak(2) - 0.25).abs() < 0.05);
-        let glow = Bounce { start: Instant::now() - std::time::Duration::from_millis(270), cycles: 1, height: 1.0, decay: false, glow: true };
+        let glow = Bounce { start: Instant::now() - std::time::Duration::from_millis(350), cycles: 1, height: 1.0, decay: false, glow: true };
         assert_eq!(glow.lift(), 0.0, "a glow never moves the icon");
         assert!(glow.level() > 0.9);
     }
 
     #[test]
-    fn bounce_rises_falls_and_rests() {
+    fn bounce_rises_falls_and_lands() {
         assert_eq!(bounce_lift(0.0), 0.0);
-        assert!((bounce_lift(0.27) - 1.0).abs() < 1e-4, "peak at the top of the rise");
-        assert!(bounce_lift(0.1) > 0.1 / 0.27, "rise decelerates (ahead of linear)");
-        assert!(bounce_lift(0.27 + 0.1) > 1.0 - 0.1 / 0.27, "fall accelerates (slow at first)");
-        assert!(bounce_lift(0.54).abs() < 1e-4 && bounce_lift(0.58) == 0.0, "lands, then rests");
-        assert!((bounce_lift(0.6 + 0.27) - 1.0).abs() < 1e-4, "next cycle");
+        assert!((bounce_lift(0.35) - 1.0).abs() < 1e-4, "peak half way");
+        assert!(bounce_lift(0.1) > 0.1 / 0.35, "rise decelerates (ahead of linear)");
+        assert!(bounce_lift(0.35 + 0.1) > 1.0 - 0.1 / 0.35, "fall accelerates (slow at first)");
+        assert!(bounce_lift(0.7) < 1e-4, "lands");
+        assert!((bounce_lift(0.7 + 0.35) - 1.0).abs() < 1e-4, "next hop");
         let mut prev = bounce_lift(0.0);
-        for i in 1..=600 {
+        for i in 1..=1400 {
             let v = bounce_lift(i as f32 / 1000.0);
             assert!((v - prev).abs() < 0.02, "no jumps");
             prev = v;
@@ -3925,7 +3920,7 @@ mod tests {
 
     #[test]
     fn a_stopped_bounce_lands_first() {
-        let mut b = Bounce { start: Instant::now() - std::time::Duration::from_millis(700), cycles: u32::MAX, height: 1.0, decay: false, glow: false };
+        let mut b = Bounce { start: Instant::now() - std::time::Duration::from_millis(900), cycles: u32::MAX, height: 1.0, decay: false, glow: false };
         b.stop();
         assert_eq!(b.cycles, 2, "stopped in the second cycle: finishes it");
         assert!(!b.done());
@@ -4096,6 +4091,100 @@ mod tests {
             assert!(!is_task_switcher(other));
             let _ = DestroyWindow(h);
             let _ = DestroyWindow(other);
+        }
+    }
+
+    /// Renders the dock in each glass style over a colourful backdrop window of its own and saves
+    /// PNGs into `PERCH_SHOTS` (a directory), to look at. Shows two windows for a few seconds.
+    #[test]
+    #[ignore = "shows a backdrop and a dock window for a few seconds; writes PNGs to PERCH_SHOTS"]
+    fn native_render_glass_styles() {
+        let Some(dir) = std::env::var_os("PERCH_SHOTS") else { return };
+        unsafe extern "system" fn paint(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+            use windows::Win32::Graphics::Gdi::*;
+            if m == WM_PAINT {
+                let mut ps = PAINTSTRUCT::default();
+                let dc = unsafe { BeginPaint(h, &mut ps) };
+                // A wallpaper stand-in: bands of greens, blues and warm colours, with light spots.
+                let cols = [0x2f6b3a, 0x4f8f45, 0x86b25a, 0xd9c36a, 0x3b78b8, 0x6aa3d8, 0xc0705a, 0x264d2c];
+                for i in 0..48i32 {
+                    let c = cols[((i * 5 + i / 3) as usize) % cols.len()];
+                    let b = unsafe { CreateSolidBrush(windows::Win32::Foundation::COLORREF(((c & 0xff) << 16) | (c & 0xff00) | ((c >> 16) & 0xff))) };
+                    let r = RECT { left: i * 30, top: 0, right: i * 30 + 30, bottom: 400 };
+                    unsafe { FillRect(dc, &r, b) };
+                    let spot = RECT { left: i * 30 + 8, top: 60 + (i * 37) % 200, right: i * 30 + 20, bottom: 72 + (i * 37) % 200 };
+                    let w = unsafe { CreateSolidBrush(windows::Win32::Foundation::COLORREF(0xf0f0f0)) };
+                    unsafe { FillRect(dc, &spot, w) };
+                    unsafe {
+                        let _ = DeleteObject(b.into());
+                        let _ = DeleteObject(w.into());
+                    }
+                }
+                unsafe {
+                    let _ = EndPaint(h, &ps);
+                }
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(h, m, w, l) }
+        }
+        unsafe {
+            let _ = windows::Win32::System::Ole::OleInitialize(None);
+            let inst = GetModuleHandleW(None).expect("module");
+            let class = windows::core::w!("PerchGlassBackdrop");
+            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(paint), hInstance: inst.into(), lpszClassName: class, ..Default::default() });
+            let bg = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST, class, windows::core::w!(""), WS_POPUP, 200, 200, 1400, 400, None, None, Some(inst.into()), None).expect("backdrop");
+            let _ = ShowWindow(bg, SW_SHOWNOACTIVATE);
+            let mut a = App::new(crate::create_window().expect("window")).expect("app");
+            let mut cfg = DockCfg { on: true, seeded: true, hotkey: false, dodge: false, ..DockCfg::default() };
+            for (i, p) in [r"C:\Windows\explorer.exe", r"C:\Windows\notepad.exe", r"C:\Windows\regedit.exe", r"C:\Windows\System32\calc.exe", r"C:\Windows\System32\mspaint.exe"].iter().enumerate() {
+                cfg.add(i, DockKind::File { path: p.to_string() });
+            }
+            let n = cfg.items.len();
+            cfg.add(n, DockKind::Separator);
+            cfg.add(n + 1, DockKind::RecycleBin);
+            a.store.dock = cfg;
+            let pump = || {
+                let mut m = MSG::default();
+                while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                    let _ = TranslateMessage(&m);
+                    DispatchMessageW(&m);
+                }
+            };
+            for (name, glass) in [("Muelle", 1u8), ("Muelle", 0), ("Muelle Frosted", 1), ("Muelle Frosted", 0), ("Muelle Clear", 1), ("Liquid Glass", 1), ("Liquid Glass", 0)] {
+                a.store.dock.set_theme(name);
+                a.store.dock.glass = glass;
+                sync(&mut a);
+                for _ in 0..40 {
+                    frame(&mut a);
+                    pump();
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                }
+                let d = &a.dock.as_ref().unwrap().wins[0];
+                let (h, s) = (d.hwnd, d.scale);
+                let sr = d.rect(d.lay.shelf_m, d.lay.gap + d.lay.off, d.lay.shelf_w, d.lay.shelf_h);
+                let mut wr = RECT::default();
+                let _ = GetWindowRect(h, &mut wr);
+                // The dock window moves over the backdrop, its shelf 100 px down.
+                let (x, y) = (260 - (sr[0] * s) as i32, 300 - (sr[1] * s) as i32);
+                let _ = SetWindowPos(h, Some(HWND_TOPMOST), x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                for _ in 0..30 {
+                    a.dock.as_mut().unwrap().wins[0].dirty = true;
+                    frame(&mut a);
+                    pump();
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                }
+                let (gx, gy, gw, gh) = (240, 270, (sr[2] * s) as i32 + 40, (sr[3] * s) as i32 + 60);
+                let px = crate::ocr::grab(gx, gy, gw, gh).expect("grab");
+                let mut px = px;
+                px.chunks_exact_mut(4).for_each(|p| p[3] = 255);
+                let png = crate::sys::png_bytes(gw as u32, gh as u32, &px).expect("png");
+                let file = std::path::PathBuf::from(&dir).join(format!("{}-{}.png", name.replace(' ', "_"), if glass == 0 { "light" } else { "dark" }));
+                std::fs::write(file, png).expect("write");
+                let _ = ShowWindow(h, SW_HIDE);
+            }
+            a.store.dock.on = false;
+            sync(&mut a);
+            let _ = DestroyWindow(bg);
         }
     }
 

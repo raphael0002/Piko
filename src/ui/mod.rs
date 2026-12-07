@@ -151,7 +151,7 @@ fn media_progress(g: &Gfx, x: f32, y: f32, width: f32, fraction: f32, hover: f32
                     sink.AddLine(v2(head, y));
                     sink.EndFigure(D2D1_FIGURE_END_CLOSED);
                 }) {
-                    g.fill_gradient(&path, v2(x, y - peak), v2(head, y), [
+                    g.fill_gradient(&path, v2(x, y - peak), v2(head, y), &[
                         (0.0, with_alpha(mix(color, WHITE, 0.32), 0.95)),
                         (0.54, with_alpha(color, 0.92)),
                         (1.0, with_alpha(mix(color, WHITE, 0.64), 0.86)),

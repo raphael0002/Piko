@@ -626,12 +626,10 @@ impl Gfx {
         unsafe { self.dc().FillGeometry(g, self.paint(c), None) };
     }
 
-    pub fn fill_gradient(&self, g: &ID2D1PathGeometry, from: Vector2, to: Vector2, stops: [(f32, Rgba); 3]) {
+    pub fn fill_gradient(&self, g: &ID2D1PathGeometry, from: Vector2, to: Vector2, stops: &[(f32, Rgba)]) {
         let dc = self.dc();
         let rt: &ID2D1RenderTarget = &dc;
-        let stops = stops.map(|(position, [r, g, b, a])| {
-            D2D1_GRADIENT_STOP { position, color: D2D1_COLOR_F { r, g, b, a } }
-        });
+        let stops: Vec<D2D1_GRADIENT_STOP> = stops.iter().map(|&(position, [r, g, b, a])| D2D1_GRADIENT_STOP { position, color: D2D1_COLOR_F { r, g, b, a } }).collect();
         unsafe {
             if let Ok(stops) = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) {
                 let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: from, endPoint: to };
