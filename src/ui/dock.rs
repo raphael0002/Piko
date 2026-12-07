@@ -162,6 +162,21 @@ pub fn draw(d: &Dock, cfg: &DockCfg, tk: &Tokens, thumbs: &HashMap<u64, Image>, 
                         let fw = if st.high_contrast { 2.5 } else { 2.0 };
                         g.stroke_rrect(r[0] - 4.0, r[1] - 4.0, r[2] + 8.0, r[3] + 8.0, art * 0.28, fw, [BLUE[0], BLUE[1], BLUE[2], a]);
                     }
+                    if let Some(p) = crate::dock::taskband::progress_of(&slot.windows) {
+                        // The app's taskbar progress bar, across the foot of its icon (as on the Mac).
+                        // ponytail: an indeterminate bar is drawn full and faint, not animated.
+                        use crate::dock::taskband::State;
+                        let (bw, bh) = (r[2] * 0.8, (art * 0.11).clamp(4.0, 8.0));
+                        let (bx, by) = (r[0] + (r[2] - bw) / 2.0, r[1] + r[3] - bh - art * 0.06);
+                        let (fill, frac) = match p.state {
+                            State::Normal => (BLUE, p.fraction),
+                            State::Paused => (ORANGE, p.fraction),
+                            State::Error => (RED, 1.0),
+                            State::Indeterminate => ([BLUE[0], BLUE[1], BLUE[2], 0.5], 1.0),
+                        };
+                        g.fill_rrect(bx, by, bw, bh, bh / 2.0, hex(0x000000, 0.45 * a));
+                        g.fill_rrect(bx, by, (bw * frac.clamp(0.0, 1.0)).max(bh), bh, bh / 2.0, [fill[0], fill[1], fill[2], fill[3] * a]);
+                    }
                     if cfg.badges && slot.badge > 0 {
                         let txt = if slot.badge > 99 { "99+".to_string() } else { slot.badge.to_string() };
                         let bh = (art * 0.36).clamp(12.0, 20.0);

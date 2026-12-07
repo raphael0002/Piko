@@ -16,6 +16,7 @@
 pub mod apps;
 pub mod flight;
 pub mod jumplist;
+pub mod taskband;
 pub mod geom;
 pub mod icons;
 pub mod import;
@@ -1014,6 +1015,7 @@ pub mod taskbar {
             set(s);
         }
         show_bars();
+        super::taskband::restore_after_exit();
     }
 
     fn state() -> u32 {
@@ -1075,6 +1077,7 @@ pub mod taskbar {
             Some(old) => {
                 set(old);
                 show_bars();
+                super::taskband::release();
             }
             None => {
                 let old = state();
@@ -1092,6 +1095,9 @@ pub mod taskbar {
         if cfg.taskbar_saved.is_none() {
             return;
         }
+        // Apps' progress bars come to the dock while the taskbar can't show them (and again after
+        // Explorer restarts and takes them back).
+        super::taskband::claim();
         if let Some(s) = held(state(), cfg.taskbar_saved) {
             set(s);
         }
@@ -1115,6 +1121,7 @@ pub mod taskbar {
             set(old);
         }
         show_bars();
+        super::taskband::release();
     }
 }
 
@@ -1155,6 +1162,7 @@ pub fn guard(pid: u32) {
         return;
     }
     flight::release_everywhere();
+    taskband::restore_after_exit();
     // Read-only: the state file as Perch last saved it.
     let saved = crate::store::data_dir()
         .and_then(|d| std::fs::read_to_string(d.join("state.json")).ok())
@@ -2761,6 +2769,14 @@ pub fn restore_start(a: &mut App, h: HWND) {
     if flown.is_none() {
         flight::uncalm(h);
         bring(h);
+    }
+}
+
+/// An app's taskbar progress bar changed: the docks redraw.
+pub fn progress_changed(a: &mut App) {
+    taskband::painted();
+    if let Some(ds) = a.dock.as_mut() {
+        ds.wins.iter_mut().for_each(|d| d.dirty = true);
     }
 }
 
