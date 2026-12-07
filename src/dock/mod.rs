@@ -4295,6 +4295,9 @@ otepad.exe".into() }, DockKind::Separator, DockKind::File { path: r"C:\Windows".
         assert!(start < 40.0, "along 0 puts the shelf at the top: {start}");
         assert_eq!(gap, 30.0);
         // Spacing: icon cells (not separators) widen by it, so the shelf grows by n × spacing.
+        a.store.dock.spacing = 0.0;
+        sync(&mut a);
+        settle(&mut a);
         let (w0, icons) = (win(&a).lay.shelf_w, win(&a).slots.iter().filter(|s| s.icon_like()).count() as f32);
         a.store.dock.spacing = 12.0;
         sync(&mut a);
@@ -4336,7 +4339,7 @@ otepad.exe".into() }, DockKind::Separator, DockKind::File { path: r"C:\Windows".
         let (h, lp) = (d.hwnd, LPARAM((((r[1] * d.scale) as isize) << 16) | ((r[0] * d.scale) as isize & 0xffff)));
         on_msg(&mut a, h, WM_MOUSEMOVE, WPARAM(0), lp);
         settle(&mut a);
-        assert!(win(&a).lay.s[i] > 1.8, "magnified under the pointer: {}", win(&a).lay.s[i]);
+        assert!(win(&a).lay.s[i] > 1.55, "magnified under the pointer (77 / 48): {}", win(&a).lay.s[i]);
         a.store.dock.on = false;
         sync(&mut a);
     }
@@ -4382,6 +4385,8 @@ otepad.exe".into() }, DockKind::Separator, DockKind::File { path: r"C:\Windows".
             cfg.items.push(DockItem { id: i as u32 + 1, kind: k, label: None });
         }
         cfg.next_id = 7;
+        // The Smooth wave with its focal lock (Elastic, the default, is tested in geom).
+        (cfg.mag_style, cfg.max) = (0, 96.0);
         a.store.dock = cfg;
         sync(&mut a);
         let settle = |a: &mut App| {

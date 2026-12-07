@@ -555,6 +555,22 @@ impl Gfx {
         }
     }
 
+    /// Stroke with a linear gradient from `from` to `to` (a glass rim lit along a diagonal).
+    pub fn stroke_linear(&self, g: &ID2D1PathGeometry, width: f32, from: Vector2, to: Vector2, stops: &[(f32, Rgba)]) {
+        let dc = self.dc();
+        let rt: &ID2D1RenderTarget = &dc;
+        let stops: Vec<D2D1_GRADIENT_STOP> = stops.iter().map(|&(position, [r, g, b, a])| D2D1_GRADIENT_STOP { position, color: D2D1_COLOR_F { r, g, b, a } }).collect();
+        unsafe {
+            if let Ok(stops) = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) {
+                let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: from, endPoint: to };
+                if let Ok(brush) = rt.CreateLinearGradientBrush(&props, None, &stops) {
+                    brush.SetOpacity(self.alpha.get());
+                    dc.DrawGeometry(g, &brush, width, &self.cap);
+                }
+            }
+        }
+    }
+
     /// Start a layer whose content fades to transparent over `f` DIPs at the top and/or bottom
     /// edge of (x, y, w, h): a scroll edge where content really dissolves (opacity mask), not
     /// a painted strip. `top`/`bottom` 0..1 is how strong each fade is. Pair with `pop_layer`.

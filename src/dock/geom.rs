@@ -11,6 +11,8 @@
 //! Styles share the curve: Smooth is the plain wave; Wave adds a sine ripple that lifts the
 //! neighbours; Hop doesn't grow at all, the icon under the pointer lifts instead; Lens grows
 //! icons in place without pushing their neighbours (they overlap, bigger on top), for crowded docks.
+//! Elastic is Muelle's model (see `elastic`): no focal lock, the row stays centred and both of its
+//! ends grow equally.
 
 /// One slot in the row, along the dock's main axis.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -27,11 +29,12 @@ pub enum Style {
     Wave,
     Hop,
     Lens,
+    Elastic,
 }
 
 impl Style {
     pub fn from_u8(v: u8) -> Self {
-        [Style::Smooth, Style::Wave, Style::Hop, Style::Lens][(v as usize).min(3)]
+        [Style::Smooth, Style::Wave, Style::Hop, Style::Lens, Style::Elastic][(v as usize).min(4)]
     }
 }
 
@@ -77,6 +80,9 @@ pub fn solve(items: &[Item], origin: f32, pointer: Option<f32>, k: f32, p: &Para
     }
     let base_total = acc - origin;
     let k = k.clamp(0.0, 1.0);
+    if p.style == Style::Elastic {
+        return elastic(items, &starts, origin, base_total, pointer, k, p);
+    }
     let hop = p.style == Style::Hop;
     let amp = if hop { 0.0 } else { (p.max / p.tile.max(1.0) - 1.0).max(0.0) * k };
     let pi = std::f32::consts::PI;
@@ -127,6 +133,48 @@ pub fn solve(items: &[Item], origin: f32, pointer: Option<f32>, k: f32, p: &Para
     for wi in &w {
         x.push(acc);
         acc += wi;
+    }
+    Solved { x, w, s, lift, left, width }
+}
+
+/// Muelle's elastic band (MIT, crafter-station/Muelle, `muelle-core/src/magnify.rs`): the row
+/// stretches like a band around the pointer. Local stretch at distance d is 1 + a·f(d/R), with f
+/// the inverted smoothstep 1 − 3d² + 2d³; centres move by its closed-form integral, so icons never
+/// overlap, nothing jumps, and the two ends of the row grow by the same amount (it stays centred).
+fn elastic(items: &[Item], starts: &[f32], origin: f32, total: f32, pointer: Option<f32>, k: f32, p: &Params) -> Solved {
+    let amp = if pointer.is_some() && !items.is_empty() { (p.max / p.tile.max(1.0) - 1.0).max(0.0) * k } else { 0.0 };
+    let px = pointer.unwrap_or(origin);
+    let r = p.radius.max(f32::EPSILON);
+    let falloff = |d: f32| {
+        let d = d.abs().min(1.0);
+        1.0 - 3.0 * d * d + 2.0 * d * d * d
+    };
+    // ∫₀ᵘ f, odd and clamped at ±½.
+    let integral = |u: f32| {
+        let d = u.abs().min(1.0);
+        (d - d * d * d + d * d * d * d / 2.0).copysign(u)
+    };
+    let shift = |x: f32| amp * r * integral((x - px) / r);
+    let centring = -(shift(origin) + shift(origin + total)) / 2.0;
+    let mut left = origin + shift(origin) + centring;
+    let width = total + shift(origin + total) - shift(origin);
+    let mut x = Vec::with_capacity(items.len());
+    let (mut w, mut s, mut lift) = (Vec::with_capacity(items.len()), Vec::with_capacity(items.len()), Vec::with_capacity(items.len()));
+    for (it, &x0) in items.iter().zip(starts) {
+        let c = x0 + it.w / 2.0;
+        let f = if it.grows { falloff((c - px) / r) } else { 0.0 };
+        let si = 1.0 + amp * f;
+        let wi = it.w + if it.grows { p.tile * (si - 1.0) } else { 0.0 };
+        x.push(c + shift(c) + centring - wi / 2.0);
+        w.push(wi);
+        s.push(si);
+        lift.push(if pointer.is_some() { p.lift * k * f } else { 0.0 });
+    }
+    // Stay on screen: a row that would cross an edge shifts inward by the overflow.
+    if width <= p.bounds.1 - p.bounds.0 {
+        let to = left.clamp(p.bounds.0, p.bounds.1 - width);
+        x.iter_mut().for_each(|v| *v += to - left);
+        left = to;
     }
     Solved { x, w, s, lift, left, width }
 }
@@ -258,6 +306,33 @@ mod tests {
             let g = solve(&items, 0.0, Some(px), 1.0, &p);
             assert!(g.left >= -extra && g.left + g.width <= total + extra);
         }
+    }
+
+    #[test]
+    fn elastic_keeps_the_row_centred_and_never_overlaps() {
+        // Muelle's numbers: 48 px icons, 12 px gaps (one 60 px cell each), 77 px magnified, a reach of 3 cells.
+        let items: Vec<Item> = (0..12).map(|_| Item { w: 60.0, grows: true }).collect();
+        let p = Params { tile: 60.0, max: 60.0 * 77.0 / 48.0, radius: 180.0, style: Style::Elastic, lift: 0.0, bounds: (-1e6, 1e6) };
+        let total = 720.0;
+        let rest = solve(&items, 0.0, Some(137.0), 0.0, &p);
+        assert_eq!((rest.left, rest.width), (0.0, total), "at rest it is the plain row");
+        assert!(rest.s.iter().all(|&s| s == 1.0));
+        for step in 0..=144 {
+            let px = step as f32 * 5.0;
+            let g = solve(&items, 0.0, Some(px), 1.0, &p);
+            // Both ends move out by the same amount.
+            assert!((-g.left - (g.left + g.width - total)).abs() < 1e-3, "off centre at {px}");
+            // Icons (48 px of each cell, scaled) never overlap.
+            let icon = |i: usize| (g.x[i] + g.w[i] / 2.0, 48.0 * g.s[i]);
+            for i in 1..items.len() {
+                let ((a, wa), (b, wb)) = (icon(i - 1), icon(i));
+                assert!(a + wa / 2.0 <= b - wb / 2.0 + 1e-3, "icons {i} overlap at {px}");
+            }
+        }
+        // Under the pointer: the full 77 px; growth with the pointer mid-row is (M − 1)·R.
+        let mid = solve(&items, 0.0, Some(390.0), 1.0, &p);
+        assert!((mid.s[6] * 48.0 - 77.0).abs() < 0.01);
+        assert!((mid.width - total - (77.0 / 48.0 - 1.0) * 180.0).abs() < 1e-2);
     }
 
     #[test]

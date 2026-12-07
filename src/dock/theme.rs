@@ -60,6 +60,14 @@ pub struct Tokens {
     /// Applied once when the theme is chosen, like a preset.
     pub tile: Option<f32>,
     pub magnify: Option<bool>,
+    /// Light falling on the glass: white at this alpha at the top, gone by the middle (Muelle).
+    pub sheen: f32,
+    /// Glass rim lit along a diagonal: white alphas at 0, 35, 65 and 100 % from the top-left
+    /// corner. All zero: the two hairlines instead.
+    pub rim: [f32; 4],
+    /// Shelf shadow softness and drop (DIPs).
+    pub shadow_blur: f32,
+    pub shadow_y: f32,
 }
 
 const WHITE: Rgba = [1.0, 1.0, 1.0, 1.0];
@@ -88,10 +96,36 @@ pub const APPLE: Tokens = Tokens {
     mono: false,
     tile: Some(48.0),
     magnify: Some(true),
+    sheen: 0.0,
+    rim: [0.0; 4],
+    shadow_blur: 10.0,
+    shadow_y: 4.0,
+};
+
+/// Muelle's dock (crafter-station/Muelle, MIT; `apps/dock/src/scene.rs` "Standard" material):
+/// 48 px icons, 9 px padding, a shelf 36 % round, blurred glass with a light tint, a sheen that
+/// fades by the middle, a rim lit at its corners and a soft 22 px shadow dropped 8 px.
+pub const MUELLE: Tokens = Tokens {
+    tint: [[1.0, 1.0, 1.0, 46.0 / 255.0], [28.0 / 255.0, 28.0 / 255.0, 30.0 / 255.0, 82.0 / 255.0]],
+    radius: 0.36,
+    pad: 9.0 / 48.0,
+    // Cells carry half a gap on each side (6 px): 3 more make Muelle's 9 px at the ends.
+    pad_x: 3.0 / 48.0,
+    edge_gap: 8.0,
+    dot: Some([[0.0, 0.0, 0.0, 170.0 / 255.0], [1.0, 1.0, 1.0, 215.0 / 255.0]]),
+    outline: 0.0,
+    highlight: 0.0,
+    shadow: 0.34,
+    sheen: 38.0 / 255.0,
+    rim: [150.0 / 255.0, 40.0 / 255.0, 30.0 / 255.0, 105.0 / 255.0],
+    shadow_blur: 22.0,
+    shadow_y: 8.0,
+    ..APPLE
 };
 
 /// Built-in themes, in the order Settings lists them.
-pub const BUILTIN: [(&str, Tokens); 8] = [
+pub const BUILTIN: [(&str, Tokens); 9] = [
+    ("Muelle", MUELLE),
     ("Apple", APPLE),
     ("Clear Glass", Tokens { tint: [[1.0, 1.0, 1.0, 0.05], [0.0, 0.0, 0.0, 0.12]], outline: 0.10, highlight: 1.6, shadow: 0.06, tile: None, magnify: None, ..APPLE }),
     ("Graphite", Tokens { tint: [rgba(0x1C1C1E, 0.66), rgba(0x1C1C1E, 0.66)], dot: Some([WHITE, WHITE]), outline: 0.35, shadow: 0.22, tile: None, magnify: None, ..APPLE }),
@@ -118,7 +152,7 @@ pub fn resolve(name: &str) -> Tokens {
     if let Some(b) = BUILTIN.iter().find(|b| b.0.eq_ignore_ascii_case(name)) {
         return b.1;
     }
-    load_file(name).unwrap_or(APPLE)
+    load_file(name).unwrap_or(MUELLE)
 }
 
 fn dir() -> Option<std::path::PathBuf> {
@@ -392,12 +426,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_builtin_resolves_and_apple_is_the_fallback() {
+    fn every_builtin_resolves_and_muelle_is_the_fallback() {
         for (n, t) in BUILTIN {
             assert_eq!(resolve(n), t);
             assert_eq!(resolve(&n.to_uppercase()), t, "names are case-insensitive");
         }
-        assert_eq!(resolve("no such theme"), APPLE);
+        assert_eq!(resolve("no such theme"), MUELLE);
     }
 
     #[test]

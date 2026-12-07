@@ -554,6 +554,10 @@ pub struct DockCfg {
     /// The Downloads folder as a stack before the Recycle Bin, and the item that added it.
     pub show_downloads: bool,
     pub downloads_item: Option<u32>,
+    /// Set once the dock has been moved onto Muelle's look and feel (`use_muelle_look`); absent in
+    /// settings saved before it, so those docks get it once.
+    #[serde(default)]
+    pub muelle_look: bool,
     pub recent: Vec<String>,
 }
 
@@ -562,7 +566,7 @@ pub const ICON_FILL: f32 = 0.86;
 
 impl Default for DockCfg {
     fn default() -> Self {
-        Self {
+        let mut c = Self {
             on: false,
             items: Vec::new(),
             icon_pack: String::new(),
@@ -625,8 +629,11 @@ impl Default for DockCfg {
             taskbar_pins: None,
             show_downloads: false,
             downloads_item: None,
+            muelle_look: false,
             recent: Vec::new(),
-        }
+        };
+        c.use_muelle_look();
+        c
     }
 }
 
@@ -681,8 +688,8 @@ impl DockCfg {
         self.motion = i.min(4);
         (self.mag_style, self.bounce_style) = match self.motion {
             2 => (1, 0), // Playful: Wave
-            3 => (0, 2), // Calm: launch bounce becomes a glow
-            _ => (0, 0),
+            3 => (4, 2), // Calm: launch bounce becomes a glow
+            _ => (4, 0), // Elastic, Muelle's
         };
     }
 
@@ -746,8 +753,23 @@ impl DockCfg {
         true
     }
 
+    /// Muelle's dock (crafter-station/Muelle, MIT): its theme, 48 px icons that fill their cell,
+    /// 12 px between them, magnified to 77 px over a reach of three icons, on its elastic band.
+    /// Only size, theme and magnification change; items and behaviour stay as they are.
+    pub fn use_muelle_look(&mut self) {
+        self.set_theme("Muelle");
+        self.icon = self.tile; // Windows icons fill their square: the dock spaces them
+        // A cell is the icon's room (icon / ICON_FILL) plus the spacing: 48 + 12 = 60.
+        self.spacing = 48.0 + 12.0 - self.icon / ICON_FILL;
+        (self.max, self.wave, self.mag_style, self.magnify) = (77.0, 3.0, 4, true);
+        self.muelle_look = true;
+    }
+
     /// Values from a hand-edited or older file pulled into their ranges.
     pub fn clamp(&mut self) {
+        if !self.muelle_look {
+            self.use_muelle_look();
+        }
         // The first dock's untouched defaults (56 / 112 / 0.33) → the Mac proportions.
         if (self.tile, self.max, self.radius) == (56.0, 112.0, 0.33) {
             (self.tile, self.max, self.radius) = (48.0, 96.0, 0.27);
@@ -756,7 +778,7 @@ impl DockCfg {
         self.max = self.max.clamp(self.tile, 256.0);
         self.icon = if self.icon.is_finite() && self.icon > 0.0 { self.icon.clamp(16.0, self.tile) } else { 0.0 };
         self.wave = self.wave.clamp(1.5, 6.0);
-        self.mag_style = self.mag_style.min(3);
+        self.mag_style = self.mag_style.min(4);
         self.mag_speed = if self.mag_speed.is_finite() { self.mag_speed.clamp(0.5, 2.0) } else { 1.0 };
         self.mag_lift = if self.mag_lift.is_finite() { self.mag_lift.clamp(0.0, 0.2) } else { 0.0 };
         self.smoothing = self.smoothing.min(2);
@@ -1408,7 +1430,7 @@ mod tests {
         mine.clamp();
         assert_eq!(mine.tile, 56.0, "a chosen size stays");
         // Out-of-range values come back into range; next_id never reuses an id.
-        let mut d: DockCfg = serde_json::from_str(r#"{"tile":500,"max":10,"next_id":1,"items":[{"id":9,"kind":"separator"}]}"#).unwrap();
+        let mut d: DockCfg = serde_json::from_str(r#"{"muelle_look":true,"tile":500,"max":10,"next_id":1,"items":[{"id":9,"kind":"separator"}]}"#).unwrap();
         d.clamp();
         assert_eq!((d.tile, d.max, d.next_id), (128.0, 128.0, 10));
     }
@@ -1446,7 +1468,7 @@ mod tests {
     #[test]
     fn dock_themes_set_their_size_and_unknown_ones_load() {
         let mut d = DockCfg::default();
-        assert_eq!(d.theme, "Apple");
+        assert_eq!(d.theme, "Muelle");
         d.set_theme("Pill");
         assert_eq!((d.theme.as_str(), d.tile, d.magnify), ("Pill", 40.0, false));
         d.set_theme("Graphite");
@@ -1454,14 +1476,21 @@ mod tests {
         d.set_theme("Apple");
         assert_eq!((d.tile, d.magnify), (48.0, true));
         let old: DockCfg = serde_json::from_str(r#"{"on": true}"#).unwrap();
-        assert_eq!(old.theme, "Apple", "files from before themes get Apple");
+        assert!(!old.muelle_look, "files from before the Muelle look get it once, on load");
+        let mut old = old;
+        old.clamp();
+        assert_eq!((old.theme.as_str(), old.tile, old.icon, old.max, old.mag_style), ("Muelle", 48.0, 48.0, 77.0, 4));
+        assert!((old.icon / ICON_FILL + old.spacing - 60.0).abs() < 1e-3, "a 60 px cell: 48 px icon + 12 px gap");
+        old.set_theme("Apple");
+        old.clamp();
+        assert_eq!(old.theme, "Apple", "only once: a theme chosen later stays");
         let j = serde_json::to_string(&DockItem { id: 1, kind: DockKind::RecycleBin, label: None }).unwrap();
         assert!(j.contains("recycle_bin"), "{j}");
     }
 
     #[test]
     fn dock_and_icon_sizes_move_independently_while_icons_fit() {
-        let mut d = DockCfg::default();
+        let mut d = DockCfg { icon: 0.0, ..DockCfg::default() };
         assert!((d.icon_px() - 48.0 * ICON_FILL).abs() < 1e-3, "auto: the usual fill");
         d.set_tile(80.0);
         assert_eq!((d.tile, d.icon_px()), (80.0, 41.0), "a bigger dock keeps the icons");
@@ -1472,7 +1501,7 @@ mod tests {
         d.set_tile(60.0);
         assert_eq!((d.tile, d.icon_px()), (60.0, 60.0), "a dock smaller than its icons shrinks them");
         assert!(d.max >= d.tile);
-        let mut j: DockCfg = serde_json::from_str(r#"{"tile": 50, "icon": 900}"#).unwrap();
+        let mut j: DockCfg = serde_json::from_str(r#"{"muelle_look": true, "tile": 50, "icon": 900}"#).unwrap();
         j.clamp();
         assert_eq!(j.icon, 50.0, "a hand-edited icon size fits its dock");
     }

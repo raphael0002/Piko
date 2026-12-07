@@ -87,15 +87,28 @@ pub fn draw(d: &Dock, cfg: &DockCfg, tk: &Tokens, thumbs: &HashMap<u64, Image>, 
     if shown > 0.002 && (tk.shelf || st.high_contrast) {
         if cfg.shadow && tk.shadow > 0.0 {
             g.alpha.set(shown);
-            g.blurred(10.0, || g.fill_rrect(sr[0], sr[1] + 4.0, sr[2], sr[3], radius, hex(0x000000, tk.shadow)));
+            g.blurred(tk.shadow_blur, || g.fill_rrect(sr[0], sr[1] + tk.shadow_y, sr[2], sr[3], radius, hex(0x000000, tk.shadow)));
             g.alpha.set(1.0);
         }
         if let Some(body) = super::rrect_path(g, 1.0, sr[0], sr[1], sr[2], sr[3], radius) {
             g.fill_geom(&body, [lk.tint[0], lk.tint[1], lk.tint[2], lk.tint[3] * shown]);
+            if tk.sheen > 0.0 && !st.high_contrast {
+                // Light falling on the glass from above, gone by the middle.
+                let w = |a: f32| [1.0, 1.0, 1.0, a * shown];
+                g.fill_gradient(&body, crate::gfx::v2(0.0, sr[1]), crate::gfx::v2(0.0, sr[1] + sr[3]), [(0.0, w(tk.sheen)), (0.55, w(0.0)), (1.0, w(0.0))]);
+            }
         }
+        let lit_rim = tk.rim.iter().any(|a| *a > 0.0);
         // Two hairlines, like the Mac's: a dark one outside (the shelf holds its shape on light
         // wallpaper) and a light one inside (the glass edge catching the light).
-        if st.high_contrast {
+        if lit_rim && !st.high_contrast {
+            // Muelle's rim: one pixel of glass edge, brightest at the corners it is lit from.
+            let px = 1.0 / d.scale;
+            if let Some(rim) = super::rrect_path(g, 1.0, sr[0] + px / 2.0, sr[1] + px / 2.0, sr[2] - px, sr[3] - px, (radius - px / 2.0).max(0.0)) {
+                let stops: Vec<(f32, Rgba)> = [0.0, 0.35, 0.65, 1.0].into_iter().zip(tk.rim).map(|(at, a)| (at, [1.0, 1.0, 1.0, a * shown])).collect();
+                g.stroke_linear(&rim, px, crate::gfx::v2(sr[0], sr[1]), crate::gfx::v2(sr[0] + sr[2], sr[1] + sr[3]), &stops);
+            }
+        } else if st.high_contrast {
             g.stroke_rrect(sr[0] + 0.5, sr[1] + 0.5, sr[2] - 1.0, sr[3] - 1.0, radius - 0.5, 1.0, hex(0xFFFFFF, shown));
         } else {
             g.stroke_rrect(sr[0] - 0.25, sr[1] - 0.25, sr[2] + 0.5, sr[3] + 0.5, radius + 0.25, 0.5, hex(0x000000, tk.outline * shown));
