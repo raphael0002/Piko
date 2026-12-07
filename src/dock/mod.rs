@@ -203,6 +203,8 @@ pub enum SlotKind {
     Spacer(f32),
     /// Several apps behind one tile; a click lists them.
     Group,
+    /// A minimized window's live thumbnail (`show_minimized`); `windows[0]` is the window.
+    Window,
 }
 
 /// An app inside a group tile.
@@ -498,6 +500,8 @@ pub struct Dock {
     /// Changing edge: sliding out of the old one; `frame` moves the window and slides it back in.
     moving: bool,
     last: Instant,
+    /// Minimized-window tiles' DWM thumbnails, by window.
+    thumbs: HashMap<isize, isize>,
 }
 
 /// Deferred work that runs its own message loop (menus), done after the App borrow ends.
@@ -696,6 +700,9 @@ pub fn touch(a: &mut App) {
 
 fn destroy(d: Dock) {
     unsafe {
+        for t in d.thumbs.values() {
+            let _ = windows::Win32::Graphics::Dwm::DwmUnregisterThumbnail(*t);
+        }
         let _ = UnregisterHotKey(Some(d.hwnd), HOTKEY_ID);
         let _ = UnregisterHotKey(Some(d.hwnd), FOCUS_HOTKEY_ID);
         let _ = DeregisterShellHookWindow(d.hwnd);
@@ -892,6 +899,7 @@ fn create() -> Option<Dock> {
             settle: None,
             moving: false,
             last: Instant::now(),
+            thumbs: HashMap::new(),
         };
         if !cfg!(test) {
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE); // tests drive it hidden
@@ -1250,7 +1258,7 @@ pub fn rebuild(a: &mut App) {
         apply_slots(d, slots.clone());
     }
     // Live tiles redraw every half minute (the clock's hands, the date at midnight).
-    if let Some(d) = ds.wins.first().filter(|d| d.slots.iter().any(|s| s.live > 0)) {
+    if let Some(d) = ds.wins.first().filter(|d| d.slots.iter().any(|s| matches!(s.live, 1 | 2))) {
         unsafe { SetTimer(Some(d.hwnd), T_MINUTE, 30_000, None) };
     }
     request_icons(a);
@@ -1300,7 +1308,7 @@ fn compute_slots(ds: &mut Docks, cfg: &DockCfg, names: &[crate::launcher::AppEnt
                         s.windows.push(w.hwnd);
                     }
                 }
-                s.name = it.label.clone().or_else(|| names.iter().find(|e| e.id.eq_ignore_ascii_case(app)).map(|e| e.name.clone())).unwrap_or_else(|| stem(app));
+                s.name = it.label.clone().or_else(|| names.iter().find(|e| e.id.eq_ignore_ascii_case(app)).map(|e| e.name.clone())).unwrap_or_else(|| if app == START { "Start".into() } else { stem(app) });
                 s.icon = if std::path::Path::new(app).is_absolute() { app.clone() } else { crate::launcher::shell_path(app) };
                 s.badge = badges.get(&app.to_lowercase()).copied().unwrap_or(0);
                 s.minimized = minimized(&s.windows);
@@ -1436,7 +1444,101 @@ fn compute_slots(ds: &mut Docks, cfg: &DockCfg, names: &[crate::launcher::AppEnt
             slots.insert(at + n, s);
         }
     }
+    if cfg.show_minimized {
+        add_minimized(&mut slots, &ds.running);
+    }
     slots
+}
+
+/// `show_minimized`: each minimized window gets a tile of its own with its live thumbnail, in
+/// the dock's right section before the Recycle Bin, as on the Mac. It stays in its app's tile
+/// too (the app is still open).
+fn add_minimized(slots: &mut Vec<Slot>, running: &[apps::WinApp]) {
+    let mins: Vec<Slot> = running
+        .iter()
+        .filter(|w| unsafe { IsIconic(w.hwnd).as_bool() })
+        .map(|w| {
+            let mut s = Slot::blank(format!("w{}", w.hwnd.0 as isize), SlotKind::Window);
+            let owner = slots.iter().find(|o| o.kind == SlotKind::App && o.windows.contains(&w.hwnd));
+            s.name = crate::dock::preview::title(w.hwnd);
+            if s.name.is_empty() {
+                s.name = owner.map(|o| o.name.clone()).unwrap_or_default();
+            }
+            s.icon = owner.map(|o| o.icon_src().to_string()).unwrap_or_else(|| w.exe.clone());
+            s.app = owner.and_then(|o| o.app.clone());
+            s.windows.push(w.hwnd);
+            s
+        })
+        .collect();
+    if mins.is_empty() {
+        return;
+    }
+    let mut at = slots.len();
+    if slots.last().is_some_and(|s| s.kind == SlotKind::Bin) {
+        at -= 1;
+    }
+    if at > 0 && slots[at - 1].kind != SlotKind::Separator {
+        slots.insert(at, Slot::blank("sepw".into(), SlotKind::Separator));
+        at += 1;
+    }
+    for (n, s) in mins.into_iter().enumerate() {
+        slots.insert(at + n, s);
+    }
+}
+
+/// Keeps each minimized-window tile's DWM thumbnail on its tile (they move and magnify), and
+/// drops the thumbnails of tiles that are gone. DWM draws them over the dock's own drawing.
+fn sync_window_thumbs(d: &mut Dock) {
+    use windows::Win32::Graphics::Dwm::*;
+    let mut seen = HashSet::new();
+    let mut wr = RECT::default();
+    unsafe {
+        let _ = GetWindowRect(d.hwnd, &mut wr);
+    }
+    let shown = (d.reveal.value.clamp(0.0, 1.0) * 255.0) as u8;
+    for i in 0..d.slots.len().min(d.lay.x.len()) {
+        let s = &d.slots[i];
+        let (SlotKind::Window, Some(&h)) = (s.kind, s.windows.first()) else { continue };
+        let k = h.0 as isize;
+        seen.insert(k);
+        let thumb = match d.thumbs.get(&k) {
+            Some(t) => *t,
+            None => match unsafe { DwmRegisterThumbnail(d.hwnd, h) } {
+                Ok(t) => {
+                    d.thumbs.insert(k, t);
+                    t
+                }
+                Err(_) => continue,
+            },
+        };
+        let src = unsafe { DwmQueryThumbnailSourceSize(thumb) }.unwrap_or_default();
+        let aspect = src.cx.max(1) as f32 / src.cy.max(1) as f32;
+        // The tile's icon area, shrunk a little, at the window's proportions.
+        let r = d.slot_screen(i);
+        let inset = r[2] * 0.06;
+        let fit = flight::fit([r[0] + inset - wr.left as f32, r[1] + inset - wr.top as f32, r[2] - 2.0 * inset, r[3] - 2.0 * inset], aspect);
+        let appear = d.fx_appear(&s.key);
+        let props = DWM_THUMBNAIL_PROPERTIES {
+            dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY | DWM_TNP_SOURCECLIENTAREAONLY,
+            rcDestination: fit,
+            opacity: (shown as f32 * appear) as u8,
+            fVisible: (d.reveal.value > 0.02 && appear > 0.05 && !s.leaving).into(),
+            fSourceClientAreaOnly: false.into(),
+            ..Default::default()
+        };
+        unsafe {
+            let _ = DwmUpdateThumbnailProperties(thumb, &props);
+        }
+    }
+    d.thumbs.retain(|k, t| {
+        let keep = seen.contains(k);
+        if !keep {
+            unsafe {
+                let _ = DwmUnregisterThumbnail(*t);
+            }
+        }
+        keep
+    });
 }
 
 /// Give one window the new row: removed slots shrink out where they were, new ones grow in,
@@ -1581,6 +1683,9 @@ pub fn frame(a: &mut App) {
         let fkey = focus.as_ref().filter(|f| f.0 == wi).map(|f| f.1.as_str());
         // A surface that won't draw right now (GPU reset, secure desktop) gets another try next frame.
         d.dirty = !crate::ui::dock::draw(d, cfg, &ds.tk, &a.thumbs, style, &ds.attention, fkey);
+        if !d.thumbs.is_empty() || d.slots.iter().any(|s| s.kind == SlotKind::Window) {
+            sync_window_thumbs(d);
+        }
     }
 }
 
@@ -2154,6 +2259,8 @@ fn live_kind(s: &Slot) -> u8 {
     let id = s.app.as_deref().unwrap_or("").to_lowercase();
     if s.kind != SlotKind::App || !s.art.is_empty() {
         0
+    } else if id == START {
+        3
     } else if id.contains("windowsalarms") {
         2
     } else if id.contains("windowslive.calendar") || id.contains("calendar_") || id.ends_with(r"\calendar.exe") {
@@ -2616,9 +2723,20 @@ pub fn click(a: &mut App, wi: usize, key: &str, new: bool, locate: bool, others:
             return;
         }
         SlotKind::Separator | SlotKind::Spacer(_) => return,
+        SlotKind::Window => {
+            // Flies back out of its thumbnail.
+            if let Some(h) = s.windows.first() {
+                activate(*h);
+            }
+            return;
+        }
         SlotKind::App => {}
     }
     let Some(app) = s.app.clone() else { return };
+    if app == START {
+        open_start();
+        return;
+    }
     if locate {
         let exe = s.windows.first().and_then(|h| crate::sys::window_exe(*h)).or_else(|| apps::app_exe(&app));
         if let Some(p) = exe {
@@ -2654,6 +2772,16 @@ pub fn click(a: &mut App, wi: usize, key: &str, new: bool, locate: bool, others:
             for h in &o.windows {
                 minimize(*h);
             }
+        }
+    }
+}
+
+/// Opens the Start menu the way the taskbar's own button does: a message to the taskbar window,
+/// no simulated key press.
+fn open_start() {
+    unsafe {
+        if let Ok(tray) = FindWindowW(windows::core::w!("Shell_TrayWnd"), None) {
+            let _ = PostMessageW(Some(tray), WM_SYSCOMMAND, WPARAM(SC_TASKLIST as usize), LPARAM(0));
         }
     }
 }
@@ -2739,7 +2867,11 @@ fn genie_target(a: &App, h: HWND, window: RECT, aspect: f32) -> Option<(RECT, fl
     use windows::Win32::Graphics::Gdi::MonitorFromRect;
     let ds = a.dock.as_ref()?;
     let mon = unsafe { MonitorFromRect(&window, MONITOR_DEFAULTTONEAREST) };
-    let has = |d: &Dock| d.slots.iter().position(|s| !s.leaving && s.windows.contains(&h));
+    // Its own tile with "show minimized windows" (once laid out), else its app's.
+    let has = |d: &Dock| {
+        let own = d.slots.iter().position(|s| s.kind == SlotKind::Window && !s.leaving && s.windows.contains(&h)).filter(|i| *i < d.lay.x.len() && d.fx_appear(&d.slots[*i].key) > 0.9);
+        own.or_else(|| d.slots.iter().position(|s| s.kind != SlotKind::Window && !s.leaving && s.windows.contains(&h)))
+    };
     let (d, i) = ds.wins.iter().filter(|d| d.mon == mon).chain(ds.wins.iter()).find_map(|d| has(d).map(|i| (d, i)))?;
     if d.fs_hidden || !unsafe { IsWindowVisible(d.hwnd) }.as_bool() {
         return None;
@@ -2840,6 +2972,9 @@ const M_GROUP_NEW: u32 = 16;
 const M_UNGROUP: u32 = 17;
 const M_PROFILE_NEW: u32 = 18;
 const M_END_TASK: u32 = 19;
+const M_ADD_START: u32 = 20;
+/// The Start button tile's app id: a drawn tile that opens the Start menu.
+pub const START: &str = "perch:start";
 /// "Add to group n" and "Profile n" entries.
 const M_GROUP: u32 = 300;
 const M_PROFILE: u32 = 400;
@@ -2968,6 +3103,9 @@ fn menu_for(a: &mut App, wi: usize, key: &str) -> Vec<Entry> {
     if !has_bin {
         e.push(Entry::item(M_ADD_BIN, "Add Recycle Bin"));
     }
+    if !a.store.dock.items.iter().any(|i| matches!(&i.kind, DockKind::App { app } if app == START)) {
+        e.push(Entry::item(M_ADD_START, "Add Start button"));
+    }
     e.push(Entry::Sep);
     e.push(Entry::item(M_OFF, "Turn off dock"));
     e.push(Entry::item(M_SETTINGS, "Dock settings…"));
@@ -3044,6 +3182,11 @@ fn menu_cmd(a: &mut App, wi: usize, key: &str, cmd: u32) -> bool {
         M_ADD_BIN => {
             let end = a.store.dock.items.len();
             a.store.dock.add(end, DockKind::RecycleBin);
+            true
+        }
+        M_ADD_START => {
+            // First on the dock, where the Start button sits on the taskbar.
+            a.store.dock.add(0, DockKind::App { app: START.into() });
             true
         }
         M_EMPTY_BIN => {
@@ -3339,6 +3482,10 @@ unsafe extern "system" fn dodge_event(_: HWINEVENTHOOK, event: u32, hwnd: HWND, 
         }
     } else if event == EVENT_SYSTEM_MINIMIZEEND {
         flight::forget(hwnd); // restored some other way: its genie copy is stale
+    }
+    if event == EVENT_SYSTEM_MINIMIZESTART || event == EVENT_SYSTEM_MINIMIZEEND {
+        // Minimized-window tiles and dimmed icons follow at once.
+        crate::sys::post_raw(WM_DOCK_REFRESH, 0, 0);
     } else if id_object == OBJID_WINDOW.0 && id_child == 0 {
         flight::remember(hwnd); // where it is, for when it minimizes
     }
@@ -3514,6 +3661,46 @@ mod tests {
         assert!(t.elapsed() >= std::time::Duration::from_millis(500), "it waited for the process");
         assert!(child.wait().expect("ended").success());
         guard(u32::MAX - 3); // no such process: returns at once
+    }
+
+    #[test]
+    fn the_start_button_is_a_drawn_tile_that_matches_no_window() {
+        let mut cfg = DockCfg::default();
+        cfg.add(0, DockKind::App { app: START.into() });
+        let mut ds = Docks::new();
+        ds.running = vec![WinApp { hwnd: HWND(7 as _), aumid: None, exe: r"c:\explorer.exe".into() }];
+        let slots = compute_slots(&mut ds, &cfg, &[], &HashMap::new());
+        assert_eq!((slots[0].name.as_str(), slots[0].live), ("Start", 3));
+        assert!(slots[0].windows.is_empty(), "no window is the Start button's");
+    }
+
+    /// With "show minimized windows", a minimized window gets its own tile in the right section,
+    /// before the Recycle Bin, and stays in its app's tile.
+    #[test]
+    #[ignore = "creates and minimizes two small windows of its own"]
+    fn native_minimized_windows_get_tiles_before_the_bin() {
+        unsafe {
+            let make = || {
+                let h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, windows::core::w!("STATIC"), windows::core::w!("Perch minimized tile test"), WS_OVERLAPPEDWINDOW, -3000, -3000, 200, 100, None, None, None, None).expect("window");
+                let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+                h
+            };
+            let (a, b) = (make(), make());
+            let _ = ShowWindow(b, SW_MINIMIZE);
+            let mut app = Slot::blank("i1".into(), SlotKind::App);
+            app.windows = vec![a, b];
+            app.icon = r"c:\app.exe".into();
+            let mut slots = vec![app, Slot::blank("i2".into(), SlotKind::Bin)];
+            let running = vec![WinApp { hwnd: a, aumid: None, exe: r"c:\app.exe".into() }, WinApp { hwnd: b, aumid: None, exe: r"c:\app.exe".into() }];
+            add_minimized(&mut slots, &running);
+            let keys: Vec<String> = slots.iter().map(|s| s.key.clone()).collect();
+            let _ = DestroyWindow(a);
+            let _ = DestroyWindow(b);
+            assert_eq!(keys, ["i1".to_string(), "sepw".into(), format!("w{}", b.0 as isize), "i2".into()]);
+            assert_eq!(slots[2].name, "Perch minimized tile test");
+            assert_eq!(slots[2].icon, r"c:\app.exe", "its app's icon at the corner");
+            assert!(slots[0].windows.contains(&b), "still in its app's tile");
+        }
     }
 
     #[test]

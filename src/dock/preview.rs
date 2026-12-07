@@ -70,6 +70,10 @@ struct Item {
     tr: [f32; 4],
 }
 
+pub fn title(h: HWND) -> String {
+    title_of(h)
+}
+
 fn title_of(h: HWND) -> String {
     let mut buf = [0u16; 256];
     let n = unsafe { GetWindowTextW(h, &mut buf) };

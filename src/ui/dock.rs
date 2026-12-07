@@ -148,7 +148,15 @@ pub fn draw(d: &Dock, cfg: &DockCfg, tk: &Tokens, thumbs: &HashMap<u64, Image>, 
                         g.blurred(art * 0.08, || g.fill_rrect(r[0] + art * 0.06, r[1] - art * 0.04, r[2] - art * 0.12, r[3], art * 0.22, hex(0x000000, tk.icon_shadow)));
                         g.alpha.set(1.0);
                     }
-                    icon(d, slot, thumbs, look_style, r, a * dim);
+                    if slot.kind == SlotKind::Window {
+                        // A minimized window: DWM draws its live thumbnail over this tile (see
+                        // `sync_window_thumbs`); a soft backing, and its app's icon at the corner.
+                        g.fill_rrect(r[0], r[1], r[2], r[3], art * 0.14, hex(0xFFFFFF, 0.08 * a));
+                        let b = art * 0.38;
+                        icon(d, slot, thumbs, look_style, [r[0] + r[2] - b * 0.8, r[1] + r[3] - b * 0.8, b, b], a);
+                    } else {
+                        icon(d, slot, thumbs, look_style, r, a * dim);
+                    }
                     // Pressed: the Mac darkens the icon rather than fading it.
                     let press = d.fx_press(&slot.key);
                     if press > 0.01 {
@@ -388,6 +396,16 @@ fn live_tile(d: &Dock, kind: u8, r: [f32; 4], op: f32) {
     let now = local_time();
     let white = hex(0xFFFFFF, op);
     let ink = hex(0x1D1D1F, op);
+    if kind == 3 {
+        // The Start button: a dark rounded tile with a four-pane window in blue.
+        g.fill_rrect(r[0], r[1], side, side, side * 0.22, hex(0x1C1C1E, op));
+        let (pane, gap) = (side * 0.2, side * 0.035);
+        let (x0, y0) = (r[0] + side / 2.0 - pane - gap / 2.0, r[1] + side / 2.0 - pane - gap / 2.0);
+        for (dx, dy) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+            g.fill_rrect(x0 + dx * (pane + gap), y0 + dy * (pane + gap), pane, pane, side * 0.02, [BLUE[0], BLUE[1], BLUE[2], op]);
+        }
+        return;
+    }
     if kind == 1 {
         const DAYS: [&str; 7] = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
         g.fill_rrect(r[0], r[1], side, side, side * 0.22, white);

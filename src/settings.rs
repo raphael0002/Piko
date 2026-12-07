@@ -150,6 +150,7 @@ pub enum Key {
     DockGenie,
     DockGenieSpeed,
     DockRecents,
+    DockShowMin,
     DockMiddle,
     DockMagStyle,
     DockSmoothing,
@@ -892,6 +893,7 @@ fn rows(a: &App, page: u8) -> Vec<Row> {
             v.push(Head("More"));
             v.push(Toggle(Key::DockOnlyRunning, "Show only open apps", ""));
             v.push(Toggle(Key::DockRecents, "Show recent apps", "The last apps you closed stay on the dock, after the open ones"));
+            v.push(Toggle(Key::DockShowMin, "Show minimized windows", "Each minimized window gets a live thumbnail at the end of the dock"));
             v.push(Toggle(Key::DockDimMin, "Dim minimized apps", ""));
             v.push(Toggle(Key::DockHideFs, "Hide in full-screen apps", ""));
             v.push(Toggle(Key::DockHotkey, "Keyboard shortcuts", "Ctrl + Alt + D shows or hides, + Shift moves focus to the dock"));
@@ -1129,6 +1131,7 @@ fn keywords(k: Key) -> &'static str {
         Key::DockHideStyle => "hide fade slide autohide animation",
         Key::DockGenie | Key::DockGenieSpeed => "genie minimize minimise restore window animation effect suck lamp magic",
         Key::DockRecents => "recent apps closed recently used history",
+        Key::DockShowMin => "minimized minimised windows thumbnails right section",
         Key::DockMiddle => "middle click wheel button close new window",
         Key::DockMagStyle => "magnification style wave hop lens smooth zoom",
         Key::DockSmoothing => "pointer smoothing trackpad jitter mouse",
@@ -1198,6 +1201,7 @@ fn flag(a: &mut App, k: Key) -> Option<&mut bool> {
         Key::DockBounceAttn => &mut s.dock.bounce_attention,
         Key::DockGenie => &mut s.dock.genie,
         Key::DockRecents => &mut s.dock.show_recents,
+        Key::DockShowMin => &mut s.dock.show_minimized,
         _ => return None,
     })
 }
@@ -1810,7 +1814,7 @@ fn act(a: &mut App, p: SAct) {
             (c.theme, c.glass, c.tile, c.magnify, c.max, c.edge, c.mode, c.display) = (d.theme, d.glass, d.tile, d.magnify, d.max, d.edge, d.mode, d.display);
             (c.autohide, c.dodge, c.reveal_ms, c.hide_style, c.dots, c.labels, c.previews, c.badges, c.front_click, c.middle_click) = (d.autohide, d.dodge, d.reveal_ms, d.hide_style, d.dots, d.labels, d.previews, d.badges, d.front_click, d.middle_click);
             (c.only_running, c.dim_minimized, c.hide_fullscreen, c.hotkey, c.along, c.gap, c.spacing, c.icon) = (d.only_running, d.dim_minimized, d.hide_fullscreen, d.hotkey, d.along, d.gap, d.spacing, d.icon);
-            (c.smart_hide, c.show_recents) = (d.smart_hide, d.show_recents);
+            (c.smart_hide, c.show_recents, c.show_minimized) = (d.smart_hide, d.show_recents, d.show_minimized);
             a.apply_settings();
         }
         SAct::Button(Key::DockResetMotion) => {
@@ -1863,7 +1867,7 @@ fn dock_key(k: Key) -> bool {
     matches!(
         k,
         Key::DockOn | Key::DockEdge | Key::DockDisplay | Key::DockMode | Key::DockTheme | Key::DockTile | Key::DockMagnify | Key::DockMax | Key::DockGlass | Key::DockDots | Key::DockLabels | Key::DockBadges | Key::DockOnlyRunning | Key::DockDimMin | Key::DockAutohide | Key::DockReveal | Key::DockHideFs | Key::DockBounceLaunch | Key::DockFront | Key::DockHotkey | Key::DockReset | Key::DockThemeCopy
-            | Key::DockPreviews | Key::DockBounceAttn | Key::DockHideStyle | Key::DockMiddle | Key::DockMagStyle | Key::DockSmoothing | Key::DockBounceCount | Key::DockBounceStyle | Key::DockMotion | Key::DockPack | Key::DockProfile | Key::DockWave | Key::DockLift | Key::DockMagSpeed | Key::DockSpeed | Key::DockBounceHeight | Key::DockIconsReset | Key::DockProfileNew | Key::DockProfileDelete | Key::DockResetLook | Key::DockResetMotion | Key::DockAlong | Key::DockGap | Key::DockSpacing | Key::DockIcon | Key::DockGenie | Key::DockGenieSpeed | Key::DockRecents
+            | Key::DockPreviews | Key::DockBounceAttn | Key::DockHideStyle | Key::DockMiddle | Key::DockMagStyle | Key::DockSmoothing | Key::DockBounceCount | Key::DockBounceStyle | Key::DockMotion | Key::DockPack | Key::DockProfile | Key::DockWave | Key::DockLift | Key::DockMagSpeed | Key::DockSpeed | Key::DockBounceHeight | Key::DockIconsReset | Key::DockProfileNew | Key::DockProfileDelete | Key::DockResetLook | Key::DockResetMotion | Key::DockAlong | Key::DockGap | Key::DockSpacing | Key::DockIcon | Key::DockGenie | Key::DockGenieSpeed | Key::DockRecents | Key::DockShowMin
     )
 }
 

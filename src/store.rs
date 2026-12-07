@@ -541,6 +541,9 @@ pub struct DockCfg {
     pub smart_hide: bool,
     /// Recently closed apps that aren't pinned stay on the dock, like the Mac's (newest first).
     pub show_recents: bool,
+    /// Minimized windows get a live thumbnail of their own at the end of the dock instead of going
+    /// into their app's icon (Muelle's "show minimized windows").
+    pub show_minimized: bool,
     pub recent: Vec<String>,
 }
 
@@ -606,6 +609,7 @@ impl Default for DockCfg {
             genie_speed: 1,
             smart_hide: false,
             show_recents: false,
+            show_minimized: false,
             recent: Vec::new(),
         }
     }
