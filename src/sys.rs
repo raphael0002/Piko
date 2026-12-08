@@ -940,11 +940,6 @@ pub fn overlaps(a: RECT, b: RECT) -> bool {
 
 pub fn fullscreen_on(mon: HMONITOR, me: HWND) -> bool {
     unsafe {
-        if let Ok(s) = SHQueryUserNotificationState() {
-            if s == QUNS_RUNNING_D3D_FULL_SCREEN || s == QUNS_PRESENTATION_MODE {
-                return true;
-            }
-        }
         let fg = GetForegroundWindow();
         if fg.is_invalid() || fg == me || MonitorFromWindow(fg, MONITOR_DEFAULTTONULL) != mon {
             return false;
@@ -961,6 +956,14 @@ pub fn fullscreen_on(mon: HMONITOR, me: HWND) -> bool {
         let cls = String::from_utf16_lossy(&cls[..n]);
         if matches!(cls.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "XamlExplorerHostIslandWindow" | "Windows.UI.Core.CoreWindow") {
             return false;
+        }
+        // A game's own full screen, or presentation mode. Windows' answer is for the whole session
+        // and can outlast the game (minimized, on another display): it counts only for this
+        // display's app in front.
+        if let Ok(s) = SHQueryUserNotificationState() {
+            if s == QUNS_RUNNING_D3D_FULL_SCREEN || s == QUNS_PRESENTATION_MODE {
+                return !IsIconic(fg).as_bool();
+            }
         }
         // Maximized is not full screen, even drawing its own title bar (Terminal, browsers) on a
         // display with no taskbar, where it covers all of it. Full screen drops the resizing frame

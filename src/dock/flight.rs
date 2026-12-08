@@ -1071,7 +1071,9 @@ pub fn face_ready() {
 fn activatable(overlay: HWND) {
     thread_local! {
         static OWNER: HWND = unsafe {
-            let h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("STATIC"), w!(""), WS_POPUP, 0, 0, 0, 0, None, None, None, None).unwrap_or_default();
+            // Disabled: when the copy goes while active, Windows hands activation to its owner,
+            // which would then take the keyboard from the app that should come forward.
+            let h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("STATIC"), w!(""), WS_POPUP | WS_DISABLED, 0, 0, 0, 0, None, None, None, None).unwrap_or_default();
             let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
             h
         };

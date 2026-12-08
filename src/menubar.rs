@@ -51,6 +51,9 @@ const T_HIDE: usize = 2;
 /// Looks at what is in front again once a minimize or a close has settled.
 const T_FRONT: usize = 3;
 const FRONT_SETTLE_MS: u32 = 450;
+/// The safety net's look at what covers the displays.
+const T_RECHECK: usize = 4;
+const RECHECK_MS: u32 = 1000;
 /// An app was ended from the tray: look at the tray again once its icon has gone.
 const T_TRAY_AGAIN: usize = 3;
 /// The pointer left a bar that hides: it goes after this long.
@@ -206,6 +209,9 @@ pub fn sync(a: &mut App) {
     crate::corners::set_edges(edges);
     bars.sig = 0;
     bars.tray_at = None;
+    if let Some(b) = bars.wins.first() {
+        unsafe { SetTimer(Some(b.hwnd), T_RECHECK, RECHECK_MS, None) };
+    }
     front_changed(a);
     arm_clock(a);
 }
@@ -457,7 +463,6 @@ fn front_changed(a: &mut App) {
     let fg = unsafe { GetForegroundWindow() };
     let names = &a.apps;
     let cfg = a.store.menubar.clone();
-    let anim = a.anim_ok;
     let Some(bars) = a.menubar.as_mut() else { return };
     let mut pid = 0u32;
     let tid = unsafe { GetWindowThreadProcessId(fg, Some(&mut pid)) };
@@ -477,9 +482,7 @@ fn front_changed(a: &mut App) {
         // Nothing in front, or the close fade's copy (about to go): once more after.
         unsafe { SetTimer(Some(t.hwnd), T_FRONT, FRONT_SETTLE_MS, None) };
     }
-    let fg_name = app_name(fg, names);
-    let fg_app = fg_name.is_some();
-    if let Some(name) = fg_name {
+    if let Some(name) = app_name(fg, names) {
         bars.front = (fg.0 as isize, name);
     } else {
         // Nothing nameable in front (a helper window, a flyout): the previous app keeps the bar
@@ -493,14 +496,31 @@ fn front_changed(a: &mut App) {
     }
     bars.layouts = crate::sys::layout_count() > 1;
     scan_tray(bars, &cfg);
-    // What is on top of each display: the app in front where it is; elsewhere (and when the
-    // desktop, Start or Perch is in front) the topmost app window there. The desktop with no
-    // window up is covered by nothing.
-    let mut tops = if fg_app { vec![fg] } else { Vec::new() };
-    tops.extend(app_windows().into_iter().filter(|w| unsafe { !IsIconic(*w).as_bool() } && !crate::dock::apps::on_other_desktop(*w)));
+    recheck(a);
+}
+
+/// What covers each display (the app in front where it is; elsewhere, and when the desktop,
+/// Start or Perch is in front, the topmost app window there) and whether an app is full screen,
+/// and each bar shown or hidden to match. Cheap: also run every second, so a missed event never
+/// leaves a bar hidden (or up) for good.
+fn recheck(a: &mut App) {
+    let fg = unsafe { GetForegroundWindow() };
+    let names = &a.apps;
+    let cfg = a.store.menubar.clone();
+    let anim = a.anim_ok;
+    let Some(bars) = a.menubar.as_mut() else { return };
+    // An app's window: not the desktop, which the bar names but which covers nothing.
+    let app = |w: HWND| !matches!(class_of(w).as_str(), "Progman" | "WorkerW") && app_name(w, names).is_some();
+    let fg_app = app(fg);
+    let wins = app_windows();
     for b in &mut bars.wins {
         let fs = crate::sys::fullscreen_on(b.mon, HWND::default());
-        let top = tops.iter().copied().find(|w| unsafe { MonitorFromWindow(*w, MONITOR_DEFAULTTONEAREST) } == b.mon);
+        let here = |w: HWND| unsafe { MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST) } == b.mon;
+        let top = if fg_app && here(fg) {
+            Some(fg)
+        } else {
+            wins.iter().copied().find(|w| here(*w) && unsafe { !IsIconic(*w).as_bool() } && !crate::dock::apps::on_other_desktop(*w) && app(*w))
+        };
         let covered = top.is_some_and(covers);
         if fs != b.fullscreen {
             b.fullscreen = fs;
@@ -1032,6 +1052,10 @@ fn on_msg(a: &mut App, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<L
     match msg {
         WM_MB_FRONT => {
             front_changed(a);
+            return Some(LRESULT(0));
+        }
+        WM_TIMER if wp.0 == T_RECHECK => {
+            recheck(a);
             return Some(LRESULT(0));
         }
         WM_TIMER if wp.0 == T_FRONT => {
