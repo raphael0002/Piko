@@ -4,8 +4,12 @@
 //! action runs on that thread outside the hook, so mouse input is never held up.
 //!
 //! Only real corners count: where two displays meet, the pointer passes on to the other one.
+//!
+//! The same hook watches the top edge for a hidden menu bar (`Edge`): resting the pointer there
+//! brings it back, unless it is on a maximized window's caption buttons.
 
 use std::cell::{Cell, RefCell};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -27,16 +31,52 @@ const AWAY: i32 = 32;
 /// Displays are looked at again at most this often (they rarely change; moves are many).
 const DISPLAYS_TTL: Duration = Duration::from_secs(2);
 const WM_FIRE: u32 = WM_APP + 1;
+/// How long the pointer rests at the top edge before a hidden bar comes back.
+const EDGE_MS: u32 = 220;
 
 static RUNNING: Mutex<Option<(u32, std::thread::JoinHandle<()>)>> = Mutex::new(None);
+static CFG_NOW: Mutex<Option<CornersCfg>> = Mutex::new(None);
+static EDGES: Mutex<Vec<Edge>> = Mutex::new(Vec::new());
+static HAS_EDGES: AtomicBool = AtomicBool::new(false);
+
+/// A strip along the top of a display (its top row of pixels) where resting the pointer posts
+/// `msg` to window `hwnd`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Edge {
+    pub hwnd: isize,
+    pub strip: RECT,
+    pub msg: u32,
+}
 
 /// Starts, re-configures or stops the hook for `cfg`.
 pub fn configure(cfg: &CornersCfg) {
-    stop();
-    if cfg.actions.iter().all(|a| *a == 0) {
+    if let Ok(mut c) = CFG_NOW.lock() {
+        *c = Some(cfg.clone());
+    }
+    restart();
+}
+
+/// The edges watched for a hidden menu bar (none: not watched).
+pub fn set_edges(v: Vec<Edge>) {
+    let Ok(mut e) = EDGES.lock() else { return };
+    if *e == v {
         return;
     }
-    let cfg = cfg.clone();
+    let flip = e.is_empty() != v.is_empty();
+    HAS_EDGES.store(!v.is_empty(), Ordering::Relaxed);
+    *e = v;
+    drop(e);
+    if flip {
+        restart(); // the hook is needed now, or no longer
+    }
+}
+
+fn restart() {
+    stop();
+    let cfg = CFG_NOW.lock().ok().and_then(|c| c.clone()).unwrap_or_default();
+    if cfg.actions.iter().all(|a| *a == 0) && !HAS_EDGES.load(Ordering::Relaxed) {
+        return;
+    }
     let (tx, rx) = std::sync::mpsc::channel();
     let Ok(handle) = std::thread::Builder::new().name("perch-corners".into()).spawn(move || run(cfg, tx)) else { return };
     if let Ok(id) = rx.recv_timeout(Duration::from_secs(2)) {
@@ -105,6 +145,10 @@ fn moved(arm: &mut Arm, p: POINT, corners: &[Corner]) -> Option<Corner> {
 thread_local! {
     static CFG: RefCell<CornersCfg> = RefCell::new(CornersCfg::default());
     static ARM: Cell<Arm> = Cell::new(Arm::default());
+    /// The corner's delay timer.
+    static CORNER_TIMER: Cell<usize> = const { Cell::new(0) };
+    /// The edge the pointer rests on: the edge, its timer, and whether it already posted.
+    static EDGE_ARM: RefCell<Option<(Edge, usize, bool)>> = const { RefCell::new(None) };
     static DISPLAYS: RefCell<(Vec<Corner>, Option<Instant>)> = const { RefCell::new((Vec::new(), None)) };
     static THREAD: Cell<u32> = const { Cell::new(0) };
 }
@@ -143,18 +187,92 @@ fn near_edge(p: POINT) -> bool {
     })
 }
 
+/// The edge strip `p` rests on, away from its ends (those are corners).
+fn on_edge(p: POINT, edges: &[Edge]) -> Option<Edge> {
+    edges.iter().find(|e| p.y >= e.strip.top && p.y < e.strip.bottom && p.x > e.strip.left + NEAR && p.x < e.strip.right - 1 - NEAR).cloned()
+}
+
+fn edge_moved(p: POINT) {
+    let Some(now) = EDGES.lock().ok().map(|e| on_edge(p, &e)) else { return };
+    EDGE_ARM.with(|a| {
+        let mut a = a.borrow_mut();
+        match (&*a, now) {
+            (Some((e, ..)), Some(n)) if *e == n => {}
+            (_, Some(n)) => {
+                if let Some((_, t, _)) = a.take() {
+                    unsafe {
+                        let _ = KillTimer(None, t);
+                    }
+                }
+                *a = Some((n, unsafe { SetTimer(None, 0, EDGE_MS, None) }, false));
+            }
+            (Some(_), None) => {
+                if let Some((_, t, _)) = a.take() {
+                    unsafe {
+                        let _ = KillTimer(None, t);
+                    }
+                }
+            }
+            (None, None) => {}
+        }
+    });
+}
+
+/// The edge timer ran out: still there, and not on a caption button? Bring the bar.
+fn edge_rested(timer: usize) -> bool {
+    EDGE_ARM.with(|a| {
+        let mut a = a.borrow_mut();
+        let Some((e, t, fired)) = a.as_mut() else { return false };
+        if *t != timer {
+            return false;
+        }
+        unsafe {
+            let _ = KillTimer(None, timer);
+        }
+        let mut p = POINT::default();
+        let _ = unsafe { GetCursorPos(&mut p) };
+        if *fired || on_edge(p, std::slice::from_ref(e)).is_none() || caption_button(p) {
+            return true;
+        }
+        *fired = true;
+        unsafe {
+            let _ = PostMessageW(Some(HWND(e.hwnd as *mut _)), e.msg, WPARAM(0), LPARAM(0));
+        }
+        true
+    })
+}
+
+/// `p` is on a window's minimize, maximize or close button (a maximized window's sit at the very
+/// top). Asked with a timeout: a hung app answers nothing, and then it isn't.
+fn caption_button(p: POINT) -> bool {
+    unsafe {
+        let h = WindowFromPoint(p);
+        if h.is_invalid() {
+            return false;
+        }
+        let mut r = 0usize;
+        let lp = LPARAM(((p.y as u16 as isize) << 16) | (p.x as u16 as isize));
+        let ok = SendMessageTimeoutW(h, WM_NCHITTEST, WPARAM(0), lp, SMTO_ABORTIFHUNG, 50, Some(&mut r)).0 != 0;
+        ok && matches!(r as u32, HTCLOSE | HTMAXBUTTON | HTMINBUTTON | HTHELP)
+    }
+}
+
 unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 && w.0 as u32 == WM_MOUSEMOVE {
         let p = unsafe { (*(l.0 as *const MSLLHOOKSTRUCT)).pt };
+        if HAS_EDGES.load(Ordering::Relaxed) {
+            edge_moved(p);
+        }
         let mut arm = ARM.get();
-        if arm.inside.is_some() || near_edge(p) {
+        let corners_on = CFG.with(|c| c.borrow().actions.iter().any(|a| *a != 0));
+        if corners_on && (arm.inside.is_some() || near_edge(p)) {
             if let Some(c) = moved(&mut arm, p, &cached_corners()) {
                 let delay = CFG.with(|c| c.borrow().delay_ms) as u32;
                 unsafe {
                     if delay == 0 {
                         let _ = PostThreadMessageW(THREAD.get(), WM_FIRE, WPARAM(c.which), LPARAM(0));
                     } else {
-                        SetTimer(None, 0, delay, None);
+                        CORNER_TIMER.set(SetTimer(None, 0, delay, None));
                     }
                 }
             }
@@ -175,8 +293,12 @@ fn run(cfg: CornersCfg, ready: std::sync::mpsc::Sender<u32>) {
         let _ = ready.send(id);
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
             match m.message {
+                WM_TIMER if edge_rested(m.wParam.0) => {}
                 WM_TIMER => {
                     let _ = KillTimer(None, m.wParam.0);
+                    if m.wParam.0 != CORNER_TIMER.get() {
+                        continue;
+                    }
                     // Still there after the delay?
                     let mut p = POINT::default();
                     let _ = GetCursorPos(&mut p);
@@ -259,6 +381,15 @@ mod tests {
         let c = corners(&[r(0, 0, 2560, 1440), r(2560, 0, 4480, 1080)]);
         let at: Vec<(i32, i32, usize)> = c.iter().map(|c| (c.at.x, c.at.y, c.which)).collect();
         assert_eq!(at, [(0, 0, 0), (0, 1439, 2), (2559, 1439, 3), (4479, 0, 1), (4479, 1079, 3)]);
+    }
+
+    #[test]
+    fn the_edge_is_the_top_row_between_the_corners() {
+        let e = vec![Edge { hwnd: 1, strip: r(0, 0, 1920, 1), msg: 0 }];
+        assert!(on_edge(POINT { x: 960, y: 0 }, &e).is_some());
+        assert!(on_edge(POINT { x: 960, y: 1 }, &e).is_none(), "one row only");
+        assert!(on_edge(POINT { x: 1, y: 0 }, &e).is_none(), "the corners are the corners'");
+        assert!(on_edge(POINT { x: 1918, y: 0 }, &e).is_none());
     }
 
     #[test]

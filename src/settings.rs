@@ -198,6 +198,17 @@ pub enum Key {
     TbExcluded,
     /// Hot corner #n's action (`CornersCfg.actions`), and the wait in a corner.
     Corner(u8),
+    /// The menu bar (`MenuBarCfg`).
+    MbOn,
+    MbHide,
+    MbDisplays,
+    MbLook,
+    MbClock,
+    MbControl,
+    MbBattery,
+    MbBatteryPct,
+    MbLanguage,
+    MbSearch,
     /// The dock's size on display #n (`sys::monitors` order).
     DockDisplaySize(u8),
     CornerDelay,
@@ -296,7 +307,7 @@ struct PageDef {
     icon: char,
 }
 
-const PAGES: [PageDef; 22] = [
+const PAGES: [PageDef; 23] = [
     PageDef { name: "Home", icon: ic::HOME },
     PageDef { name: "Appearance", icon: ic::BRUSH },
     PageDef { name: "Motion", icon: ic::BOLT },
@@ -319,6 +330,7 @@ const PAGES: [PageDef; 22] = [
     PageDef { name: "Dock icons & items", icon: ic::IMAGE },
     PageDef { name: "Title bars", icon: ic::WINDOWS },
     PageDef { name: "Hot corners", icon: ic::MONITOR },
+    PageDef { name: "Menu bar", icon: ic::MENU_BAR },
 ];
 
 pub const SEC_HOME: u8 = 0;
@@ -343,11 +355,12 @@ pub const SEC_DOCK_MOTION: u8 = 18;
 pub const SEC_DOCK_ICONS: u8 = 19;
 pub const SEC_TITLEBARS: u8 = 20;
 pub const SEC_CORNERS: u8 = 21;
+pub const SEC_MENUBAR: u8 = 22;
 
 /// Sidebar groups, ordered by how often people visit them.
 const GROUPS: [(&str, &[u8]); 5] = [
     ("Your notch", &[SEC_APPEARANCE, SEC_MOTION, SEC_BEHAVIOUR, SEC_DISPLAYS]),
-    ("Desktop", &[SEC_DOCK, SEC_DOCK_MOTION, SEC_DOCK_ICONS, SEC_TITLEBARS, SEC_CORNERS]),
+    ("Desktop", &[SEC_DOCK, SEC_DOCK_MOTION, SEC_DOCK_ICONS, SEC_MENUBAR, SEC_TITLEBARS, SEC_CORNERS]),
     ("Live activities", &[SEC_MUSIC, SEC_NOTIFY, SEC_INDICATORS, SEC_FOCUS, SEC_CALENDAR]),
     ("Tools", &[SEC_MODULES, SEC_PHONE, SEC_CLIPBOARD, SEC_ASK, SEC_WIDGETS]),
     ("System", &[SEC_STARTUP]),
@@ -370,7 +383,7 @@ fn side_layout() -> (Vec<(u8, f32)>, Vec<(&'static str, f32)>, f32, f32) {
             items.push((p, y));
             y += SROW;
         }
-        y += 8.0;
+        y += 6.0;
     }
     let sep = y;
     y += 9.0;
@@ -1037,6 +1050,32 @@ fn rows(a: &App, page: u8) -> Vec<Row> {
             v.push(Info("Right-click an app ▸ Add to new group to keep several apps behind one icon. Calendar and Clock show today's date and the time.".into()));
             v
         }
+        SEC_MENUBAR => {
+            let m = &a.store.menubar;
+            let mut v = vec![Head("Menu bar"), Toggle(Key::MbOn, "Menu bar", "The app in front, the clock and your status icons along the top")];
+            if !m.on {
+                v.push(Info("It sits under the notch, as tall as it, so the two read as one. Maximized windows start below it, as they do above the taskbar.".into()));
+                return v;
+            }
+            v.push(Seg(Key::MbHide, "Hide automatically", if m.hide == 1 { "While a maximized window is in front" } else { "" }));
+            if sys::monitors().len() > 1 {
+                v.push(Seg(Key::MbDisplays, "Show on", ""));
+            }
+            v.push(Seg(Key::MbLook, "Appearance", ""));
+            v.push(Head("On the bar"));
+            v.push(Seg(Key::MbClock, "Clock", ""));
+            v.push(Toggle(Key::MbControl, "Control Center", "Wi-Fi, Bluetooth, volume and more"));
+            if a.battery.0 {
+                v.push(Toggle(Key::MbBattery, "Battery", ""));
+                if m.battery {
+                    v.push(Toggle(Key::MbBatteryPct, "Battery percentage", ""));
+                }
+            }
+            v.push(Toggle(Key::MbLanguage, "Keyboard language", "When you have more than one"));
+            v.push(Toggle(Key::MbSearch, "Search", ""));
+            v.push(Info("A hidden bar comes back when you rest the pointer at the top of the screen. Scroll on the volume icon to change the volume; right-click the bar for these settings. Full-screen games and videos always have the screen to themselves.".into()));
+            v
+        }
         SEC_CORNERS => vec![
             Head("Hot corners"),
             Popup(Key::Corner(0), "Top left"),
@@ -1250,6 +1289,8 @@ fn keywords(k: Key) -> &'static str {
         Key::DockGap => "distance margin gap edge inset spacing float",
         Key::DockEdge => "position left right bottom side vertical edge",
         Key::DockDisplaySize(_) => "dock size display monitor screen each bigger smaller",
+        Key::MbOn | Key::MbHide | Key::MbDisplays | Key::MbLook => "menu bar top bar status mac macos auto hide appearance glass",
+        Key::MbClock | Key::MbControl | Key::MbBattery | Key::MbBatteryPct | Key::MbLanguage | Key::MbSearch => "menu bar clock date time battery percentage control center language keyboard search status",
         Key::Corner(_) | Key::CornerDelay => "hot corners corner screen edge task view desktop lock start trigger",
         Key::TbOn | Key::TbPreset => "title bar caption traffic lights window buttons close minimize maximize mac macos ubuntu gnome",
         Key::TbSide | Key::TbShape | Key::TbSize | Key::TbGlyphs => "title bar buttons left right circle pill square symbols size",
@@ -1316,6 +1357,12 @@ fn flag(a: &mut App, k: Key) -> Option<&mut bool> {
         Key::DockOtherDesktops => &mut s.dock.show_other_desktops,
         Key::DockDownloads => &mut s.dock.show_downloads,
         Key::TbOn => &mut s.titlebar.on,
+        Key::MbOn => &mut s.menubar.on,
+        Key::MbControl => &mut s.menubar.control,
+        Key::MbBattery => &mut s.menubar.battery,
+        Key::MbBatteryPct => &mut s.menubar.battery_pct,
+        Key::MbLanguage => &mut s.menubar.language,
+        Key::MbSearch => &mut s.menubar.search,
         Key::TbTint => &mut s.titlebar.tint,
         Key::TbSnap => &mut s.titlebar.snap,
         _ => return None,
@@ -1353,6 +1400,10 @@ fn seg_opts(k: Key) -> Vec<&'static str> {
         Key::DockMagKey => vec!["Always", "With Ctrl", "With Alt", "With Shift"],
         Key::DockMinEffect => vec!["Genie", "Scale"],
         Key::DockRecentCount => vec!["1", "3", "5", "8"],
+        Key::MbHide => vec!["Never", "Smart", "Always"],
+        Key::MbDisplays => vec!["Notch display", "Every display"],
+        Key::MbLook => vec!["Glass", "Black", "Clear"],
+        Key::MbClock => vec!["Time", "Day & time", "Date & time"],
         Key::TbSide => vec!["Auto", "Left", "Right"],
         Key::TbGlyphs => vec!["Auto", "On hover", "Always", "Never"],
         Key::TbTitle => vec!["Auto", "Left", "Centre", "Hidden"],
@@ -1386,6 +1437,10 @@ fn seg_get(a: &App, k: Key) -> usize {
         Key::DockMagKey => a.store.dock.mag_key.min(3) as usize,
         Key::DockMinEffect => a.store.dock.min_effect.min(1) as usize,
         Key::DockRecentCount => crate::dock::RECENT_COUNTS.iter().position(|n| *n >= a.store.dock.recents).unwrap_or(1),
+        Key::MbHide => a.store.menubar.hide.min(2) as usize,
+        Key::MbDisplays => a.store.menubar.displays.min(1) as usize,
+        Key::MbLook => a.store.menubar.look.min(2) as usize,
+        Key::MbClock => a.store.menubar.clock.min(2) as usize,
         Key::TbSide => a.store.titlebar.side.min(2) as usize,
         Key::TbGlyphs => a.store.titlebar.glyphs.min(3) as usize,
         Key::TbTitle => a.store.titlebar.title.min(3) as usize,
@@ -1415,6 +1470,10 @@ fn seg_set(a: &mut App, k: Key, i: u8) {
         Key::DockMagKey => a.store.dock.mag_key = i.min(3),
         Key::DockMinEffect => a.store.dock.min_effect = i.min(1),
         Key::DockRecentCount => a.store.dock.recents = crate::dock::RECENT_COUNTS[(i as usize).min(crate::dock::RECENT_COUNTS.len() - 1)],
+        Key::MbHide => a.store.menubar.hide = i.min(2),
+        Key::MbDisplays => a.store.menubar.displays = i.min(1),
+        Key::MbLook => a.store.menubar.look = i.min(2),
+        Key::MbClock => a.store.menubar.clock = i.min(2),
         Key::TbSide => a.store.titlebar.side = i.min(2),
         Key::TbGlyphs => a.store.titlebar.glyphs = i.min(3),
         Key::TbTitle => a.store.titlebar.title = i.min(3),

@@ -814,6 +814,11 @@ pub fn caps_on() -> bool {
     unsafe { GetKeyState(VK_CAPITAL.0 as i32) & 1 == 1 }
 }
 
+/// How many keyboard layouts the user has (the menu bar shows the current one only if > 1).
+pub fn layout_count() -> usize {
+    unsafe { GetKeyboardLayoutList(None) }.max(0) as usize
+}
+
 pub fn fg_layout() -> isize {
     unsafe {
         let fg = GetForegroundWindow();

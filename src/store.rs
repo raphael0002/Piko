@@ -583,6 +583,33 @@ pub struct DockCfg {
     pub recent: Vec<String>,
 }
 
+/// The menu bar (`crate::menubar`).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct MenuBarCfg {
+    pub on: bool,
+    /// Hide automatically: 0 never (it reserves its strip), 1 smart (over maximized windows),
+    /// 2 always. Every mode steps aside for full-screen apps.
+    pub hide: u8,
+    /// 0 the notch's display, 1 every display.
+    pub displays: u8,
+    /// 0 glass, 1 black like the notch, 2 clear.
+    pub look: u8,
+    /// 0 time, 1 day and time, 2 date and time.
+    pub clock: u8,
+    pub control: bool,
+    pub battery: bool,
+    pub battery_pct: bool,
+    pub language: bool,
+    pub search: bool,
+}
+
+impl Default for MenuBarCfg {
+    fn default() -> Self {
+        Self { on: false, hide: 0, displays: 0, look: 0, clock: 2, control: true, battery: true, battery_pct: true, language: true, search: true }
+    }
+}
+
 /// Hot corners (`crate::corners`).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
@@ -925,6 +952,7 @@ pub struct Store {
     pub dock: DockCfg,
     pub titlebar: TitlebarCfg,
     pub corners: CornersCfg,
+    pub menubar: MenuBarCfg,
 }
 
 fn path() -> Option<PathBuf> {

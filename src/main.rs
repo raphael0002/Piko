@@ -39,6 +39,7 @@ mod store;
 mod sys;
 mod sysmon;
 mod corners;
+mod menubar;
 mod titlebar;
 mod theme;
 mod ui;
@@ -250,6 +251,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             with_app(|a| dock::taskbar::release(&a.store.dock));
             dock::flight::release_all(); // the genie's windows get their own animations back
             titlebar::untint_all(); // captions get their own colours back
+            with_app(menubar::release); // its strip goes back to the windows
             std::process::exit(0);
         }
         WM_DESTROY => {
@@ -260,6 +262,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             dock::flight::release_all(); // the genie's windows get their own animations back
             titlebar::stop(); // every custom title bar goes, captions get their colours back
             corners::stop();
+            with_app(menubar::release);
             unsafe { PostQuitMessage(0) };
             return LRESULT(0);
         }
@@ -422,6 +425,7 @@ fn main() {
             dock::taskbar::emergency_restore(); // a crash never leaves the taskbar hidden
             dock::flight::release_all();
             titlebar::untint_all();
+            menubar::emergency_release();
             if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
                 let at = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
                 let what = info.payload().downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| info.payload().downcast_ref::<String>().cloned()).unwrap_or_default();

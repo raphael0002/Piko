@@ -650,7 +650,7 @@ pub struct App {
     pub hwnd: HWND,
     pub gfx: Gfx,
     pub scale: f32,
-    mon: HMONITOR,
+    pub mon: HMONITOR,
     // motion
     pub w: Spring,
     pub h: Spring,
@@ -718,7 +718,7 @@ pub struct App {
     pub lyrics: Option<Lyrics>,
     pub lyrics_on: bool,
     lyrics_key: u64,
-    audio: Option<sys::Audio>,
+    pub audio: Option<sys::Audio>,
     /// Equaliser bar levels (0..1), their noise seed, and whether the level meter runs.
     eq: [f32; 5],
     eq_seed: u32,
@@ -732,7 +732,7 @@ pub struct App {
     pub battery: (bool, u8, bool),
     pub net: Option<Net>,
     caps: bool,
-    hkl: isize,
+    pub hkl: isize,
     pub store: Store,
     pub focus: Focus,
     pub thumbs: HashMap<u64, Image>,
@@ -882,6 +882,8 @@ pub struct App {
     pub settings_win: Option<crate::settings::SettingsWin>,
     /// The dock window (`crate::dock`), while it's turned on.
     pub dock: Option<crate::dock::Docks>,
+    /// The menu bar's windows, while it is on (`crate::menubar`).
+    pub menubar: Option<crate::menubar::Bars>,
 }
 
 /// A program started from the notch (WinGet).
@@ -1096,6 +1098,7 @@ impl App {
             queue: Default::default(),
             settings_win: None,
             dock: None,
+            menubar: None,
         };
         // Grow from nothing on launch: the first spring is the hello animation.
         a.retarget();
@@ -1120,6 +1123,7 @@ impl App {
         self.place();
         crate::titlebar::configure(&self.store.titlebar);
         crate::corners::configure(&self.store.corners);
+        crate::menubar::sync(self);
         self.check_updates();
         media::start();
         self.audio = sys::Audio::new();
@@ -1286,6 +1290,11 @@ impl App {
         let os = sys::animations_enabled();
         anim::set_profile(if os { self.store.settings.motion } else { 3 });
         self.anim_ok = os && self.store.settings.motion != 3;
+    }
+
+    /// The closed notch's width (DIPs), whatever it shows right now: what the menu bar keeps clear.
+    pub fn rest_width(&self) -> f32 {
+        self.compact_size().0
     }
 
     pub fn target(&self) -> (f32, f32, f32) {
@@ -1689,6 +1698,7 @@ impl App {
             || self.rolls.borrow().values().any(|r| r.start.elapsed().as_secs_f32() < ROLL_SECS)
             || crate::settings::needs_frame(self)
             || crate::dock::needs_frame(self)
+            || crate::menubar::needs_frame(self)
             || self.face.iter().any(|s| !s.settled())
             || (self.face_visible() && (self.face[crate::face::BOUNCE].value > 0.02 || self.face[crate::face::SPIN].value > 0.02 || self.face[crate::face::STAR].value > 0.02 || self.face[crate::face::TEAR].value > 0.02))
             || (self.expanded && self.page == Page::Ask && (self.ask.busy || (self.ask.shown as usize) < self.ask.answer.chars().count()))
@@ -1811,6 +1821,7 @@ impl App {
         self.was_moving = moving;
         crate::settings::frame(self, dt);
         crate::dock::frame(self);
+        crate::menubar::frame(self);
         self.dirty = false;
         if !moving {
             self.update_region(true);
@@ -3251,6 +3262,7 @@ impl App {
         crate::dock::sync(self);
         crate::titlebar::configure(&self.store.titlebar);
         crate::corners::configure(&self.store.corners);
+        crate::menubar::sync(self);
         self.maybe_fetch_lyrics();
         self.schedule_lyric();
         self.schedule();

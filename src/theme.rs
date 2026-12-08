@@ -130,6 +130,9 @@ pub mod ic {
     pub const LOCK: char = '\u{E72E}';
     /// Two stacked windows (title bars).
     pub const WINDOWS: char = '\u{E923}';
+    pub const ETHERNET: char = '\u{E839}';
+    /// Three lines: the menu bar's page.
+    pub const MENU_BAR: char = '\u{E700}';
     pub const WIFI_1: char = '\u{E872}';
     pub const WIFI_2: char = '\u{E873}';
     pub const WIFI_3: char = '\u{E874}';
