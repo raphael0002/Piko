@@ -40,6 +40,7 @@ mod sys;
 mod sysmon;
 mod corners;
 mod menubar;
+mod mbpanel;
 mod titlebar;
 mod theme;
 mod ui;

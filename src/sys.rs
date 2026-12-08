@@ -952,7 +952,12 @@ pub fn fullscreen_on(mon: HMONITOR, me: HWND) -> bool {
         let mut cls = [0u16; 64];
         let n = GetClassNameW(fg, &mut cls) as usize;
         let cls = String::from_utf16_lossy(&cls[..n]);
-        if matches!(cls.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "XamlExplorerHostIslandWindow") {
+        if matches!(cls.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "XamlExplorerHostIslandWindow" | "Windows.UI.Core.CoreWindow") {
+            return false;
+        }
+        // Maximized is not full screen, even drawing its own title bar (Terminal, browsers) on a
+        // display with no taskbar, where it covers all of it.
+        if IsZoomed(fg).as_bool() {
             return false;
         }
         if GetWindowLongW(fg, GWL_STYLE) as u32 & WS_CAPTION.0 == WS_CAPTION.0 {

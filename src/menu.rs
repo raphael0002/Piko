@@ -131,7 +131,7 @@ thread_local! {
     static MENU: RefCell<Option<Menu>> = const { RefCell::new(None) };
     /// The last menu's window and graphics, hidden and reused: opening is then just a move and
     /// a redraw (no window, composition target or text setup on the click path).
-    static SPARE: RefCell<Option<(HWND, HWND, Gfx, f32)>> = const { RefCell::new(None) };
+    static SPARE: RefCell<Vec<(HWND, HWND, Gfx, f32)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The open menu's window, for the low-level hooks (they run on this same thread).
@@ -152,6 +152,118 @@ static RIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new
 /// second menu for an item (a tray app's actions) open it at the pointer.
 pub fn right_clicked() -> bool {
     RIGHT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// How the last menu closed, for a second menu stacked on a held one (see `hold`).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Closed {
+    /// An item was chosen, or the menu went away for another reason.
+    Other,
+    /// Esc.
+    Esc,
+    /// A click outside it, at this screen point (`true`: the right button).
+    Outside(POINT, bool),
+}
+
+/// The next menu stays on screen if it closes by a right click on an item: a second menu opens
+/// beside it (`show_beside`) and the first one comes back (`show_at` again) or goes (`release`).
+static HOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The next menu opens beside the held one (it leaves that one held): 1 to its right, 2 its left.
+static BESIDE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+struct Held {
+    hwnd: HWND,
+    owner: HWND,
+    gfx: Gfx,
+    scale: f32,
+    /// The app in front before the first menu opened: it gets the foreground back at the end.
+    before: HWND,
+    /// The right-clicked row's top, in screen pixels.
+    row: i32,
+}
+
+thread_local! {
+    static CLOSED: std::cell::Cell<Closed> = const { std::cell::Cell::new(Closed::Other) };
+    static HELD: RefCell<Option<Held>> = const { RefCell::new(None) };
+}
+
+pub fn hold() {
+    HOLD.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn closed() -> Closed {
+    CLOSED.with(|c| c.get())
+}
+
+/// The held menu's window rectangle (screen pixels).
+pub fn held_rect() -> Option<RECT> {
+    HELD.with(|h| {
+        let h = h.borrow();
+        let mut r = RECT::default();
+        h.as_ref().filter(|h| unsafe { GetWindowRect(h.hwnd, &mut r) }.is_ok()).map(|_| r)
+    })
+}
+
+/// Hides the held menu (nothing came back to it) and gives the foreground back.
+pub fn release() {
+    let Some(h) = HELD.with(|h| h.borrow_mut().take()) else { return };
+    unsafe {
+        let _ = ShowWindow(h.hwnd, SW_HIDE);
+        let now = GetForegroundWindow();
+        if (now == h.hwnd || now.is_invalid()) && !h.before.is_invalid() && IsWindow(Some(h.before)).as_bool() {
+            let _ = SetForegroundWindow(h.before);
+        }
+    }
+    keep_spare(h.hwnd, h.owner, h.gfx, h.scale);
+}
+
+/// Keeps a hidden menu window for the next menu (the last one kept is used first). Two at most:
+/// a menu and the one stacked beside it.
+fn keep_spare(hwnd: HWND, owner: HWND, gfx: Gfx, scale: f32) {
+    SPARE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.push((hwnd, owner, gfx, scale));
+        while s.len() > 2 {
+            let (old, ..) = s.remove(0);
+            let _ = unsafe { DestroyWindow(old) };
+        }
+    });
+}
+
+/// Hands a click at screen point `p` to the held menu: it takes it once shown again (`show_at`).
+pub fn click_held(p: POINT, right: bool) {
+    HELD.with(|h| {
+        let Some(h) = h.borrow().as_ref().map(|h| h.hwnd) else { return };
+        let mut c = p;
+        unsafe {
+            let _ = ScreenToClient(h, &mut c);
+            let lp = LPARAM(((c.y as isize & 0xffff) << 16) | (c.x as isize & 0xffff));
+            let _ = PostMessageW(Some(h), WM_MOUSEMOVE, WPARAM(0), lp);
+            let _ = PostMessageW(Some(h), if right { WM_RBUTTONUP } else { WM_LBUTTONUP }, WPARAM(0), lp);
+        }
+    });
+}
+
+/// A second menu beside the held one, level with its right-clicked row, like a submenu: to its
+/// right, or its left when there's no room. Returns the chosen id (0 = nothing; see `closed`).
+pub fn show_beside(owner: HWND, entries: Vec<Entry>) -> u32 {
+    let Some((r, row, scale)) = HELD.with(|h| {
+        let h = h.borrow();
+        let h = h.as_ref()?;
+        let mut r = RECT::default();
+        unsafe { GetWindowRect(h.hwnd, &mut r) }.ok()?;
+        Some((r, h.row, h.scale))
+    }) else {
+        return show(owner, entries);
+    };
+    let mon = unsafe { MonitorFromPoint(POINT { x: r.left, y: r.top }, MONITOR_DEFAULTTONEAREST) };
+    let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    let _ = unsafe { GetMonitorInfoW(mon, &mut mi) };
+    let (pw, gap) = ((W * scale).ceil() as i32, (4.0 * scale).round() as i32);
+    let right = r.right + gap + pw <= mi.rcWork.right;
+    let x = if right { r.right + gap } else { (r.left - gap - pw).max(mi.rcWork.left) };
+    BESIDE.store(if right { 1 } else { 2 }, std::sync::atomic::Ordering::Relaxed);
+    show_at(owner, entries, POINT { x, y: row - (PAD * scale).round() as i32 })
 }
 
 static EAT_UP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -177,6 +289,7 @@ unsafe extern "system" fn mouse_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESU
             if !h.is_invalid() && unsafe { GetWindowRect(h, &mut r) }.is_ok() {
                 let p = info.pt;
                 if p.x < r.left || p.x >= r.right || p.y < r.top || p.y >= r.bottom {
+                    CLOSED.with(|c| c.set(Closed::Outside(p, msg == WM_RBUTTONDOWN)));
                     let _ = unsafe { PostMessageW(Some(h), WM_MENU_DISMISS, WPARAM(0), LPARAM(0)) };
                     EAT_UP.store(up, Relaxed);
                     return LRESULT(1);
@@ -280,9 +393,18 @@ pub fn show_search(owner: HWND, query: String, mut list: impl FnMut(&str) -> Vec
 
 fn open(owner: HWND, entries: Vec<Entry>, pt: POINT, mut list: Option<List>, query: String) -> (u32, String) {
     RIGHT.store(false, std::sync::atomic::Ordering::Relaxed);
+    CLOSED.with(|c| c.set(Closed::Other));
+    let hold = HOLD.swap(false, std::sync::atomic::Ordering::Relaxed);
+    let beside = BESIDE.swap(0, std::sync::atomic::Ordering::Relaxed);
     if entries.is_empty() || MENU.with(|m| m.borrow().is_some()) {
         return (0, query);
     }
+    // The held menu coming back: its window, already showing, with no opening animation.
+    let resumed = (beside == 0).then(|| HELD.with(|h| h.borrow_mut().take())).flatten().map(|h| {
+        let before = h.before;
+        keep_spare(h.hwnd, h.owner, h.gfx, h.scale);
+        before
+    });
     unsafe {
         let Ok(inst) = GetModuleHandleW(None) else { return (0, query) };
         let class = w!("IsletMenu");
@@ -312,8 +434,13 @@ fn open(owner: HWND, entries: Vec<Entry>, pt: POINT, mut list: Option<List>, que
         let up = pt.y + ph > wa.bottom;
         let x = if left { (pt.x - pw).max(wa.left) } else { pt.x };
         let y = if up { (pt.y - ph).max(wa.top) } else { pt.y };
-        let origin = (if left { W } else { 0.0 }, if up { h } else { 0.0 });
-        let spare = SPARE.with(|s| s.borrow_mut().take()).filter(|(_, o, _, sc)| *o == owner && *sc == scale);
+        // Grows out of the corner nearest what opened it (a menu beside another: its inner edge).
+        let origin = (if left || beside == 2 { W } else { 0.0 }, if up { h } else { 0.0 });
+        let spare = SPARE.with(|s| {
+            let mut s = s.borrow_mut();
+            let i = s.iter().rposition(|(_, o, _, sc)| *o == owner && *sc == scale)?;
+            Some(s.remove(i))
+        });
         let (hwnd, gfx) = match spare {
             Some((hwnd, _, gfx, _)) => {
                 let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, pw, ph, SWP_NOACTIVATE);
@@ -357,7 +484,11 @@ fn open(owner: HWND, entries: Vec<Entry>, pt: POINT, mut list: Option<List>, que
         };
         let first = entries.iter().position(|e| matches!(e, Entry::Item { enabled: true, .. }));
         let mut appear = Spring::new(0.0, 0.002);
-        appear.to(1.0, anim::spring(0.14, 0.1));
+        if resumed.is_some() {
+            appear.snap(1.0);
+        } else {
+            appear.to(1.0, anim::spring(0.1, 0.06));
+        }
         let searching = list.is_some();
         let typed = !query.is_empty();
         MENU.with(|m| {
@@ -377,7 +508,7 @@ fn open(owner: HWND, entries: Vec<Entry>, pt: POINT, mut list: Option<List>, que
         });
         let _ = ShowWindow(hwnd, SW_SHOWNA);
         // Given back when the menu closes: the app the user was in stays the one in front.
-        let before = GetForegroundWindow();
+        let before = resumed.unwrap_or_else(|| GetForegroundWindow());
         let _ = SetForegroundWindow(hwnd);
         let _ = SetFocus(Some(hwnd));
         SetCapture(hwnd); // clicks anywhere come here first: outside = dismiss
@@ -411,14 +542,25 @@ fn open(owner: HWND, entries: Vec<Entry>, pt: POINT, mut list: Option<List>, que
                     let _ = UnhookWindowsHookEx(h);
                 }
                 let _ = ReleaseCapture();
-                // A quick fade out (~80 ms) instead of vanishing.
+                // Right-clicked an item of a held menu: it stays up for the menu opened beside it.
+                if hold && id != 0 && RIGHT.load(std::sync::atomic::Ordering::Relaxed) {
+                    if let Some(m) = MENU.with(|m| m.borrow_mut().take()) {
+                        let mut r = RECT::default();
+                        let _ = GetWindowRect(hwnd, &mut r);
+                        let ys = layout(&m.entries).0;
+                        let row = r.top + (m.hot.and_then(|i| ys.get(i)).copied().unwrap_or(0.0) * m.scale).round() as i32;
+                        HELD.with(|h| *h.borrow_mut() = Some(Held { hwnd, owner, gfx: m.gfx, scale: m.scale, before, row }));
+                        return (id, m.query);
+                    }
+                }
+                // A quick fade out (~60 ms) instead of vanishing.
                 let t0 = Instant::now();
                 MENU.with(|m| {
                     if let Some(m) = m.borrow_mut().as_mut() {
-                        m.appear.to(0.0, anim::spring(0.1, 0.0));
+                        m.appear.to(0.0, anim::spring(0.06, 0.0));
                     }
                 });
-                while t0.elapsed().as_millis() < 90 {
+                while t0.elapsed().as_millis() < 60 {
                     if !MENU.with(|m| m.borrow_mut().as_mut().is_some_and(frame)) {
                         break;
                     }
@@ -435,7 +577,7 @@ fn open(owner: HWND, entries: Vec<Entry>, pt: POINT, mut list: Option<List>, que
                 let mut query = String::new();
                 if let Some(m) = MENU.with(|m| m.borrow_mut().take()) {
                     query = m.query;
-                    SPARE.with(|s| *s.borrow_mut() = Some((hwnd, owner, m.gfx, m.scale)));
+                    keep_spare(hwnd, owner, m.gfx, m.scale);
                 }
                 return (id, query);
             }
@@ -615,7 +757,7 @@ fn set_hot(m: &mut Menu, h: Option<usize>) {
             if m.hot.is_none() {
                 m.glow.snap(i as f32); // first highlight appears in place
             } else {
-                m.glow.to(i as f32, anim::spring(0.12, 0.08));
+                m.glow.to(i as f32, anim::spring(0.07, 0.0));
             }
         }
         m.hot = h;
@@ -690,7 +832,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         m.query.clear();
                         requery(m);
                     }
-                    VK_ESCAPE => m.done = Some(0),
+                    VK_ESCAPE => {
+                        CLOSED.with(|c| c.set(Closed::Esc));
+                        m.done = Some(0)
+                    }
                     _ => {}
                 }
                 frame(m);

@@ -3520,7 +3520,9 @@ fn place_start(a: &mut App, h: HWND, start: bool) {
     // Start's window reaches down to the work area's bottom, its panel a margin above that: its
     // bottom a little above the shelf's top leaves a clear gap between them.
     let bottom = top - (START_GAP * d.scale).round() as i32;
-    let (x, w, h_) = if mon == here { (r.left, r.right - r.left, r.bottom - r.top) } else { (m.left, m.right - m.left, bottom - m.top) };
+    let (w, h_) = if mon == here { (r.right - r.left, r.bottom - r.top) } else { (m.right - m.left, bottom - m.top) };
+    // Centered on the display: Start's panel sits in the middle of its (full-width) window.
+    let x = m.left + ((m.right - m.left) - w) / 2;
     let y = bottom - h_;
     if (x, y, w, h_) != (r.left, r.top, r.right - r.left, r.bottom - r.top) {
         unsafe {

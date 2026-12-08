@@ -1705,6 +1705,7 @@ impl App {
             || crate::settings::needs_frame(self)
             || crate::dock::needs_frame(self)
             || crate::menubar::needs_frame(self)
+            || crate::mbpanel::needs_frame(self)
             || self.face.iter().any(|s| !s.settled())
             || (self.face_visible() && (self.face[crate::face::BOUNCE].value > 0.02 || self.face[crate::face::SPIN].value > 0.02 || self.face[crate::face::STAR].value > 0.02 || self.face[crate::face::TEAR].value > 0.02))
             || (self.expanded && self.page == Page::Ask && (self.ask.busy || (self.ask.shown as usize) < self.ask.answer.chars().count()))
@@ -1828,6 +1829,7 @@ impl App {
         crate::settings::frame(self, dt);
         crate::dock::frame(self);
         crate::menubar::frame(self);
+        crate::mbpanel::frame(self);
         self.dirty = false;
         if !moving {
             self.update_region(true);
@@ -2299,36 +2301,7 @@ impl App {
                     self.set_page(Page::Panel);
                 }
             }
-            Act::Quick(n) => match n {
-                0 => {
-                    let on = !self.radios.wifi.unwrap_or(false);
-                    self.radios.wifi = Some(on); // answer instantly; the radio follows
-                    crate::quick::set_radio(false, on);
-                }
-                1 => {
-                    let on = !self.radios.bluetooth.unwrap_or(false);
-                    self.radios.bluetooth = Some(on);
-                    crate::quick::set_radio(true, on);
-                }
-                2 => {
-                    let m = !self.mic_muted.unwrap_or(false);
-                    crate::quick::set_mic_muted(m);
-                    self.mic_muted = crate::quick::mic_muted();
-                }
-                3 => {
-                    self.awake = !self.awake;
-                    crate::quick::set_keep_awake(self.awake);
-                }
-                4 => {
-                    self.dark = !self.dark;
-                    crate::quick::set_dark_mode(self.dark);
-                }
-                5 => {
-                    self.collapse();
-                    crate::quick::snip();
-                }
-                _ => {}
-            },
+            Act::Quick(n) => self.quick_toggle(n),
             Act::QSlider(k) => self.quick_slide(k, x),
             Act::PanelView(v) => {
                 self.panel_view = v;
@@ -2815,6 +2788,42 @@ impl App {
     }
 
     /// Drag on a quick panel slider: brightness or volume follows the pointer.
+    /// A quick setting's switch: 0 Wi-Fi, 1 Bluetooth, 2 microphone, 3 keep awake, 4 dark mode,
+    /// 5 snip.
+    pub fn quick_toggle(&mut self, n: u8) {
+        match n {
+            0 => {
+                let on = !self.radios.wifi.unwrap_or(false);
+                self.radios.wifi = Some(on); // answer instantly; the radio follows
+                crate::quick::set_radio(false, on);
+            }
+            1 => {
+                let on = !self.radios.bluetooth.unwrap_or(false);
+                self.radios.bluetooth = Some(on);
+                crate::quick::set_radio(true, on);
+            }
+            2 => {
+                let m = !self.mic_muted.unwrap_or(false);
+                crate::quick::set_mic_muted(m);
+                self.mic_muted = crate::quick::mic_muted();
+            }
+            3 => {
+                self.awake = !self.awake;
+                crate::quick::set_keep_awake(self.awake);
+            }
+            4 => {
+                self.dark = !self.dark;
+                crate::quick::set_dark_mode(self.dark);
+            }
+            5 => {
+                self.collapse();
+                crate::quick::snip();
+            }
+            _ => {}
+        }
+        self.dirty = true;
+    }
+
     pub fn quick_slide(&mut self, k: u8, x: f32) {
         let Some(r) = self.hit_rect(Act::QSlider(k)) else { return };
         let f = ((x - r[0]) / r[2]).clamp(0.0, 1.0);
@@ -3675,6 +3684,8 @@ impl App {
                             self.wifi_pw = None;
                             self.edit = Editor::default();
                         }
+                        // The menu bar's Wi-Fi panel is open: it asks.
+                        Err(e) if e == "password" && crate::mbpanel::ask_password(&ssid) => self.wifi_note = None,
                         Err(e) if e == "password" => {
                             // Ask for it right here, in the panel.
                             self.wifi_note = None;
@@ -3932,7 +3943,10 @@ impl App {
                     if self.peek.as_ref().map(|p| &p.kind) != Some(&PeekKind::Volume) {
                         self.level.snap(if m { 0.0 } else { v });
                     }
-                    self.peek(PeekKind::Volume, 1600);
+                    // The bar's Control Center already shows it.
+                    if crate::mbpanel::open_kind() != Some(crate::mbpanel::Kind::Control) {
+                        self.peek(PeekKind::Volume, 1600);
+                    }
                 }
             }
             WM_APP_DEVICE => {
@@ -4414,7 +4428,8 @@ impl App {
             let b = v.min(100) as f32 / 100.0;
             // Dragging the panel slider: Windows' echoes arrive late; ignore them so the knob
             // never jumps back, and no brightness peek while the panel already shows it.
-            if matches!(self.press, Some((Act::QSlider(0), _, _))) || (self.expanded && self.page == Page::Panel) {
+            let shown = (self.expanded && self.page == Page::Panel) || crate::mbpanel::open_kind() == Some(crate::mbpanel::Kind::Control);
+            if matches!(self.press, Some((Act::QSlider(0), _, _))) || shown {
                 if !matches!(self.press, Some((Act::QSlider(0), _, _))) {
                     self.brightness = b;
                 }

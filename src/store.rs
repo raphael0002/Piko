@@ -607,11 +607,15 @@ pub struct MenuBarCfg {
     pub search: bool,
     /// Running apps' notification-area icons.
     pub tray: bool,
+    /// Bluetooth's own item (its panel is also in the Control Center).
+    pub bluetooth: bool,
+    /// The bell: notifications, with a dot while there are some.
+    pub notes: bool,
 }
 
 impl Default for MenuBarCfg {
     fn default() -> Self {
-        Self { on: true, hide: 0, displays: 0, look: 0, clock: 2, control: true, battery: true, battery_pct: true, language: true, search: true, tray: true }
+        Self { on: true, hide: 0, displays: 0, look: 0, clock: 2, control: true, battery: true, battery_pct: true, language: true, search: true, tray: true, bluetooth: false, notes: true }
     }
 }
 

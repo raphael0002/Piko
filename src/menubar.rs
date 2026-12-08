@@ -72,6 +72,9 @@ enum Item {
     Search,
     /// The running apps' notification-area icons, behind one button (a dropdown).
     Tray,
+    Bluetooth,
+    /// The bell: the notifications panel.
+    Notes,
 }
 
 /// One notification-area icon on the bar: its tooltip, its program and its picture.
@@ -526,6 +529,9 @@ struct View {
     lang: Option<String>,
     /// How many tray icons there are (the button shows while there are any).
     tray: usize,
+    /// Notifications waiting (the bell gets a dot).
+    notes: usize,
+    bluetooth: Option<bool>,
     dark: bool,
     /// Half the closed notch's width, in steps of 4 DIPs.
     notch: u32,
@@ -539,6 +545,8 @@ fn view(a: &App, bars: &Bars) -> View {
         app: bars.front.1.clone(),
         clock: bars.clock.clone(),
         tray: bars.tray.len(),
+        notes: if cfg.notes { a.visible_notes().count() } else { 0 },
+        bluetooth: a.radios.bluetooth,
         battery: battery.filter(|_| cfg.battery),
         volume: ((a.volume * 100.0).round() as u8, a.muted),
         net: a.net.as_ref().map_or((false, false), |n| (n.online, n.wifi)),
@@ -552,7 +560,7 @@ fn signature(v: &View, cfg: &MenuBarCfg) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     v.hash(&mut h);
-    (cfg.look, cfg.search, cfg.control, cfg.clock, cfg.battery, cfg.battery_pct, cfg.language, cfg.tray).hash(&mut h);
+    (cfg.look, cfg.search, cfg.control, cfg.clock, cfg.battery, cfg.battery_pct, cfg.language, cfg.tray, cfg.bluetooth, cfg.notes).hash(&mut h);
     h.finish()
 }
 
@@ -585,6 +593,9 @@ fn items(g: &Gfx, v: &View, cfg: &MenuBarCfg) -> (Vec<(Item, f32)>, Vec<(Item, f
     // Like the Mac's: the clock at the edge, the system's own items next, then the apps' icons;
     // the apps' icons are the first to go when the notch leaves too little room.
     let mut right = vec![(Item::Clock, text(&v.clock, MEDIUM))];
+    if cfg.notes {
+        right.push((Item::Notes, 32.0));
+    }
     if cfg.control {
         right.push((Item::Control, 32.0));
     }
@@ -595,6 +606,9 @@ fn items(g: &Gfx, v: &View, cfg: &MenuBarCfg) -> (Vec<(Item, f32)>, Vec<(Item, f
         right.push((Item::Battery, if cfg.battery_pct { 40.0 + text(&format!("{pct}%"), MEDIUM) - 20.0 } else { 36.0 }));
     }
     right.push((Item::Network, 32.0));
+    if cfg.bluetooth && v.bluetooth.is_some() {
+        right.push((Item::Bluetooth, 30.0));
+    }
     right.push((Item::Volume, 32.0));
     if let Some(l) = &v.lang {
         right.push((Item::Language, text(l, MEDIUM)));
@@ -713,6 +727,14 @@ fn draw(b: &mut Bar, v: &View, cfg: &MenuBarCfg, style: (bool, bool)) {
             Item::Network if !v.net.0 => shadow(&|k| g.icon(ic::WIFI, x + iw / 2.0, cy, 14.0, [k[0], k[1], k[2], k[3] * 0.35])),
             Item::Network => glyph(if v.net.1 { ic::WIFI } else { ic::ETHERNET }, 14.0),
             Item::Search => glyph(ic::SEARCH, 13.0),
+            Item::Bluetooth => shadow(&|k| g.icon(ic::BLUETOOTH, x + iw / 2.0, cy, 13.0, [k[0], k[1], k[2], k[3] * if v.bluetooth == Some(true) { 1.0 } else { 0.4 }])),
+            Item::Notes => {
+                glyph(ic::BELL, 14.0);
+                if v.notes > 0 {
+                    // A dot while something waits, like an app's badge.
+                    g.circle(x + iw / 2.0 + 6.0, cy - 6.0, 3.5, hex(0xFF453A, 1.0));
+                }
+            }
             Item::Language => label(v.lang.as_deref().unwrap_or(""), MEDIUM, Align::Center),
             // Up while its dropdown is open, like the taskbar's "Show hidden icons".
             Item::Tray => glyph(if b.open == Some(Item::Tray) { ic::CHEVRON_UP } else { ic::CHEVRON_DOWN }, 11.0),
@@ -822,6 +844,51 @@ fn bar_mut(a: &mut App, hwnd: HWND) -> Option<&mut Bar> {
     a.menubar.as_mut()?.wins.iter_mut().find(|b| b.hwnd == hwnd)
 }
 
+/// One of the bar's windows (the panels leave clicks on it to the bar).
+pub fn is_bar(h: HWND) -> bool {
+    crate::with_app_pub(|a| a.menubar.as_ref().is_some_and(|m| m.wins.iter().any(|b| b.hwnd == h))).unwrap_or(false)
+}
+
+/// The panel item `it` opens; it stays lit while the panel is open. `true` if it opened.
+fn open_panel(a: &mut App, hwnd: HWND, it: Item) -> bool {
+    use crate::mbpanel::Kind;
+    let kind = match it {
+        Item::Clock => Kind::Calendar,
+        Item::Network => Kind::Wifi,
+        Item::Bluetooth => Kind::Bluetooth,
+        Item::Notes => Kind::Notes,
+        _ => Kind::Control,
+    };
+    let Some(b) = bar_mut(a, hwnd) else { return false };
+    // Under the item, or the bar's right end when it isn't shown (squeezed out by the notch).
+    let mut wr = RECT::default();
+    let _ = unsafe { GetWindowRect(b.hwnd, &mut wr) };
+    let r = b.hits.iter().find(|h| h.0 == it).map(|h| h.1).unwrap_or([b.w - EDGE_PAD - 40.0, 0.0, 40.0, HEIGHT]);
+    let px = |v: f32| (v * b.scale).round() as i32;
+    let anchor = RECT { left: wr.left + px(r[0]), top: wr.top, right: wr.left + px(r[0] + r[2]), bottom: wr.bottom };
+    let was = crate::mbpanel::open_kind();
+    crate::mbpanel::toggle(a, kind, anchor);
+    let open = crate::mbpanel::open_kind();
+    if let Some(m) = a.menubar.as_mut() {
+        for b in &mut m.wins {
+            let mine = b.hwnd == hwnd && open.is_some();
+            b.open = if mine { Some(it) } else { None };
+            b.dirty = true;
+        }
+    }
+    open.is_some() || was.is_some()
+}
+
+/// The panel closed: its item goes dark.
+pub fn panel_closed(a: &mut App) {
+    if let Some(m) = a.menubar.as_mut() {
+        for b in m.wins.iter_mut().filter(|b| b.open.is_some() && !crate::menu::is_open()) {
+            b.open = None;
+            b.dirty = true;
+        }
+    }
+}
+
 /// Just under item rect `r` (DIPs) of bar `b`, in screen pixels: where its menu opens.
 fn below(b: &Bar, r: [f32; 4]) -> POINT {
     let mut wr = RECT::default();
@@ -917,7 +984,7 @@ fn on_msg(a: &mut App, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<L
             }
             let mut p = POINT::default();
             let over = unsafe { GetCursorPos(&mut p).is_ok() && WindowFromPoint(p) == hwnd };
-            if !over && !crate::menu::is_open() && !crate::tray::menu_active() {
+            if !over && !crate::menu::is_open() && !crate::mbpanel::is_open() && !crate::tray::menu_active() {
                 b.peek = false;
                 let want = wants_shown(&cfg, b);
                 reveal(b, want, anim);
@@ -973,25 +1040,19 @@ fn on_msg(a: &mut App, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<L
 /// A click on `it` (`None`: the bar itself). Most items do their thing at once, like the Mac's;
 /// Start's right click, the app's name, the battery and every right click open a menu.
 fn click(a: &mut App, hwnd: HWND, it: Option<Item>, at: POINT, right: bool) {
+    // Anything else the bar opens replaces its panel.
+    let panel_item = !right && matches!(it, Some(Item::Clock | Item::Control | Item::Volume | Item::Network | Item::Bluetooth | Item::Notes));
+    if !panel_item {
+        crate::mbpanel::close();
+    }
     use crate::sys::win_chord;
     let mon = bar_mut(a, hwnd).map(|b| b.mon).unwrap_or_default();
     match (it, right) {
         // Windows' Start, where it always opens: just above the dock.
         (Some(Item::Start), false) => crate::dock::open_start(mon),
-        (Some(Item::Clock), false) => {
-            if !a.open_from_bar(3) {
-                win_chord(Some(VK_N));
-            }
-        }
-        (Some(Item::Control | Item::Volume), false) => {
-            if !a.open_from_bar(0) {
-                win_chord(Some(VK_A));
-            }
-        }
-        (Some(Item::Network), false) => {
-            if !a.open_from_bar(1) {
-                win_chord(Some(VK_A));
-            }
+        // The bar's own panels, dropped from under their item.
+        (Some(it @ (Item::Clock | Item::Control | Item::Volume | Item::Network | Item::Bluetooth | Item::Notes)), false) => {
+            open_panel(a, hwnd, it);
         }
         (Some(Item::Search), false) => {
             if !a.open_from_bar(2) {
@@ -1241,7 +1302,28 @@ fn run_job() {
         })
     });
     let Some(Some(c)) = ctx else { return };
-    let chosen = crate::menu::show_at(c.hwnd, menu_for(&c), c.at);
+    // A tray app right-clicked: its actions open beside the tray menu, which stays up. Esc or a
+    // click back in the tray menu returns to it; a choice or a click elsewhere closes both.
+    let chosen = loop {
+        if c.item == Some(Item::Tray) {
+            crate::menu::hold();
+        }
+        let n = crate::menu::show_at(c.hwnd, menu_for(&c), c.at);
+        if n < M_TRAY_APP || !crate::menu::right_clicked() {
+            break n;
+        }
+        if tray_app_menu(&c, (n - M_TRAY_APP) as usize) {
+            break 0;
+        }
+        match crate::menu::closed() {
+            crate::menu::Closed::Esc => {}
+            crate::menu::Closed::Outside(p, right) if crate::menu::held_rect().is_some_and(|r| p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom) => {
+                crate::menu::click_held(p, right);
+            }
+            _ => break 0,
+        }
+    };
+    crate::menu::release();
     crate::with_app_pub(|a| {
         if let Some(b) = bar_mut(a, c.hwnd) {
             b.open = None;
@@ -1255,10 +1337,7 @@ fn run_job() {
     match chosen {
         0 => {}
         n if n >= M_TRAY_APP => {
-            let i = (n - M_TRAY_APP) as usize;
-            if crate::menu::right_clicked() {
-                tray_app_menu(&c, i);
-            } else if let Some((name, exe, _)) = c.tray.get(i) {
+            if let Some((name, exe, _)) = c.tray.get((n - M_TRAY_APP) as usize) {
                 // The app's own action, as a left click on its icon; what it opens comes under the bar.
                 crate::tray::activate(name.clone(), exe.clone(), c.at, false);
             }
@@ -1267,10 +1346,11 @@ fn run_job() {
     }
 }
 
-/// A tray app's actions, opened where it was right-clicked: like the taskbar's, plus End task.
-fn tray_app_menu(c: &Ctx, i: usize) {
+/// A tray app's actions, beside the tray menu at its row: like the taskbar's, plus End task.
+/// `true` once one was chosen (the tray menu then closes too).
+fn tray_app_menu(c: &Ctx, i: usize) -> bool {
     use crate::menu::Entry;
-    let Some((name, exe, img)) = c.tray.get(i).cloned() else { return };
+    let Some((name, exe, img)) = c.tray.get(i).cloned() else { return false };
     let path = crate::tray::resolve(&exe);
     let pids = crate::tray::pids(&exe);
     let windows: Vec<HWND> = app_windows().into_iter().filter(|w| {
@@ -1286,11 +1366,16 @@ fn tray_app_menu(c: &Ctx, i: usize) {
         Entry::item(A_EXPLORER, "Show in File Explorer").icon(ic::FOLDER).enabled(std::path::Path::new(&path).is_absolute()),
         Entry::Sep,
         Entry::item(A_CLOSE, match windows.len() { 0 => "Close window".to_string(), 1 => "Close window".to_string(), n => format!("Close all {n} windows") }).icon(ic::CLOSE).enabled(!windows.is_empty()),
-        Entry::item(A_END, "End task").danger().enabled(!pids.is_empty()),
+        Entry::item(A_END, "End task").icon(ic::STOP).danger().enabled(!pids.is_empty()),
     ];
     let mut at = POINT::default();
     let _ = unsafe { GetCursorPos(&mut at) };
-    match crate::menu::show_at(c.hwnd, entries, at) {
+    let n = crate::menu::show_beside(c.hwnd, entries);
+    if n == 0 {
+        return false;
+    }
+    crate::menu::release();
+    match n {
         A_OPEN => crate::tray::activate(name, exe, c.at, false),
         A_APP_MENU => crate::tray::activate(name, exe, at, true),
         A_EXPLORER => crate::sys::reveal(&path),
@@ -1320,6 +1405,7 @@ fn tray_app_menu(c: &Ctx, i: usize) {
         }
         _ => {}
     }
+    true
 }
 
 /// Changes the menu bar's settings and applies them.
@@ -1368,13 +1454,13 @@ fn perform(c: &Ctx, id: u32) {
         },
         n @ M_CLOCK_STYLE..=32 => set_cfg(|m| m.clock = (n - M_CLOCK_STYLE) as u8),
         M_CALENDAR => {
-            if crate::with_app_pub(|a| a.open_from_bar(3)) != Some(true) {
+            if crate::with_app_pub(|a| open_panel(a, c.hwnd, Item::Clock)) != Some(true) {
                 win_chord(Some(VK_N));
             }
         }
         M_NOTIFICATIONS => win_chord(Some(VK_N)),
         M_PERCH_NOTIFICATIONS => {
-            if crate::with_app_pub(|a| a.open_from_bar(4)) != Some(true) {
+            if crate::with_app_pub(|a| open_panel(a, c.hwnd, Item::Notes)) != Some(true) {
                 win_chord(Some(VK_N));
             }
         }
@@ -1388,12 +1474,12 @@ fn perform(c: &Ctx, id: u32) {
         M_SOUND_SETTINGS => open_path("ms-settings:sound"),
         M_MIXER => open_path("ms-settings:apps-volume"),
         M_CONTROL => {
-            if crate::with_app_pub(|a| a.open_from_bar(0)) != Some(true) {
+            if crate::with_app_pub(|a| open_panel(a, c.hwnd, Item::Control)) != Some(true) {
                 win_chord(Some(VK_A));
             }
         }
         M_WIFI => {
-            if crate::with_app_pub(|a| a.open_from_bar(1)) != Some(true) {
+            if crate::with_app_pub(|a| open_panel(a, c.hwnd, Item::Network)) != Some(true) {
                 open_path("ms-settings:network-wifi");
             }
         }
@@ -1546,10 +1632,10 @@ mod tests {
         b.notch = true;
         b.reveal.snap(0.0);
         reveal(&mut b, true, false);
-        let v = View { app: "Character Map".into(), clock: clock_text(2), battery: Some((76, false)), volume: (40, false), net: (true, true), lang: Some("EN".into()), tray: 3, dark: true, notch: 102 };
+        let v = View { app: "Character Map".into(), notes: 2, bluetooth: Some(true), clock: clock_text(2), battery: Some((76, false)), volume: (40, false), net: (true, true), lang: Some("EN".into()), tray: 3, dark: true, notch: 102 };
         draw(&mut b, &v, &cfg, (true, false));
         let kinds: Vec<Item> = b.hits.iter().map(|h| h.0).collect();
-        assert_eq!(kinds, [Item::Start, Item::App, Item::Clock, Item::Control, Item::Search, Item::Battery, Item::Network, Item::Volume, Item::Language, Item::Tray]);
+        assert_eq!(kinds, [Item::Start, Item::App, Item::Clock, Item::Notes, Item::Control, Item::Search, Item::Battery, Item::Network, Item::Volume, Item::Language, Item::Tray]);
         let mid = b.w / 2.0;
         assert!(b.hits.iter().all(|(_, r)| r[0] + r[2] <= mid - 102.0 || r[0] >= mid + 102.0), "clear of the notch");
         let mut r = RECT::default();
