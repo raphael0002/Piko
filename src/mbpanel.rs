@@ -33,6 +33,8 @@ pub enum Kind {
     Notes,
     Calendar,
     Music,
+    /// The apps running in the background (the notification area).
+    Tray,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -59,6 +61,8 @@ enum Hit {
     /// 0 previous, 1 play/pause, 2 next.
     Media(u8),
     Seek,
+    /// A background app's row.
+    App(usize),
 }
 
 const W: f32 = 320.0;
@@ -67,6 +71,9 @@ const ROW: f32 = 34.0;
 /// Rows of a list shown at once; the wheel scrolls the rest.
 const LIST_MAX: usize = 7;
 const NOTES_MAX: usize = 5;
+const TRAY_MAX: usize = 9;
+/// Pixels a wheel notch scrolls.
+const WHEEL_STEP: f32 = 56.0;
 const CARD: f32 = 66.0;
 const BLUE: Rgba = hex(0x0A84FF, 1.0);
 const WHITE: Rgba = hex(0xFFFFFF, 0.96);
@@ -100,7 +107,12 @@ struct Panel {
     press: Option<Hit>,
     drag: Option<u8>,
     hits: Vec<(Hit, [f32; 4])>,
-    first: usize,
+    /// The list's scroll (DIPs), eased, and how far it can go (from the last frame).
+    scroll: Spring,
+    scroll_max: f32,
+    /// A background app right-clicked: its menu opens once the App is free (row top, screen px).
+    pending: Option<(usize, i32)>,
+    tray_icons: HashMap<String, Image>,
     cal_off: i64,
     cal_sel: Option<i64>,
     /// A secured network asking for its password, and what is typed.
@@ -118,6 +130,13 @@ thread_local! {
     static PANEL: RefCell<Option<Panel>> = const { RefCell::new(None) };
     static SPARE: RefCell<Option<(HWND, Gfx, f32)>> = const { RefCell::new(None) };
     static HOOKS: RefCell<Option<(HHOOK, HHOOK)>> = const { RefCell::new(None) };
+}
+
+/// The Bluetooth view just opened: a scan for nearby devices follows the paired list.
+static AUTO_SCAN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn take_auto_scan() -> bool {
+    AUTO_SCAN.swap(false, std::sync::atomic::Ordering::Relaxed) && open_kind() == Some(Kind::Bluetooth)
 }
 
 static PANEL_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
@@ -143,7 +162,7 @@ pub fn toggle(a: &mut App, kind: Kind, anchor: RECT) {
         p.kind = kind;
         p.from_control = false;
         p.anchor = anchor;
-        p.first = 0;
+        p.scroll.snap(0.0);
         p.pw = None;
         p.fade.snap(0.0);
         p.fade.to(1.0, anim::spring(0.16, 0.0));
@@ -167,6 +186,9 @@ fn refresh(a: &mut App, kind: Kind) {
         Kind::Control => {
             crate::quick::read_radios();
             a.mic_muted = crate::quick::mic_muted();
+            if let Some(b) = crate::quick::read_brightness() {
+                a.brightness = b as f32 / 100.0;
+            }
         }
         Kind::Wifi => {
             crate::quick::read_radios();
@@ -179,10 +201,12 @@ fn refresh(a: &mut App, kind: Kind) {
             if !a.bt_busy {
                 a.bt_busy = true;
                 a.bt_note = None;
+                AUTO_SCAN.store(true, std::sync::atomic::Ordering::Relaxed);
                 crate::conn::list_bt(false);
             }
         }
         Kind::Notes => crate::notify::refresh(),
+        Kind::Tray => crate::menubar::rescan_tray(a),
         Kind::Calendar | Kind::Music => {}
     }
 }
@@ -263,7 +287,10 @@ fn open(kind: Kind, anchor: RECT) {
                 press: None,
                 drag: None,
                 hits: Vec::new(),
-                first: 0,
+                scroll: Spring::new(0.0, 0.05),
+                scroll_max: 0.0,
+                pending: None,
+                tray_icons: HashMap::new(),
                 cal_off: 0,
                 cal_sel: None,
                 pw: None,
@@ -399,6 +426,7 @@ fn signature(a: &App, p: &Panel) -> u64 {
             a.events.len().hash(&mut s);
             local_at(now_ms()).key().hash(&mut s);
         }
+        Kind::Tray => crate::menubar::tray_names(a).hash(&mut s),
         Kind::Music => {
             if let Some(m) = &a.media {
                 (&m.title, &m.artist, &m.app, m.playing, m.position() / 500, m.dur_ms).hash(&mut s);
@@ -418,7 +446,7 @@ pub fn needs_frame(a: &App) -> bool {
             p.sig = sig;
             p.dirty = true;
         }
-        p.dirty || !p.appear.settled() || !p.fade.settled() || !p.hover.settled()
+        p.dirty || !p.appear.settled() || !p.fade.settled() || !p.hover.settled() || !p.scroll.settled()
     })
 }
 
@@ -434,6 +462,11 @@ pub fn frame(a: &mut App) {
         p.appear.step(dt);
         p.fade.step(dt);
         p.hover.step(dt);
+        // A list that got shorter takes its scroll back with it.
+        if p.scroll.target > p.scroll_max + 0.5 {
+            p.scroll.to(p.scroll_max, anim::spring(0.3, 0.0));
+        }
+        p.scroll.step(dt);
         if p.closing && p.appear.value < 0.02 {
             return true;
         }
@@ -486,9 +519,48 @@ struct Dc<'a> {
     hot: Option<Hit>,
     hover: f32,
     press: Option<Hit>,
+    /// The list's scroll (in), and how far it can go (out).
+    scroll: f32,
+    scroll_max: f32,
 }
 
 impl Dc<'_> {
+    /// A list of `n` rows `rh` tall, at most `max` shown: the rest scroll smoothly under a clip,
+    /// rows easing out at the edges, with a thin scroll bar. `row` draws row `i` at `y`.
+    /// Returns the y under the list.
+    fn list(&mut self, y: f32, n: usize, rh: f32, max: usize, mut row: impl FnMut(&mut Self, usize, f32)) -> f32 {
+        let vh = n.min(max) as f32 * rh;
+        let total = n as f32 * rh;
+        self.scroll_max = (total - vh).max(0.0);
+        let off = self.scroll.clamp(0.0, self.scroll_max);
+        let first_hit = self.hits.len();
+        let base = self.g.alpha.get();
+        self.g.clip(0.0, y, W, vh);
+        for i in 0..n {
+            let ry = y + i as f32 * rh - off;
+            if ry + rh <= y || ry >= y + vh {
+                continue;
+            }
+            let shown = ((ry + rh - y).min(y + vh - ry) / rh).clamp(0.0, 1.0);
+            self.g.alpha.set(base * (0.15 + 0.85 * shown));
+            row(self, i, ry);
+        }
+        self.g.alpha.set(base);
+        self.g.unclip();
+        // Only what shows takes clicks.
+        for h in &mut self.hits[first_hit..] {
+            let top = h.1[1].max(y);
+            let bottom = (h.1[1] + h.1[3]).min(y + vh);
+            h.1[1] = top;
+            h.1[3] = (bottom - top).max(0.0);
+        }
+        if self.scroll_max > 0.0 {
+            let bh = (vh * vh / total).max(24.0);
+            let by = y + (vh - bh) * off / self.scroll_max;
+            self.g.fill_rrect(W - 6.0, by, 3.0, bh, 1.5, hex(0xFFFFFF, 0.25));
+        }
+        y + vh
+    }
     fn hit(&mut self, h: Hit, r: [f32; 4]) {
         self.hits.push((h, r));
     }
@@ -572,14 +644,16 @@ fn draw(a: &App, p: &mut Panel) -> f32 {
     }
     p.gfx.stroke_rrect(0.5, 0.5, W - 1.0, ph - 1.0, 8.0, 1.0, hex(0xFFFFFF, 0.09));
     let mut icons = std::mem::take(&mut p.icons);
-    let mut dc = Dc { g: &p.gfx, hits: Vec::new(), hot: p.hot, hover: p.hover.value.clamp(0.0, 1.0), press: p.press };
+    let mut tray_icons = std::mem::take(&mut p.tray_icons);
+    let mut dc = Dc { g: &p.gfx, hits: Vec::new(), hot: p.hot, hover: p.hover.value.clamp(0.0, 1.0), press: p.press, scroll: p.scroll.value, scroll_max: 0.0 };
     let h = match p.kind {
         Kind::Control => control(a, &mut dc),
         Kind::Wifi => wifi(a, p, &mut dc),
         Kind::Bluetooth => bluetooth(a, p, &mut dc),
-        Kind::Notes => notes(a, p, &mut icons, &mut dc),
+        Kind::Notes => notes(a, &mut icons, &mut dc),
         Kind::Calendar => calendar(a, p, &mut dc),
         Kind::Music => music(a, &mut dc),
+        Kind::Tray => tray(a, &mut tray_icons, &mut dc),
     };
     // Progress moves on its own while it plays: a tick redraws it.
     unsafe {
@@ -589,9 +663,11 @@ fn draw(a: &App, p: &mut Panel) -> f32 {
             let _ = KillTimer(Some(p.hwnd), T_TICK);
         }
     }
-    let hits = dc.hits;
+    let (hits, scroll_max) = (dc.hits, dc.scroll_max);
     p.hits = hits;
+    p.scroll_max = scroll_max;
     p.icons = icons;
+    p.tray_icons = tray_icons;
     p.gfx.set_xf(base);
     p.gfx.alpha.set(1.0);
     let _ = p.gfx.end();
@@ -664,25 +740,27 @@ fn control(a: &App, dc: &mut Dc) -> f32 {
         dc.hit(Hit::Quick(q), [x, y, sw, sh]);
     }
     y += sh + 8.0;
-    // ---- display and sound ----
+    // ---- display and sound: tall, round sliders, the icon riding in the fill ----
     let vol = a.volume_level();
     for (k, title, v) in [(0u8, "Display", a.brightness), (1, "Sound", vol)] {
-        let bh = 56.0;
-        g.fill_rrect(PAD, y, W - PAD * 2.0, bh, 12.0, hex(0xFFFFFF, 0.07));
-        g.text(title, PAD + 12.0, y + 6.0, 120.0, 18.0, 12.0, SEMIBOLD, Align::Left, WHITE);
-        g.text(&format!("{}%", (v.clamp(0.0, 1.0) * 100.0).round()), W - PAD - 72.0, y + 6.0, 60.0, 18.0, 11.5, SEMIBOLD, Align::Right, FAINT);
-        let (sx, sy, sw_, sh_) = (PAD + 12.0, y + 28.0, W - PAD * 2.0 - 24.0, 20.0);
+        let bh = 76.0;
+        g.fill_rrect(PAD, y, W - PAD * 2.0, bh, 14.0, hex(0xFFFFFF, 0.07));
+        g.text(title, PAD + 14.0, y + 8.0, 140.0, 20.0, 12.5, SEMIBOLD, Align::Left, WHITE);
+        g.text(&format!("{}%", (v.clamp(0.0, 1.0) * 100.0).round()), W - PAD - 74.0, y + 8.0, 60.0, 20.0, 12.0, MEDIUM, Align::Right, DIM);
+        let (sx, sy, sw_, sh_) = (PAD + 12.0, y + 36.0, W - PAD * 2.0 - 24.0, 30.0);
         let l = dc.lit(Hit::Slider(k));
-        g.fill_rrect(sx, sy, sw_, sh_, sh_ / 2.0, hex(0xFFFFFF, 0.14 + 0.04 * l));
+        g.fill_rrect(sx, sy, sw_, sh_, sh_ / 2.0, hex(0xFFFFFF, 0.13 + 0.04 * l));
         let filled = (sw_ * v.clamp(0.0, 1.0)).max(sh_);
-        g.fill_rrect(sx, sy, filled, sh_, sh_ / 2.0, hex(0xF5F5FA, 0.95));
-        let glyph = if k == 0 { ic::SUN } else if a.muted || vol < 0.01 { ic::MUTE } else { ic::VOLUME };
-        g.icon(glyph, sx + 11.0, sy + sh_ / 2.0, 10.5, hex(0x15151D, 0.8));
+        g.fill_rrect(sx, sy, filled, sh_, sh_ / 2.0, hex(0xF5F5FA, 0.96));
+        // A soft edge where the fill ends, like a knob.
+        g.circle(sx + filled - sh_ / 2.0, sy + sh_ / 2.0, sh_ / 2.0 - 3.0, hex(0xFFFFFF, 1.0));
+        let glyph = if k == 0 { ic::SUN } else if a.muted || vol < 0.01 { ic::MUTE } else if vol < 0.34 { ic::VOL_1 } else if vol < 0.67 { ic::VOL_2 } else { ic::VOL_3 };
+        g.icon(glyph, sx + 15.0, sy + sh_ / 2.0, 13.0, hex(0x15151D, 0.78));
         if k == 1 {
             // The speaker mutes.
-            dc.hit(Hit::Mute, [sx, sy, 22.0, sh_]);
+            dc.hit(Hit::Mute, [sx, sy, 30.0, sh_]);
         }
-        dc.hit(Hit::Slider(k), [sx, sy - 4.0, sw_, sh_ + 8.0]);
+        dc.hit(Hit::Slider(k), [sx, sy - 6.0, sw_, sh_ + 12.0]);
         y += bh + 8.0;
     }
     y - 8.0 + PAD
@@ -711,25 +789,26 @@ fn wifi(a: &App, p: &Panel, dc: &mut Dc) -> f32 {
         y += 22.0;
         match &a.wifi {
             Some(Ok(list)) if !list.is_empty() => {
-                let first = p.first.min(list.len().saturating_sub(LIST_MAX));
-                for (i, n) in list.iter().enumerate().skip(first).take(LIST_MAX) {
-                    dc.row_bg(Hit::Net(i), y, ROW);
-                    g.icon(wifi_glyph(n.bars), PAD + 14.0, y + ROW / 2.0, 13.0, if n.connected { BLUE } else { WHITE });
+                y = dc.list(y, list.len(), ROW, LIST_MAX, |dc, i, ry| {
+                    let n = &list[i];
+                    let g = dc.g;
+                    dc.row_bg(Hit::Net(i), ry, ROW);
+                    g.icon(wifi_glyph(n.bars), PAD + 14.0, ry + ROW / 2.0, 13.0, if n.connected { BLUE } else { WHITE });
                     let right = if n.secure { 40.0 } else { 22.0 };
-                    g.text(&n.ssid, PAD + 34.0, y, W - PAD * 2.0 - 34.0 - right, ROW, 13.0, if n.connected { SEMIBOLD } else { MEDIUM }, Align::Left, WHITE);
+                    g.text(&n.ssid, PAD + 34.0, ry, W - PAD * 2.0 - 34.0 - right, ROW, 13.0, if n.connected { SEMIBOLD } else { MEDIUM }, Align::Left, WHITE);
                     if n.secure {
-                        g.icon(ic::LOCK, W - PAD - 30.0, y + ROW / 2.0, 10.0, FAINT);
+                        g.icon(ic::LOCK, W - PAD - 30.0, ry + ROW / 2.0, 10.0, FAINT);
                     }
                     if n.connected {
-                        g.icon(ic::CHECK, W - PAD - 12.0, y + ROW / 2.0, 10.0, BLUE);
+                        g.icon(ic::CHECK, W - PAD - 12.0, ry + ROW / 2.0, 10.0, BLUE);
                     }
-                    dc.hit(Hit::Net(i), [PAD - 6.0, y, W - (PAD - 6.0) * 2.0, ROW]);
-                    y += ROW;
-                }
-                if list.len() > LIST_MAX {
-                    g.text(&format!("{} of {} · scroll for more", (first + LIST_MAX).min(list.len()), list.len()), PAD + 4.0, y, W - PAD * 2.0, 20.0, 10.5, MEDIUM, Align::Left, FAINT);
-                    y += 20.0;
-                }
+                    dc.hit(Hit::Net(i), [PAD - 6.0, ry, W - (PAD - 6.0) * 2.0, ROW]);
+                });
+            }
+            // Still looking (the adapter can take a moment): say so rather than the error.
+            Some(Err(_)) if a.wifi_busy => {
+                g.text("Looking for networks…", PAD + 4.0, y, W - PAD * 2.0, 30.0, 12.0, MEDIUM, Align::Left, FAINT);
+                y += 30.0;
             }
             Some(Err(e)) => {
                 g.text(e, PAD + 4.0, y, W - PAD * 2.0 - 8.0, 30.0, 12.0, MEDIUM, Align::Left, FAINT);
@@ -790,17 +869,17 @@ fn bluetooth(a: &App, p: &Panel, dc: &mut Dc) -> f32 {
             g.text(if a.bt_busy { "Looking for devices…" } else { "No devices" }, PAD + 4.0, y, W - PAD * 2.0, 30.0, 12.0, MEDIUM, Align::Left, FAINT);
             y += 30.0;
         }
-        let first = p.first.min(a.bt.len().saturating_sub(LIST_MAX));
-        for (i, d) in a.bt.iter().enumerate().skip(first).take(LIST_MAX) {
-            dc.row_bg(Hit::Dev(i), y, ROW);
-            g.circle(PAD + 14.0, y + ROW / 2.0, 12.0, if d.connected { BLUE } else { hex(0xFFFFFF, 0.12) });
-            g.icon(ic::BLUETOOTH, PAD + 14.0, y + ROW / 2.0, 11.0, WHITE);
-            g.text(&d.name, PAD + 34.0, y, W - PAD * 2.0 - 110.0, ROW, 13.0, MEDIUM, Align::Left, WHITE);
+        y = dc.list(y, a.bt.len(), ROW, LIST_MAX, |dc, i, ry| {
+            let d = &a.bt[i];
+            let g = dc.g;
+            dc.row_bg(Hit::Dev(i), ry, ROW);
+            g.circle(PAD + 14.0, ry + ROW / 2.0, 12.0, if d.connected { BLUE } else { hex(0xFFFFFF, 0.12) });
+            g.icon(ic::BLUETOOTH, PAD + 14.0, ry + ROW / 2.0, 11.0, WHITE);
+            g.text(&d.name, PAD + 34.0, ry, W - PAD * 2.0 - 110.0, ROW, 13.0, MEDIUM, Align::Left, WHITE);
             let state = if d.connected { "Connected" } else if d.paired { "Paired" } else { "Pair" };
-            g.text(state, W - PAD - 84.0, y, 80.0, ROW, 11.5, MEDIUM, Align::Right, if d.paired || d.connected { FAINT } else { BLUE });
-            dc.hit(Hit::Dev(i), [PAD - 6.0, y, W - (PAD - 6.0) * 2.0, ROW]);
-            y += ROW;
-        }
+            g.text(state, W - PAD - 84.0, ry, 80.0, ROW, 11.5, MEDIUM, Align::Right, if d.paired || d.connected { FAINT } else { BLUE });
+            dc.hit(Hit::Dev(i), [PAD - 6.0, ry, W - (PAD - 6.0) * 2.0, ROW]);
+        });
         if let Some(note) = &a.bt_note {
             g.text(note, PAD + 4.0, y, W - PAD * 2.0, 24.0, 11.5, MEDIUM, Align::Left, DIM);
             y += 24.0;
@@ -826,7 +905,7 @@ fn ago(at_ms: i64, now: i64) -> String {
     }
 }
 
-fn notes(a: &App, p: &Panel, icons: &mut HashMap<u32, Image>, dc: &mut Dc) -> f32 {
+fn notes(a: &App, icons: &mut HashMap<u32, Image>, dc: &mut Dc) -> f32 {
     let g = dc.g;
     let mut y = PAD - 2.0;
     let list: Vec<&crate::notify::Note> = a.visible_notes().collect();
@@ -844,9 +923,10 @@ fn notes(a: &App, p: &Panel, icons: &mut HashMap<u32, Image>, dc: &mut Dc) -> f3
         y += 78.0;
     } else {
         let now = now_ms();
-        let first = p.first.min(list.len().saturating_sub(NOTES_MAX));
         icons.retain(|id, _| list.iter().any(|n| n.id == *id));
-        for n in list.iter().skip(first).take(NOTES_MAX) {
+        y = dc.list(y, list.len(), CARD, NOTES_MAX, |dc, i, y| {
+            let n = list[i];
+            let g = dc.g;
             let l = dc.lit(Hit::Note(n.id));
             g.fill_rrect(PAD, y, W - PAD * 2.0, CARD - 6.0, 12.0, hex(0xFFFFFF, 0.07 + 0.05 * l));
             let ix = PAD + 10.0;
@@ -873,12 +953,7 @@ fn notes(a: &App, p: &Panel, icons: &mut HashMap<u32, Image>, dc: &mut Dc) -> f3
             // The close button first: it sits over the card.
             dc.hit(Hit::NoteClose(n.id), [W - PAD - 28.0, y + 3.0, 24.0, 22.0]);
             dc.hit(Hit::Note(n.id), [PAD, y, W - PAD * 2.0, CARD - 6.0]);
-            y += CARD;
-        }
-        if list.len() > NOTES_MAX {
-            g.text(&format!("{} more · scroll", list.len() - NOTES_MAX), PAD + 4.0, y - 4.0, W - PAD * 2.0, 18.0, 10.5, MEDIUM, Align::Left, FAINT);
-            y += 16.0;
-        }
+        });
     }
     dc.sep(y);
     y += 5.0;
@@ -1030,6 +1105,48 @@ fn music(a: &App, dc: &mut Dc) -> f32 {
     y + 40.0 + PAD
 }
 
+fn tray(a: &App, icons: &mut HashMap<String, Image>, dc: &mut Dc) -> f32 {
+    let g = dc.g;
+    let mut y = PAD - 2.0;
+    let apps = crate::menubar::tray_apps(a);
+    dc.header("Background apps", false, y);
+    if !apps.is_empty() {
+        g.text(&apps.len().to_string(), W - PAD - 64.0, y, 60.0, 32.0, 12.0, MEDIUM, Align::Right, FAINT);
+    }
+    y += 32.0;
+    g.text("Click to open, right-click for more", PAD + 4.0, y - 4.0, W - PAD * 2.0, 18.0, 11.0, MEDIUM, Align::Left, FAINT);
+    y += 18.0;
+    dc.sep(y);
+    y += 6.0;
+    icons.retain(|exe, _| apps.iter().any(|t| &t.1 == exe));
+    if apps.is_empty() {
+        g.text("Nothing running in the background", PAD + 4.0, y, W - PAD * 2.0, 30.0, 12.0, MEDIUM, Align::Left, FAINT);
+        y += 30.0;
+    }
+    y = dc.list(y, apps.len(), ROW, TRAY_MAX, |dc, i, ry| {
+        let (name, exe, img) = &apps[i];
+        let g = dc.g;
+        dc.row_bg(Hit::App(i), ry, ROW);
+        match img {
+            Some((w, h, px)) => {
+                let im = icons.entry(exe.clone()).or_insert_with(|| Image::new(*w, *h, px.clone()));
+                g.image(im, PAD + 6.0, ry + (ROW - 20.0) / 2.0, 20.0, 20.0, 4.0, 1.0);
+            }
+            None => {
+                g.fill_rrect(PAD + 6.0, ry + (ROW - 20.0) / 2.0, 20.0, 20.0, 5.0, hex(0xFFFFFF, 0.14));
+                g.icon(ic::APPS, PAD + 16.0, ry + ROW / 2.0, 10.0, WHITE);
+            }
+        }
+        g.text(name, PAD + 36.0, ry, W - PAD * 2.0 - 44.0, ROW, 13.0, MEDIUM, Align::Left, WHITE);
+        dc.hit(Hit::App(i), [PAD - 6.0, ry, W - (PAD - 6.0) * 2.0, ROW]);
+    });
+    y += 4.0;
+    dc.sep(y);
+    y += 5.0;
+    y = dc.link(Hit::Settings, "Notification area settings…", y);
+    y + PAD - 6.0
+}
+
 // ---------------- input ----------------
 
 fn hit_at(p: &Panel, x: f32, y: f32) -> Option<Hit> {
@@ -1083,7 +1200,7 @@ fn with_panel(f: impl FnOnce(&mut Panel)) {
 fn show_view(p: &mut Panel, k: Kind, from_control: bool) {
     p.kind = k;
     p.from_control = from_control;
-    p.first = 0;
+    p.scroll.snap(0.0);
     p.pw = None;
     p.fade.snap(0.0);
     p.fade.to(1.0, anim::spring(0.16, 0.0));
@@ -1169,6 +1286,7 @@ fn act(a: &mut App, h: Hit) {
                 Kind::Notes => crate::sys::open_path("ms-settings:notifications"),
                 Kind::Calendar => crate::sys::open_path("ms-settings:dateandtime"),
                 Kind::Music => {}
+                Kind::Tray => crate::sys::open_path("ms-settings:taskbar"),
             }
         }
         Hit::Note(id) => {
@@ -1209,6 +1327,14 @@ fn act(a: &mut App, h: Hit) {
             crate::media::command(crate::media::Cmd::Toggle);
         }
         Hit::Seek => {}
+        Hit::App(i) => {
+            if let Some((name, exe, _)) = crate::menubar::tray_apps(a).into_iter().nth(i) {
+                // Its own action, as a left click on its icon; what it opens comes under the bar.
+                let at = PANEL.with(|p| p.borrow().as_ref().map(|p| POINT { x: p.anchor.left, y: p.anchor.bottom }));
+                close();
+                crate::tray::activate(name, exe, at.unwrap_or_default(), false);
+            }
+        }
     }
     a.dirty = true;
 }
@@ -1224,7 +1350,7 @@ unsafe extern "system" fn mouse_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESU
             let inside = p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom;
             // The bar handles its own clicks: its item closes or switches the panel.
             let on_bar = crate::menubar::is_bar(unsafe { WindowFromPoint(p) });
-            if !inside && !on_bar {
+            if !inside && !on_bar && !crate::menu::is_open() {
                 let _ = unsafe { PostMessageW(Some(h), WM_PANEL_CLOSE, WPARAM(1), LPARAM(0)) };
             }
         }
@@ -1237,7 +1363,7 @@ unsafe extern "system" fn key_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT
     if code >= 0 && wp.0 as u32 == WM_KEYDOWN {
         let k = unsafe { &*(lp.0 as *const KBDLLHOOKSTRUCT) };
         let h = HWND(PANEL_HWND.load(std::sync::atomic::Ordering::Relaxed) as _);
-        if k.vkCode == VK_ESCAPE.0 as u32 && !h.is_invalid() && unsafe { GetForegroundWindow() } != h {
+        if k.vkCode == VK_ESCAPE.0 as u32 && !h.is_invalid() && unsafe { GetForegroundWindow() } != h && !crate::menu::is_open() {
             let _ = unsafe { PostMessageW(Some(h), WM_KEYDOWN, WPARAM(VK_ESCAPE.0 as usize), LPARAM(0)) };
             return LRESULT(1);
         }
@@ -1264,7 +1390,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     p.active = true;
                     return false;
                 }
-                p.active
+                // A menu of the panel's own (an app's actions) taking the keyboard isn't leaving.
+                p.active && !crate::menu::is_open()
             });
             // Another app came forward (Alt+Tab, a click in it).
             if lost {
@@ -1300,7 +1427,36 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         _ => crate::with_app_pub(|a| on_input(a, hwnd, msg, wp, lp)).flatten(),
     };
+    run_pending(hwnd);
     r.unwrap_or_else(|| unsafe { DefWindowProcW(hwnd, msg, wp, lp) })
+}
+
+/// A background app right-clicked: its actions in a menu beside the panel, which stays open.
+/// A click back on the panel goes on to it; a choice closes both.
+fn run_pending(hwnd: HWND) {
+    let Some((i, row)) = PANEL.with(|p| p.try_borrow_mut().ok()?.as_mut()?.pending.take()) else { return };
+    let Some(Some(app)) = crate::with_app_pub(|a| crate::menubar::tray_apps(a).into_iter().nth(i)) else { return };
+    let mut wr = RECT::default();
+    let _ = unsafe { GetWindowRect(hwnd, &mut wr) };
+    let chosen = crate::menubar::tray_actions(hwnd, app, wr, row);
+    with_panel(|p| p.press = None);
+    if chosen {
+        close();
+    } else if let crate::menu::Closed::Outside(pt, right) = crate::menu::closed() {
+        if pt.x >= wr.left && pt.x < wr.right && pt.y >= wr.top && pt.y < wr.bottom {
+            let mut c = pt;
+            unsafe {
+                let _ = ScreenToClient(hwnd, &mut c);
+                let lp = LPARAM(((c.y as isize & 0xffff) << 16) | (c.x as isize & 0xffff));
+                let _ = PostMessageW(Some(hwnd), WM_MOUSEMOVE, WPARAM(0), lp);
+                if !right {
+                    let _ = PostMessageW(Some(hwnd), WM_LBUTTONDOWN, WPARAM(0), lp);
+                }
+                let _ = PostMessageW(Some(hwnd), if right { WM_RBUTTONUP } else { WM_LBUTTONUP }, WPARAM(0), lp);
+            }
+        }
+    }
+    crate::with_app_pub(frame);
 }
 
 fn on_input(a: &mut App, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
@@ -1362,9 +1518,22 @@ fn on_input(a: &mut App, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option
                 act(a, h);
             }
         }
+        WM_RBUTTONUP => {
+            let mut wr = RECT::default();
+            let _ = unsafe { GetWindowRect(hwnd, &mut wr) };
+            with_panel(|p| {
+                if let Some((Hit::App(i), r)) = p.hits.iter().find(|(h, r)| matches!(h, Hit::App(_)) && pt.0 >= r[0] && pt.0 < r[0] + r[2] && pt.1 >= r[1] && pt.1 < r[1] + r[3]).copied() {
+                    p.press = Some(Hit::App(i));
+                    p.pending = Some((i, wr.top + (r[1] * p.scale).round() as i32));
+                }
+            });
+        }
         WM_MOUSEWHEEL => {
-            let notches = (wp.0 >> 16) as u16 as i16 / 120;
-            with_panel(|p| p.first = (p.first as i32 - notches as i32).max(0) as usize);
+            let notches = (wp.0 >> 16) as u16 as i16 as f32 / 120.0;
+            with_panel(|p| {
+                let to = (p.scroll.target - notches * WHEEL_STEP).clamp(0.0, p.scroll_max);
+                p.scroll.to(to, anim::spring(0.28, 0.0));
+            });
         }
         WM_KEYDOWN => {
             let typing = PANEL.with(|p| p.borrow().as_ref().is_some_and(|p| p.pw.is_some()));

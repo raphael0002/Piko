@@ -917,6 +917,7 @@ fn open_panel(a: &mut App, hwnd: HWND, it: Item) -> bool {
         Item::Bluetooth => Kind::Bluetooth,
         Item::Notes => Kind::Notes,
         Item::Music => Kind::Music,
+        Item::Tray => Kind::Tray,
         _ => Kind::Control,
     };
     let Some(b) = bar_mut(a, hwnd) else { return false };
@@ -1101,7 +1102,7 @@ fn on_msg(a: &mut App, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<L
 /// Start's right click, the app's name, the battery and every right click open a menu.
 fn click(a: &mut App, hwnd: HWND, it: Option<Item>, at: POINT, right: bool) {
     // Anything else the bar opens replaces its panel.
-    let panel_item = !right && matches!(it, Some(Item::Clock | Item::Control | Item::Volume | Item::Network | Item::Bluetooth | Item::Notes | Item::Music));
+    let panel_item = it == Some(Item::Tray) || (!right && matches!(it, Some(Item::Clock | Item::Control | Item::Volume | Item::Network | Item::Bluetooth | Item::Notes | Item::Music)));
     if !panel_item {
         crate::mbpanel::close();
     }
@@ -1111,6 +1112,9 @@ fn click(a: &mut App, hwnd: HWND, it: Option<Item>, at: POINT, right: bool) {
         // Windows' Start, where it always opens: just above the dock.
         (Some(Item::Start), false) => crate::dock::open_start(mon),
         // The bar's own panels, dropped from under their item.
+        (Some(Item::Tray), _) => {
+            open_panel(a, hwnd, Item::Tray);
+        }
         (Some(it @ (Item::Clock | Item::Control | Item::Volume | Item::Network | Item::Bluetooth | Item::Notes | Item::Music)), false) => {
             open_panel(a, hwnd, it);
         }
@@ -1154,8 +1158,6 @@ struct Ctx {
     notch: bool,
     cfg: MenuBarCfg,
     displays: usize,
-    /// The tray's apps: name, program, icon.
-    tray: Vec<(String, String, Option<(u32, u32, Vec<u8>)>)>,
     /// The apps using the microphone and the camera.
     privacy: (Option<String>, Option<String>),
 }
@@ -1207,7 +1209,6 @@ const M_MIC_SETTINGS: u32 = 100;
 const M_CAM_SETTINGS: u32 = 101;
 const M_PRIVACY_SETTINGS: u32 = 102;
 /// + the app's index: a tray app in the dropdown.
-const M_TRAY_APP: u32 = 200;
 /// A tray app's own actions (its second menu).
 const A_OPEN: u32 = 1;
 const A_APP_MENU: u32 = 2;
@@ -1247,18 +1248,6 @@ fn menu_for(c: &Ctx) -> Vec<crate::menu::Entry> {
             if c.hung {
                 v.push(Entry::item(M_FORCE_QUIT, format!("Force Quit {}", c.name)).danger());
             }
-            v
-        }
-        Some(Item::Tray) => {
-            let mut v = vec![Entry::header("Running in the background", format!("{} apps · right-click one for its actions", c.tray.len()), None)];
-            v.extend(c.tray.iter().enumerate().map(|(i, (name, _, img))| {
-                let img = img.as_ref().map(|(w, h, px)| crate::gfx::Image::new(*w, *h, px.clone()));
-                Entry::item(M_TRAY_APP + i as u32, name.clone()).image(img)
-            }));
-            if c.tray.is_empty() {
-                v.push(Entry::note("Nothing running in the background"));
-            }
-            v.extend([Entry::Sep, Entry::item(M_TRAY_SETTINGS, "Notification area settings…").icon(ic::SETTINGS)]);
             v
         }
         Some(Item::Clock) => vec![
@@ -1377,33 +1366,11 @@ fn run_job() {
             notch,
             cfg,
             displays: crate::sys::monitors().len(),
-            tray: bars.tray.iter().map(|t| (t.name.clone(), t.exe.clone(), t.img.clone())).collect(),
             privacy,
         })
     });
     let Some(Some(c)) = ctx else { return };
-    // A tray app right-clicked: its actions open beside the tray menu, which stays up. Esc or a
-    // click back in the tray menu returns to it; a choice or a click elsewhere closes both.
-    let chosen = loop {
-        if c.item == Some(Item::Tray) {
-            crate::menu::hold();
-        }
-        let n = crate::menu::show_at(c.hwnd, menu_for(&c), c.at);
-        if n < M_TRAY_APP || !crate::menu::right_clicked() {
-            break n;
-        }
-        if tray_app_menu(&c, (n - M_TRAY_APP) as usize) {
-            break 0;
-        }
-        match crate::menu::closed() {
-            crate::menu::Closed::Esc => {}
-            crate::menu::Closed::Outside(p, right) if crate::menu::held_rect().is_some_and(|r| p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom) => {
-                crate::menu::click_held(p, right);
-            }
-            _ => break 0,
-        }
-    };
-    crate::menu::release();
+    let chosen = crate::menu::show_at(c.hwnd, menu_for(&c), c.at);
     crate::with_app_pub(|a| {
         if let Some(b) = bar_mut(a, c.hwnd) {
             b.open = None;
@@ -1414,23 +1381,36 @@ fn run_job() {
             }
         }
     });
-    match chosen {
-        0 => {}
-        n if n >= M_TRAY_APP => {
-            if let Some((name, exe, _)) = c.tray.get((n - M_TRAY_APP) as usize) {
-                // The app's own action, as a left click on its icon; what it opens comes under the bar.
-                crate::tray::activate(name.clone(), exe.clone(), c.at, false);
-            }
-        }
-        n => perform(&c, n),
+    if chosen != 0 {
+        perform(&c, chosen);
     }
 }
 
-/// A tray app's actions, beside the tray menu at its row: like the taskbar's, plus End task.
-/// `true` once one was chosen (the tray menu then closes too).
-fn tray_app_menu(c: &Ctx, i: usize) -> bool {
+/// The tray's apps: name, program, icon.
+pub fn tray_apps(a: &App) -> Vec<(String, String, Option<(u32, u32, Vec<u8>)>)> {
+    a.menubar.as_ref().map(|m| m.tray.iter().map(|t| (t.name.clone(), t.exe.clone(), t.img.clone())).collect()).unwrap_or_default()
+}
+
+/// The tray's apps' names (what the panel redraws for).
+pub fn tray_names(a: &App) -> Vec<String> {
+    a.menubar.as_ref().map(|m| m.tray.iter().map(|t| t.name.clone()).collect()).unwrap_or_default()
+}
+
+/// Looks at the tray again (the panel shows it).
+pub fn rescan_tray(a: &mut App) {
+    let cfg = a.store.menubar.clone();
+    if let Some(bars) = a.menubar.as_mut() {
+        bars.tray_at = None;
+        scan_tray(bars, &cfg);
+    }
+}
+
+/// A tray app's actions, like the taskbar's plus End task, in a menu beside `panel` (screen
+/// pixels) level with its row at `row`. Runs the menu: call with the App free. `true` once one was
+/// chosen.
+pub fn tray_actions(owner: HWND, app: (String, String, Option<(u32, u32, Vec<u8>)>), panel: RECT, row: i32) -> bool {
     use crate::menu::Entry;
-    let Some((name, exe, img)) = c.tray.get(i).cloned() else { return false };
+    let (name, exe, img) = app;
     let path = crate::tray::resolve(&exe);
     let pids = crate::tray::pids(&exe);
     let windows: Vec<HWND> = app_windows().into_iter().filter(|w| {
@@ -1448,15 +1428,13 @@ fn tray_app_menu(c: &Ctx, i: usize) -> bool {
         Entry::item(A_CLOSE, match windows.len() { 0 => "Close window".to_string(), 1 => "Close window".to_string(), n => format!("Close all {n} windows") }).icon(ic::CLOSE).enabled(!windows.is_empty()),
         Entry::item(A_END, "End task").icon(ic::STOP).danger().enabled(!pids.is_empty()),
     ];
-    let mut at = POINT::default();
-    let _ = unsafe { GetCursorPos(&mut at) };
-    let n = crate::menu::show_beside(c.hwnd, entries);
+    let at = POINT { x: panel.left, y: row };
+    let n = crate::menu::show_beside(owner, entries, panel, row);
     if n == 0 {
         return false;
     }
-    crate::menu::release();
     match n {
-        A_OPEN => crate::tray::activate(name, exe, c.at, false),
+        A_OPEN => crate::tray::activate(name, exe, POINT { x: panel.left, y: panel.top }, false),
         A_APP_MENU => crate::tray::activate(name, exe, at, true),
         A_EXPLORER => crate::sys::reveal(&path),
         A_CLOSE => {

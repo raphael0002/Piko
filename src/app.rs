@@ -1138,6 +1138,9 @@ impl App {
         }
         self.power_since = Instant::now();
         sys::register_power(self.hwnd);
+        if let Some(b) = crate::quick::read_brightness() {
+            self.brightness = b as f32 / 100.0;
+        }
         sys::watch_network();
         sys::watch_screenshots();
         if self.store.settings.smb_on {
@@ -3702,6 +3705,12 @@ impl App {
                     },
                     ConnEvent::Bt { devices, scan } => {
                         self.bt_busy = false;
+                        // The bar's Bluetooth panel lists paired devices first, then looks for
+                        // nearby ones by itself.
+                        if !scan && devices.is_ok() && crate::mbpanel::take_auto_scan() {
+                            self.bt_busy = true;
+                            crate::conn::list_bt(true);
+                        }
                         match devices {
                             Ok(list) => {
                                 if scan {

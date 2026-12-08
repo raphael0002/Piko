@@ -79,10 +79,21 @@ fn networks(a: &windows::Devices::WiFi::WiFiAdapter) -> Result<Vec<Net>, String>
 pub fn scan_wifi() {
     std::thread::spawn(|| {
         crate::sys::com_mta();
-        let r = adapter().and_then(|a| {
-            let _ = a.ScanAsync().and_then(|o| o.join());
-            networks(&a)
-        });
+        // Right after start-up, waking or the radio turning on, Windows can list no adapter yet
+        // (or an empty report): try again a few times before saying so.
+        let mut r = Err(String::new());
+        for attempt in 0..4 {
+            if attempt > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(600));
+            }
+            r = adapter().and_then(|a| {
+                let _ = a.ScanAsync().and_then(|o| o.join());
+                networks(&a)
+            });
+            if r.as_ref().is_ok_and(|l| !l.is_empty()) || r.as_ref().is_err_and(|e| e.starts_with("Allow")) {
+                break;
+            }
+        }
         post(ConnEvent::Wifi(r));
     });
 }

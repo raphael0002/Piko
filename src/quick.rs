@@ -86,6 +86,28 @@ pub fn set_brightness_soon(pct: u32) {
     });
 }
 
+/// The built-in display's brightness (0–100) as the active power plan holds it, for the power
+/// source in use: what `set_brightness` writes and Windows keeps in step with the display. The
+/// change notification alone can report 0 (some GPU setups), so the sliders read this when shown.
+pub fn read_brightness() -> Option<u32> {
+    use windows::Win32::System::Power::*;
+    let ac = crate::sys::battery().2 || !crate::sys::battery().0;
+    unsafe {
+        let mut scheme: *mut GUID = std::ptr::null_mut();
+        if PowerGetActiveScheme(None, &mut scheme).is_err() || scheme.is_null() {
+            return None;
+        }
+        let mut v = 0u32;
+        let ok = if ac {
+            PowerReadACValueIndex(None, Some(scheme), Some(&VIDEO_SUBGROUP), Some(&VIDEO_BRIGHTNESS), &mut v).0 == 0
+        } else {
+            PowerReadDCValueIndex(None, Some(scheme), Some(&VIDEO_SUBGROUP), Some(&VIDEO_BRIGHTNESS), &mut v) == 0
+        };
+        let _ = LocalFree(Some(HLOCAL(scheme as _)));
+        ok.then_some(v.min(100))
+    }
+}
+
 /// Set the built-in display's brightness (0–100). External monitors ignore this.
 pub fn set_brightness(pct: u32) {
     use windows::Win32::System::Power::*;
