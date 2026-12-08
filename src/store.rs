@@ -611,11 +611,19 @@ pub struct MenuBarCfg {
     pub bluetooth: bool,
     /// The bell: notifications, with a dot while there are some.
     pub notes: bool,
+    /// What's playing, while the notch (which shows it otherwise) is off.
+    pub music: bool,
+    /// An orange (microphone) or green (camera) dot while an app uses them.
+    pub privacy: bool,
+    /// CPU and memory use, opening Task Manager.
+    pub monitor: bool,
+    /// Task View, next to Start.
+    pub taskview: bool,
 }
 
 impl Default for MenuBarCfg {
     fn default() -> Self {
-        Self { on: true, hide: 0, displays: 0, look: 0, clock: 2, control: true, battery: true, battery_pct: true, language: true, search: true, tray: true, bluetooth: false, notes: true }
+        Self { on: true, hide: 0, displays: 0, look: 0, clock: 2, control: true, battery: true, battery_pct: true, language: true, search: true, tray: true, bluetooth: false, notes: true, music: true, privacy: true, monitor: false, taskview: false }
     }
 }
 

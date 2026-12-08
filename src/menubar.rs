@@ -75,6 +75,13 @@ enum Item {
     Bluetooth,
     /// The bell: the notifications panel.
     Notes,
+    /// What's playing (while the notch is off): its panel.
+    Music,
+    /// Dots while an app uses the microphone or the camera.
+    Privacy,
+    /// CPU and memory: Task Manager.
+    Monitor,
+    TaskView,
 }
 
 /// One notification-area icon on the bar: its tooltip, its program and its picture.
@@ -532,6 +539,12 @@ struct View {
     /// Notifications waiting (the bell gets a dot).
     notes: usize,
     bluetooth: Option<bool>,
+    /// Title and artist, playing.
+    music: Option<(String, bool)>,
+    /// Microphone, camera in use.
+    privacy: (bool, bool),
+    /// CPU and memory use, percent.
+    monitor: Option<(u8, u8)>,
     dark: bool,
     /// Half the closed notch's width, in steps of 4 DIPs.
     notch: u32,
@@ -547,6 +560,12 @@ fn view(a: &App, bars: &Bars) -> View {
         tray: bars.tray.len(),
         notes: if cfg.notes { a.visible_notes().count() } else { 0 },
         bluetooth: a.radios.bluetooth,
+        music: a.media.as_ref().filter(|m| cfg.music && !a.store.settings.notch && !m.title.is_empty()).map(|m| {
+            let s = if m.artist.is_empty() { m.title.clone() } else { format!("{} · {}", m.title, m.artist) };
+            (s, m.playing)
+        }),
+        privacy: if cfg.privacy { (a.privacy.mic.is_some(), a.privacy.cam.is_some()) } else { (false, false) },
+        monitor: cfg.monitor.then(|| a.sys_hist.back().map(|s| (s.cpu.round().clamp(0.0, 100.0) as u8, (s.mem_used as f64 * 100.0 / s.mem_total.max(1) as f64).round() as u8))).flatten(),
         battery: battery.filter(|_| cfg.battery),
         volume: ((a.volume * 100.0).round() as u8, a.muted),
         net: a.net.as_ref().map_or((false, false), |n| (n.online, n.wifi)),
@@ -560,7 +579,7 @@ fn signature(v: &View, cfg: &MenuBarCfg) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     v.hash(&mut h);
-    (cfg.look, cfg.search, cfg.control, cfg.clock, cfg.battery, cfg.battery_pct, cfg.language, cfg.tray, cfg.bluetooth, cfg.notes).hash(&mut h);
+    (cfg.look, cfg.search, cfg.control, cfg.clock, cfg.battery, cfg.battery_pct, cfg.language, cfg.tray, cfg.bluetooth, cfg.notes, cfg.taskview).hash(&mut h);
     h.finish()
 }
 
@@ -587,6 +606,9 @@ fn clock_text(style: u8) -> String {
 fn items(g: &Gfx, v: &View, cfg: &MenuBarCfg) -> (Vec<(Item, f32)>, Vec<(Item, f32)>) {
     let text = |s: &str, weight| (g.measure(s, 13.0, weight) + 20.0).ceil();
     let mut left = vec![(Item::Start, 34.0)];
+    if cfg.taskview {
+        left.push((Item::TaskView, 32.0));
+    }
     if !v.app.is_empty() {
         left.push((Item::App, text(&v.app, SEMIBOLD)));
     }
@@ -596,11 +618,17 @@ fn items(g: &Gfx, v: &View, cfg: &MenuBarCfg) -> (Vec<(Item, f32)>, Vec<(Item, f
     if cfg.notes {
         right.push((Item::Notes, 32.0));
     }
+    if v.privacy.0 || v.privacy.1 {
+        right.push((Item::Privacy, 14.0 + 10.0 * (v.privacy.0 as u8 + v.privacy.1 as u8) as f32));
+    }
     if cfg.control {
         right.push((Item::Control, 32.0));
     }
     if cfg.search {
         right.push((Item::Search, 32.0));
+    }
+    if let Some((cpu, mem)) = v.monitor {
+        right.push((Item::Monitor, (g.measure(&format!("CPU {cpu}%  MEM {mem}%"), 11.5, MEDIUM) + 20.0).ceil()));
     }
     if let Some((pct, _)) = v.battery {
         right.push((Item::Battery, if cfg.battery_pct { 40.0 + text(&format!("{pct}%"), MEDIUM) - 20.0 } else { 36.0 }));
@@ -615,6 +643,10 @@ fn items(g: &Gfx, v: &View, cfg: &MenuBarCfg) -> (Vec<(Item, f32)>, Vec<(Item, f
     }
     if v.tray > 0 {
         right.push((Item::Tray, 30.0));
+    }
+    // Innermost: the first to go when room runs out.
+    if let Some((m, _)) = &v.music {
+        right.push((Item::Music, (g.measure(m, 12.5, MEDIUM) + 44.0).ceil().min(240.0)));
     }
     (left, right)
 }
@@ -728,6 +760,33 @@ fn draw(b: &mut Bar, v: &View, cfg: &MenuBarCfg, style: (bool, bool)) {
             Item::Network => glyph(if v.net.1 { ic::WIFI } else { ic::ETHERNET }, 14.0),
             Item::Search => glyph(ic::SEARCH, 13.0),
             Item::Bluetooth => shadow(&|k| g.icon(ic::BLUETOOTH, x + iw / 2.0, cy, 13.0, [k[0], k[1], k[2], k[3] * if v.bluetooth == Some(true) { 1.0 } else { 0.4 }])),
+            Item::TaskView => glyph(ic::WORKSPACE, 14.0),
+            Item::Music => {
+                let (m, playing) = v.music.clone().unwrap_or_default();
+                shadow(&|k| {
+                    g.icon(ic::MUSIC, x + 16.0, cy, 12.0, [k[0], k[1], k[2], k[3] * if playing { 1.0 } else { 0.5 }]);
+                    g.text(&m, x + 30.0, dy, iw - 38.0, h, 12.5, MEDIUM, Align::Left, [k[0], k[1], k[2], k[3] * if playing { 0.95 } else { 0.6 }]);
+                });
+            }
+            Item::Privacy => {
+                // Like the Mac's: orange for the microphone, green for the camera.
+                let mut dx = x + 12.0;
+                for (on, c) in [(v.privacy.0, 0xFF9F0A), (v.privacy.1, 0x30D158)] {
+                    if on {
+                        g.circle(dx, cy, 4.0, hex(c, 1.0));
+                        dx += 10.0;
+                    }
+                }
+            }
+            Item::Monitor => {
+                let (cpu, mem) = v.monitor.unwrap_or_default();
+                let hot = |p: u8, k: Rgba| if p >= 90 { hex(0xFF453A, 1.0) } else { k };
+                shadow(&|k| {
+                    let cw = g.measure(&format!("CPU {cpu}%"), 11.5, MEDIUM);
+                    g.text(&format!("CPU {cpu}%"), x + 10.0, dy, cw + 2.0, h, 11.5, MEDIUM, Align::Left, hot(cpu, k));
+                    g.text(&format!("MEM {mem}%"), x + 10.0 + cw + 8.0, dy, iw - cw - 28.0, h, 11.5, MEDIUM, Align::Left, hot(mem, k));
+                });
+            }
             Item::Notes => {
                 glyph(ic::BELL, 14.0);
                 if v.notes > 0 {
@@ -857,6 +916,7 @@ fn open_panel(a: &mut App, hwnd: HWND, it: Item) -> bool {
         Item::Network => Kind::Wifi,
         Item::Bluetooth => Kind::Bluetooth,
         Item::Notes => Kind::Notes,
+        Item::Music => Kind::Music,
         _ => Kind::Control,
     };
     let Some(b) = bar_mut(a, hwnd) else { return false };
@@ -1041,7 +1101,7 @@ fn on_msg(a: &mut App, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<L
 /// Start's right click, the app's name, the battery and every right click open a menu.
 fn click(a: &mut App, hwnd: HWND, it: Option<Item>, at: POINT, right: bool) {
     // Anything else the bar opens replaces its panel.
-    let panel_item = !right && matches!(it, Some(Item::Clock | Item::Control | Item::Volume | Item::Network | Item::Bluetooth | Item::Notes));
+    let panel_item = !right && matches!(it, Some(Item::Clock | Item::Control | Item::Volume | Item::Network | Item::Bluetooth | Item::Notes | Item::Music));
     if !panel_item {
         crate::mbpanel::close();
     }
@@ -1051,7 +1111,7 @@ fn click(a: &mut App, hwnd: HWND, it: Option<Item>, at: POINT, right: bool) {
         // Windows' Start, where it always opens: just above the dock.
         (Some(Item::Start), false) => crate::dock::open_start(mon),
         // The bar's own panels, dropped from under their item.
-        (Some(it @ (Item::Clock | Item::Control | Item::Volume | Item::Network | Item::Bluetooth | Item::Notes)), false) => {
+        (Some(it @ (Item::Clock | Item::Control | Item::Volume | Item::Network | Item::Bluetooth | Item::Notes | Item::Music)), false) => {
             open_panel(a, hwnd, it);
         }
         (Some(Item::Search), false) => {
@@ -1060,6 +1120,8 @@ fn click(a: &mut App, hwnd: HWND, it: Option<Item>, at: POINT, right: bool) {
             }
         }
         (Some(Item::Language), false) => win_chord(Some(VK_SPACE)),
+        (Some(Item::TaskView), false) => win_chord(Some(windows::Win32::UI::Input::KeyboardAndMouse::VK_TAB)),
+        (Some(Item::Monitor), false) => crate::sys::open_path("taskmgr.exe"),
         _ => {
             // A menu: its item stays lit while it is open, drawn now (the menu's loop runs next).
             if let Some(b) = bar_mut(a, hwnd) {
@@ -1094,6 +1156,8 @@ struct Ctx {
     displays: usize,
     /// The tray's apps: name, program, icon.
     tray: Vec<(String, String, Option<(u32, u32, Vec<u8>)>)>,
+    /// The apps using the microphone and the camera.
+    privacy: (Option<String>, Option<String>),
 }
 
 const M_EXPLORER: u32 = 10;
@@ -1139,6 +1203,9 @@ const M_PERCH_SETTINGS: u32 = 96;
 const M_BAR_OFF: u32 = 97;
 const M_PERCH_NOTIFICATIONS: u32 = 36;
 const M_TRAY_SETTINGS: u32 = 98;
+const M_MIC_SETTINGS: u32 = 100;
+const M_CAM_SETTINGS: u32 = 101;
+const M_PRIVACY_SETTINGS: u32 = 102;
 /// + the app's index: a tray app in the dropdown.
 const M_TRAY_APP: u32 = 200;
 /// A tray app's own actions (its second menu).
@@ -1246,6 +1313,17 @@ fn menu_for(c: &Ctx) -> Vec<crate::menu::Entry> {
             Entry::Sep,
             Entry::item(M_SYSTEM_SETTINGS, "Settings…").icon(ic::SETTINGS),
         ],
+        Some(Item::Privacy) => {
+            let mut v = vec![Entry::note("In use")];
+            if let Some(app) = &c.privacy.0 {
+                v.push(Entry::item(M_MIC_SETTINGS, format!("Microphone: {app}")).icon(ic::MIC));
+            }
+            if let Some(app) = &c.privacy.1 {
+                v.push(Entry::item(M_CAM_SETTINGS, format!("Camera: {app}")).icon(ic::CAMERA));
+            }
+            v.extend([Entry::Sep, Entry::item(M_PRIVACY_SETTINGS, "Privacy & security settings…").icon(ic::SHIELD)]);
+            v
+        }
         Some(Item::Search) => vec![
             Entry::item(M_PERCH_SEARCH, "Search apps").icon(ic::SEARCH).enabled(c.notch),
             Entry::item(M_WINDOWS_SEARCH, "Windows Search\tWin+S"),
@@ -1280,6 +1358,7 @@ fn run_job() {
         let cfg = a.store.menubar.clone();
         let (battery, volume, hkl) = (a.battery, ((a.volume * 100.0).round() as u8, a.muted), a.hkl);
         let net = a.net.as_ref().map(|n| (n.online, n.wifi, n.name.clone()));
+        let privacy = (a.privacy.mic.clone(), a.privacy.cam.clone());
         let bars = a.menubar.as_mut()?;
         let (hwnd, item, at) = bars.job.take()?;
         let front = HWND(bars.front.0 as *mut _);
@@ -1299,6 +1378,7 @@ fn run_job() {
             cfg,
             displays: crate::sys::monitors().len(),
             tray: bars.tray.iter().map(|t| (t.name.clone(), t.exe.clone(), t.img.clone())).collect(),
+            privacy,
         })
     });
     let Some(Some(c)) = ctx else { return };
@@ -1465,6 +1545,9 @@ fn perform(c: &Ctx, id: u32) {
             }
         }
         M_TRAY_SETTINGS => open_path("ms-settings:taskbar"),
+        M_MIC_SETTINGS => open_path("ms-settings:privacy-microphone"),
+        M_CAM_SETTINGS => open_path("ms-settings:privacy-webcam"),
+        M_PRIVACY_SETTINGS => open_path("ms-settings:privacy"),
         M_DATE_SETTINGS => open_path("ms-settings:dateandtime"),
         M_BATTERY_PCT => set_cfg(|m| m.battery_pct = !m.battery_pct),
         M_POWER_SETTINGS => open_path("ms-settings:powersleep"),
@@ -1632,10 +1715,10 @@ mod tests {
         b.notch = true;
         b.reveal.snap(0.0);
         reveal(&mut b, true, false);
-        let v = View { app: "Character Map".into(), notes: 2, bluetooth: Some(true), clock: clock_text(2), battery: Some((76, false)), volume: (40, false), net: (true, true), lang: Some("EN".into()), tray: 3, dark: true, notch: 102 };
+        let v = View { app: "Character Map".into(), notes: 2, bluetooth: Some(true), music: None, privacy: (true, false), monitor: None, clock: clock_text(2), battery: Some((76, false)), volume: (40, false), net: (true, true), lang: Some("EN".into()), tray: 3, dark: true, notch: 102 };
         draw(&mut b, &v, &cfg, (true, false));
         let kinds: Vec<Item> = b.hits.iter().map(|h| h.0).collect();
-        assert_eq!(kinds, [Item::Start, Item::App, Item::Clock, Item::Notes, Item::Control, Item::Search, Item::Battery, Item::Network, Item::Volume, Item::Language, Item::Tray]);
+        assert_eq!(kinds, [Item::Start, Item::App, Item::Clock, Item::Notes, Item::Privacy, Item::Control, Item::Search, Item::Battery, Item::Network, Item::Volume, Item::Language, Item::Tray]);
         let mid = b.w / 2.0;
         assert!(b.hits.iter().all(|(_, r)| r[0] + r[2] <= mid - 102.0 || r[0] >= mid + 102.0), "clear of the notch");
         let mut r = RECT::default();

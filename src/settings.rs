@@ -99,6 +99,10 @@ pub enum Key {
     MbTray,
     MbNotes,
     MbBluetooth,
+    MbMusic,
+    MbPrivacy,
+    MbMonitor,
+    MbTaskView,
     TrayIcon,
     Floating,
     Ocr,
@@ -1094,6 +1098,10 @@ fn rows(a: &App, page: u8) -> Vec<Row> {
             v.push(Toggle(Key::MbTray, "Background apps", "A dropdown of the apps in the notification area, with Open, Close and End task"));
             v.push(Toggle(Key::MbNotes, "Notifications", "A bell that opens your recent notifications, with a dot when there are new ones"));
             v.push(Toggle(Key::MbBluetooth, "Bluetooth", "Its own item, besides its place in the Control Center"));
+            v.push(Toggle(Key::MbMusic, "Now playing", "The song and its controls, while the notch is off"));
+            v.push(Toggle(Key::MbPrivacy, "Microphone and camera", "A dot while an app uses them: orange for the microphone, green for the camera"));
+            v.push(Toggle(Key::MbMonitor, "System monitor", "CPU and memory use; click for Task Manager"));
+            v.push(Toggle(Key::MbTaskView, "Task View", "A button next to Start for your windows and desktops"));
             v.push(Toggle(Key::MbSearch, "Search", ""));
             v.push(Info("A hidden bar comes back when you rest the pointer at the top of the screen. Scroll on the volume icon to change the volume; right-click the bar for these settings. Full-screen games and videos always have the screen to themselves.".into()));
             v
@@ -1313,7 +1321,7 @@ fn keywords(k: Key) -> &'static str {
         Key::DockDisplaySize(_) => "dock size display monitor screen each bigger smaller",
         Key::MbOn | Key::MbHide | Key::MbDisplays | Key::MbLook => "menu bar top bar status mac macos auto hide appearance glass",
         Key::NotchOn => "notch show hide turn off on disable enable island",
-        Key::MbClock | Key::MbTray | Key::MbNotes | Key::MbBluetooth | Key::MbControl | Key::MbBattery | Key::MbBatteryPct | Key::MbLanguage | Key::MbSearch => "menu bar clock date time battery percentage control center language keyboard search status",
+        Key::MbClock | Key::MbTray | Key::MbNotes | Key::MbBluetooth | Key::MbMusic | Key::MbPrivacy | Key::MbMonitor | Key::MbTaskView | Key::MbControl | Key::MbBattery | Key::MbBatteryPct | Key::MbLanguage | Key::MbSearch => "menu bar clock date time battery percentage control center language keyboard search status",
         Key::Corner(_) | Key::CornerDelay => "hot corners corner screen edge task view desktop lock start trigger",
         Key::TbOn | Key::TbPreset => "title bar caption traffic lights window buttons close minimize maximize mac macos ubuntu gnome",
         Key::TbSide | Key::TbShape | Key::TbSize | Key::TbGlyphs => "title bar buttons left right circle pill square symbols size",
@@ -1335,6 +1343,10 @@ fn flag(a: &mut App, k: Key) -> Option<&mut bool> {
         Key::MbTray => &mut s.menubar.tray,
         Key::MbNotes => &mut s.menubar.notes,
         Key::MbBluetooth => &mut s.menubar.bluetooth,
+        Key::MbMusic => &mut s.menubar.music,
+        Key::MbPrivacy => &mut s.menubar.privacy,
+        Key::MbMonitor => &mut s.menubar.monitor,
+        Key::MbTaskView => &mut s.menubar.taskview,
         Key::TrayIcon => &mut s.settings.tray_icon,
         Key::AutoUpdate => &mut s.settings.auto_update,
         Key::Ocr => &mut s.settings.ocr,

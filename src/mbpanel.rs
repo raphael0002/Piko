@@ -32,6 +32,7 @@ pub enum Kind {
     Bluetooth,
     Notes,
     Calendar,
+    Music,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -55,6 +56,9 @@ enum Hit {
     WinNotes,
     Month(i8),
     Day(i64),
+    /// 0 previous, 1 play/pause, 2 next.
+    Media(u8),
+    Seek,
 }
 
 const W: f32 = 320.0;
@@ -69,6 +73,12 @@ const WHITE: Rgba = hex(0xFFFFFF, 0.96);
 const DIM: Rgba = hex(0xFFFFFF, 0.62);
 const FAINT: Rgba = hex(0xFFFFFF, 0.4);
 const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+/// Redraws the music panel's progress while it plays.
+const T_TICK: usize = 1;
+const PREV: char = '\u{E892}';
+const PLAY: char = '\u{E768}';
+const PAUSE: char = '\u{E769}';
+const NEXT: char = '\u{E893}';
 /// Draw the closing fade (wParam 1: close first, from the outside-click hook).
 const WM_PANEL_CLOSE: u32 = WM_APP + 95;
 
@@ -173,7 +183,7 @@ fn refresh(a: &mut App, kind: Kind) {
             }
         }
         Kind::Notes => crate::notify::refresh(),
-        Kind::Calendar => {}
+        Kind::Calendar | Kind::Music => {}
     }
 }
 
@@ -389,6 +399,12 @@ fn signature(a: &App, p: &Panel) -> u64 {
             a.events.len().hash(&mut s);
             local_at(now_ms()).key().hash(&mut s);
         }
+        Kind::Music => {
+            if let Some(m) = &a.media {
+                (&m.title, &m.artist, &m.app, m.playing, m.position() / 500, m.dur_ms).hash(&mut s);
+            }
+            a.art.is_some().hash(&mut s);
+        }
     }
     s.finish()
 }
@@ -563,7 +579,16 @@ fn draw(a: &App, p: &mut Panel) -> f32 {
         Kind::Bluetooth => bluetooth(a, p, &mut dc),
         Kind::Notes => notes(a, p, &mut icons, &mut dc),
         Kind::Calendar => calendar(a, p, &mut dc),
+        Kind::Music => music(a, &mut dc),
     };
+    // Progress moves on its own while it plays: a tick redraws it.
+    unsafe {
+        if p.kind == Kind::Music && a.media.as_ref().is_some_and(|m| m.playing) && !p.closing {
+            SetTimer(Some(p.hwnd), T_TICK, 500, None);
+        } else {
+            let _ = KillTimer(Some(p.hwnd), T_TICK);
+        }
+    }
     let hits = dc.hits;
     p.hits = hits;
     p.icons = icons;
@@ -948,6 +973,63 @@ fn calendar(a: &App, p: &Panel, dc: &mut Dc) -> f32 {
     y + PAD - 6.0
 }
 
+fn mmss(ms: i64) -> String {
+    let s = ms.max(0) / 1000;
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
+fn music(a: &App, dc: &mut Dc) -> f32 {
+    let g = dc.g;
+    let mut y = PAD + 2.0;
+    let Some(m) = &a.media else {
+        g.icon(ic::MUSIC, W / 2.0, y + 26.0, 22.0, FAINT);
+        g.text("Nothing playing", PAD, y + 44.0, W - PAD * 2.0, 22.0, 12.5, MEDIUM, Align::Center, FAINT);
+        return y + 78.0;
+    };
+    // ---- artwork, title, artist, app ----
+    let side = 64.0;
+    match &a.art {
+        Some(img) => g.image(img, PAD + 2.0, y, side, side, 10.0, 1.0),
+        None => {
+            g.fill_rrect(PAD + 2.0, y, side, side, 10.0, hex(0xFFFFFF, 0.1));
+            g.icon(ic::MUSIC, PAD + 2.0 + side / 2.0, y + side / 2.0, 22.0, FAINT);
+        }
+    }
+    let tx = PAD + side + 16.0;
+    let tw = W - PAD - tx;
+    g.text(&m.title, tx, y + 4.0, tw, 20.0, 14.0, SEMIBOLD, Align::Left, WHITE);
+    g.text(&m.artist, tx, y + 24.0, tw, 18.0, 12.5, MEDIUM, Align::Left, DIM);
+    g.text(&m.app, tx, y + 44.0, tw, 16.0, 11.0, MEDIUM, Align::Left, FAINT);
+    y += side + 14.0;
+    // ---- progress ----
+    if m.dur_ms > 0 {
+        let pos = m.position();
+        let (bx, bw) = (PAD + 2.0, W - PAD * 2.0 - 4.0);
+        let l = dc.lit(Hit::Seek);
+        let th = 4.0 + 2.0 * l;
+        g.fill_rrect(bx, y + 6.0 - th / 2.0, bw, th, th / 2.0, hex(0xFFFFFF, 0.18));
+        let f = (pos as f32 / m.dur_ms as f32).clamp(0.0, 1.0);
+        g.fill_rrect(bx, y + 6.0 - th / 2.0, (bw * f).max(th), th, th / 2.0, hex(0xFFFFFF, 0.9));
+        if m.can_seek {
+            dc.hit(Hit::Seek, [bx, y - 4.0, bw, 20.0]);
+        }
+        g.text(&mmss(pos), bx, y + 12.0, 80.0, 16.0, 10.5, MEDIUM, Align::Left, FAINT);
+        g.text(&format!("-{}", mmss(m.dur_ms - pos)), bx + bw - 80.0, y + 12.0, 80.0, 16.0, 10.5, MEDIUM, Align::Right, FAINT);
+        y += 32.0;
+    }
+    // ---- controls ----
+    let cy = y + 20.0;
+    for (i, (glyph, size, dx)) in [(PREV, 16.0, -64.0), (if m.playing { PAUSE } else { PLAY }, 20.0, 0.0), (NEXT, 16.0, 64.0)].into_iter().enumerate() {
+        let cx = W / 2.0 + dx;
+        let l = dc.lit(Hit::Media(i as u8));
+        let r = if i == 1 { 22.0 } else { 18.0 };
+        g.circle(cx, cy, r, hex(0xFFFFFF, if i == 1 { 0.14 + 0.1 * l } else { 0.1 * l }));
+        g.icon(glyph, cx, cy, size, WHITE);
+        dc.hit(Hit::Media(i as u8), [cx - r, cy - r, r * 2.0, r * 2.0]);
+    }
+    y + 40.0 + PAD
+}
+
 // ---------------- input ----------------
 
 fn hit_at(p: &Panel, x: f32, y: f32) -> Option<Hit> {
@@ -960,6 +1042,16 @@ fn set_hot(p: &mut Panel, h: Option<Hit>) {
         p.hover.snap(0.0);
         p.hover.to(1.0, anim::spring(0.08, 0.0));
         p.dirty = true;
+    }
+}
+
+fn seek(a: &mut App, p: &Panel, x: f32) {
+    let Some((_, r)) = p.hits.iter().find(|(h, _)| *h == Hit::Seek) else { return };
+    if let Some(m) = &mut a.media {
+        let ms = (((x - r[0]) / r[2]).clamp(0.0, 1.0) * m.dur_ms as f32) as i64;
+        m.pos_ms = ms;
+        m.at = Instant::now();
+        crate::media::command(crate::media::Cmd::Seek(ms, m.start_ticks));
     }
 }
 
@@ -1076,6 +1168,7 @@ fn act(a: &mut App, h: Hit) {
                 Kind::Bluetooth => crate::conn::open_bt_settings(),
                 Kind::Notes => crate::sys::open_path("ms-settings:notifications"),
                 Kind::Calendar => crate::sys::open_path("ms-settings:dateandtime"),
+                Kind::Music => {}
             }
         }
         Hit::Note(id) => {
@@ -1104,6 +1197,18 @@ fn act(a: &mut App, h: Hit) {
             }
         }),
         Hit::Day(n) => with_panel(|p| p.cal_sel = Some(n)),
+        Hit::Media(0) => crate::media::command(crate::media::Cmd::Prev),
+        Hit::Media(2) => crate::media::command(crate::media::Cmd::Next),
+        Hit::Media(_) => {
+            // Answer at once; the player follows.
+            if let Some(m) = &mut a.media {
+                m.pos_ms = m.position();
+                m.at = Instant::now();
+                m.playing = !m.playing;
+            }
+            crate::media::command(crate::media::Cmd::Toggle);
+        }
+        Hit::Seek => {}
     }
     a.dirty = true;
 }
@@ -1167,6 +1272,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             Some(LRESULT(0))
         }
+        WM_TIMER if wp.0 == T_TICK => {
+            PANEL.with(|p| {
+                if let Some(p) = p.try_borrow_mut().ok().as_mut().and_then(|p| p.as_mut()) {
+                    p.dirty = true;
+                }
+            });
+            crate::with_app_pub(frame);
+            Some(LRESULT(0))
+        }
         WM_SETCURSOR => {
             unsafe { SetCursor(LoadCursorW(None, IDC_ARROW).ok()) };
             Some(LRESULT(1))
@@ -1224,6 +1338,9 @@ fn on_input(a: &mut App, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option
                     p.drag = Some(k);
                     slide(a, p, k, pt.0);
                     return Some(());
+                }
+                if h == Some(Hit::Seek) {
+                    seek(a, p, pt.0);
                 }
                 None
             });

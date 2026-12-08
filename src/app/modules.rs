@@ -90,7 +90,8 @@ impl App {
     /// The system monitor samples only while someone looks (or the opt-in CPU alert is on).
     pub(super) fn sync_sampler(&mut self) {
         let watching = self.expanded && matches!(self.page, Page::Monitor | Page::Gaming);
-        let ms = if watching { 1000 } else if self.store.settings.cpu_alerts { 5000 } else { 0 };
+        let bar = self.store.menubar.on && self.store.menubar.monitor;
+        let ms = if watching { 1000 } else if bar { 2000 } else if self.store.settings.cpu_alerts { 5000 } else { 0 };
         if ms != self.sampler_ms {
             self.sampler_ms = ms;
             crate::sysmon::set_interval(ms);
