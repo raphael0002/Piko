@@ -149,8 +149,11 @@ pub enum Key {
     DockHideStyle,
     DockGenie,
     DockOpenZoom,
+    DockMagKey,
+    DockMinEffect,
     DockGenieSpeed,
     DockRecents,
+    DockRecentCount,
     DockShowMin,
     DockPerDisplay,
     DockOtherDesktops,
@@ -193,6 +196,11 @@ pub enum Key {
     TbTint,
     TbSnap,
     TbExcluded,
+    /// Hot corner #n's action (`CornersCfg.actions`), and the wait in a corner.
+    Corner(u8),
+    /// The dock's size on display #n (`sys::monitors` order).
+    DockDisplaySize(u8),
+    CornerDelay,
     /// Pin to the tab bar / move module #n (index into `app::MODULES`).
     Page(u8),
 }
@@ -288,7 +296,7 @@ struct PageDef {
     icon: char,
 }
 
-const PAGES: [PageDef; 21] = [
+const PAGES: [PageDef; 22] = [
     PageDef { name: "Home", icon: ic::HOME },
     PageDef { name: "Appearance", icon: ic::BRUSH },
     PageDef { name: "Motion", icon: ic::BOLT },
@@ -310,6 +318,7 @@ const PAGES: [PageDef; 21] = [
     PageDef { name: "Dock motion", icon: ic::GAUGE },
     PageDef { name: "Dock icons & items", icon: ic::IMAGE },
     PageDef { name: "Title bars", icon: ic::WINDOWS },
+    PageDef { name: "Hot corners", icon: ic::MONITOR },
 ];
 
 pub const SEC_HOME: u8 = 0;
@@ -333,11 +342,12 @@ pub const SEC_DOCK: u8 = 17;
 pub const SEC_DOCK_MOTION: u8 = 18;
 pub const SEC_DOCK_ICONS: u8 = 19;
 pub const SEC_TITLEBARS: u8 = 20;
+pub const SEC_CORNERS: u8 = 21;
 
 /// Sidebar groups, ordered by how often people visit them.
 const GROUPS: [(&str, &[u8]); 5] = [
     ("Your notch", &[SEC_APPEARANCE, SEC_MOTION, SEC_BEHAVIOUR, SEC_DISPLAYS]),
-    ("Desktop", &[SEC_DOCK, SEC_DOCK_MOTION, SEC_DOCK_ICONS, SEC_TITLEBARS]),
+    ("Desktop", &[SEC_DOCK, SEC_DOCK_MOTION, SEC_DOCK_ICONS, SEC_TITLEBARS, SEC_CORNERS]),
     ("Live activities", &[SEC_MUSIC, SEC_NOTIFY, SEC_INDICATORS, SEC_FOCUS, SEC_CALENDAR]),
     ("Tools", &[SEC_MODULES, SEC_PHONE, SEC_CLIPBOARD, SEC_ASK, SEC_WIDGETS]),
     ("System", &[SEC_STARTUP]),
@@ -690,6 +700,9 @@ fn run_popup(hwnd: HWND) {
     });
 }
 
+/// Per-display dock size rows (the main display first).
+const DISPLAY_SIZE_LABELS: [&str; 4] = ["Size on the main display", "Size on display 2", "Size on display 3", "Size on display 4"];
+
 /// Title bar button shapes (`TitlebarCfg.shape`).
 const TB_SHAPES: [&str; 5] = ["Auto", "Circle", "Rounded square", "Pill", "Square"];
 
@@ -721,6 +734,7 @@ fn popup_opts(a: &App, k: Key) -> (Vec<String>, usize) {
             let cur = v.iter().position(|n| *n == a.store.dock.profile).unwrap_or(0);
             (v, cur)
         }
+        Key::Corner(i) => (crate::corners::ACTIONS.iter().map(|n| n.to_string()).collect(), a.store.corners.actions[(i as usize).min(3)] as usize),
         Key::TbPreset => (crate::titlebar::look::PRESETS.iter().map(|n| n.to_string()).collect(), a.store.titlebar.preset as usize),
         Key::TbShape => (TB_SHAPES.iter().map(|n| n.to_string()).collect(), a.store.titlebar.shape as usize),
         Key::TbSize => (crate::titlebar::SIZES.iter().enumerate().map(|(i, s)| if i == 0 { "Auto".to_string() } else { s.0.to_string() }).collect(), a.store.titlebar.size as usize),
@@ -736,6 +750,7 @@ fn popup_opts(a: &App, k: Key) -> (Vec<String>, usize) {
 fn popup_set(a: &mut App, k: Key, i: usize) {
     let t = &mut a.store.titlebar;
     match k {
+        Key::Corner(c) => a.store.corners.actions[(c as usize).min(3)] = i.min(crate::corners::ACTIONS.len() - 1) as u8,
         Key::TbPreset => t.preset = (i.min(crate::titlebar::look::PRESETS.len() - 1)) as u8,
         Key::TbShape => t.shape = i.min(TB_SHAPES.len() - 1) as u8,
         Key::TbSize => t.size = i.min(crate::titlebar::SIZES.len() - 1) as u8,
@@ -910,6 +925,9 @@ fn rows(a: &App, page: u8) -> Vec<Row> {
                     v.push(Popup(Key::DockDisplay, "Show on"));
                 }
                 if d.mode == 2 {
+                    for i in 0..sys::monitors().len().min(DISPLAY_SIZE_LABELS.len()) {
+                        v.push(Slider(Key::DockDisplaySize(i as u8), DISPLAY_SIZE_LABELS[i]));
+                    }
                     v.push(Toggle(Key::DockPerDisplay, "Each display's own windows", "A dock shows the open apps on its display; pinned apps stay on every dock"));
                 }
             }
@@ -928,6 +946,9 @@ fn rows(a: &App, page: u8) -> Vec<Row> {
             v.push(Head("More"));
             v.push(Toggle(Key::DockOnlyRunning, "Show only open apps", ""));
             v.push(Toggle(Key::DockRecents, "Show recent apps", "The last apps you closed stay on the dock, after the open ones"));
+            if d.show_recents {
+                v.push(Seg(Key::DockRecentCount, "How many", ""));
+            }
             v.push(Toggle(Key::DockShowMin, "Show minimized windows", "Each minimized window gets a live thumbnail at the end of the dock"));
             v.push(Toggle(Key::DockOtherDesktops, "Windows on other desktops", "List apps open on your other virtual desktops too; a click switches there"));
             v.push(Toggle(Key::DockDownloads, "Downloads on the dock", "Your Downloads folder as a stack, before the Recycle Bin"));
@@ -948,6 +969,7 @@ fn rows(a: &App, page: u8) -> Vec<Row> {
             v.push(Head("Magnification"));
             v.push(Toggle(Key::DockMagnify, "Magnification", ""));
             if d.magnify {
+                v.push(Seg(Key::DockMagKey, "Magnify", ""));
                 v.push(Seg(Key::DockMagStyle, "Style", ""));
                 if d.mag_style != 2 {
                     v.push(Slider(Key::DockMax, "Magnified size"));
@@ -971,9 +993,10 @@ fn rows(a: &App, page: u8) -> Vec<Row> {
             }
             v.push(Head("Windows"));
             v.push(Toggle(Key::DockOpenZoom, "Zoom from the icon", "A window opened from the dock grows out of its icon"));
-            v.push(Toggle(Key::DockGenie, "Genie effect", "Windows pour into their icon when minimized and flow back out"));
+            v.push(Toggle(Key::DockGenie, "Minimize into the icon", "Windows go into their icon and come back out of it"));
             if d.genie {
-                v.push(Seg(Key::DockGenieSpeed, "Genie speed", ""));
+                v.push(Seg(Key::DockMinEffect, "Effect", ""));
+                v.push(Seg(Key::DockGenieSpeed, "Speed", ""));
             }
             v.push(Button(Key::DockResetMotion, "This page", "Back to the Apple feel", "Reset"));
             v.push(Info("With Windows' animation effects off, the dock fades instead of sliding and never bounces.".into()));
@@ -1014,6 +1037,15 @@ fn rows(a: &App, page: u8) -> Vec<Row> {
             v.push(Info("Right-click an app ▸ Add to new group to keep several apps behind one icon. Calendar and Clock show today's date and the time.".into()));
             v
         }
+        SEC_CORNERS => vec![
+            Head("Hot corners"),
+            Popup(Key::Corner(0), "Top left"),
+            Popup(Key::Corner(1), "Top right"),
+            Popup(Key::Corner(2), "Bottom left"),
+            Popup(Key::Corner(3), "Bottom right"),
+            Slider(Key::CornerDelay, "Wait in the corner"),
+            Info("Push the pointer into a corner of the screen. Where two displays meet there is no corner. Nothing happens while you drag, or over a full-screen game or video.".into()),
+        ],
         SEC_TITLEBARS => {
             let t = &a.store.titlebar;
             let mut v = vec![Head("Title bars"), Toggle(Key::TbOn, "Custom title bars", "Mac-style buttons on apps whose title bar Windows draws")];
@@ -1144,8 +1176,8 @@ fn disabled(a: &App, k: Key) -> Option<&'static str> {
         Key::DockAlong | Key::DockGap if crate::dock::theme::resolve(&a.store.dock.theme).full_width => Some("This theme runs the whole length of the edge"),
         Key::DockDisplay if a.store.dock.mode != 0 => Some("Choose One under Displays to pick the display"),
         Key::DockReveal | Key::DockHideStyle if !a.store.dock.autohide => Some("Turn on Hide automatically to use this"),
-        Key::DockGenie | Key::DockGenieSpeed | Key::DockOpenZoom if !a.anim_ok || a.store.dock.motion == 4 => Some("Needs animations: Windows' animation effects on, and a Feel other than Instant"),
-        Key::DockMagStyle | Key::DockWave | Key::DockLift | Key::DockMagSpeed | Key::DockSmoothing if !a.store.dock.magnify => Some("Turn on Magnification to use this"),
+        Key::DockGenie | Key::DockGenieSpeed | Key::DockOpenZoom | Key::DockMinEffect if !a.anim_ok || a.store.dock.motion == 4 => Some("Needs animations: Windows' animation effects on, and a Feel other than Instant"),
+        Key::DockMagKey | Key::DockMagStyle | Key::DockWave | Key::DockLift | Key::DockMagSpeed | Key::DockSmoothing if !a.store.dock.magnify => Some("Turn on Magnification to use this"),
         Key::TbTint | Key::TbSnap if !crate::titlebar::win11() => Some("Needs Windows 11"),
         _ => None,
     }
@@ -1191,8 +1223,11 @@ fn keywords(k: Key) -> &'static str {
         Key::DockPreviews => "preview thumbnail windows hover peek",
         Key::DockBounceAttn => "attention flash bounce notify",
         Key::DockHideStyle => "hide fade slide autohide animation",
+        Key::DockMagKey => "magnification magnify key modifier ctrl alt shift hold",
+        Key::DockMinEffect => "minimize effect genie scale shrink",
         Key::DockOpenZoom => "open zoom launch window grow icon animation",
         Key::DockGenie | Key::DockGenieSpeed => "genie minimize minimise restore window animation effect suck lamp magic",
+        Key::DockRecentCount => "recent apps how many count number",
         Key::DockRecents => "recent apps closed recently used history",
         Key::DockShowMin => "minimized minimised windows thumbnails right section",
         Key::DockPerDisplay => "monitor display screen each own windows apps multiple",
@@ -1214,6 +1249,8 @@ fn keywords(k: Key) -> &'static str {
         Key::DockSpacing => "space spacing gap between icons apart padding tight loose",
         Key::DockGap => "distance margin gap edge inset spacing float",
         Key::DockEdge => "position left right bottom side vertical edge",
+        Key::DockDisplaySize(_) => "dock size display monitor screen each bigger smaller",
+        Key::Corner(_) | Key::CornerDelay => "hot corners corner screen edge task view desktop lock start trigger",
         Key::TbOn | Key::TbPreset => "title bar caption traffic lights window buttons close minimize maximize mac macos ubuntu gnome",
         Key::TbSide | Key::TbShape | Key::TbSize | Key::TbGlyphs => "title bar buttons left right circle pill square symbols size",
         Key::TbTitle | Key::TbBar => "title bar text centre center colour color",
@@ -1313,6 +1350,9 @@ fn seg_opts(k: Key) -> Vec<&'static str> {
         Key::DockSmoothing => vec!["Off", "Light", "Medium"],
         Key::DockBounceCount => vec!["Until open", "Once", "3 times"],
         Key::DockBounceStyle => vec!["Hop", "Fading hop", "Glow"],
+        Key::DockMagKey => vec!["Always", "With Ctrl", "With Alt", "With Shift"],
+        Key::DockMinEffect => vec!["Genie", "Scale"],
+        Key::DockRecentCount => vec!["1", "3", "5", "8"],
         Key::TbSide => vec!["Auto", "Left", "Right"],
         Key::TbGlyphs => vec!["Auto", "On hover", "Always", "Never"],
         Key::TbTitle => vec!["Auto", "Left", "Centre", "Hidden"],
@@ -1343,6 +1383,9 @@ fn seg_get(a: &App, k: Key) -> usize {
             _ => 2,
         },
         Key::DockBounceStyle => a.store.dock.bounce_style.min(2) as usize,
+        Key::DockMagKey => a.store.dock.mag_key.min(3) as usize,
+        Key::DockMinEffect => a.store.dock.min_effect.min(1) as usize,
+        Key::DockRecentCount => crate::dock::RECENT_COUNTS.iter().position(|n| *n >= a.store.dock.recents).unwrap_or(1),
         Key::TbSide => a.store.titlebar.side.min(2) as usize,
         Key::TbGlyphs => a.store.titlebar.glyphs.min(3) as usize,
         Key::TbTitle => a.store.titlebar.title.min(3) as usize,
@@ -1369,6 +1412,9 @@ fn seg_set(a: &mut App, k: Key, i: u8) {
         Key::DockSmoothing => a.store.dock.smoothing = i.min(2),
         Key::DockBounceCount => a.store.dock.bounce_count = [0, 1, 3][i.min(2) as usize],
         Key::DockBounceStyle => a.store.dock.bounce_style = i.min(2),
+        Key::DockMagKey => a.store.dock.mag_key = i.min(3),
+        Key::DockMinEffect => a.store.dock.min_effect = i.min(1),
+        Key::DockRecentCount => a.store.dock.recents = crate::dock::RECENT_COUNTS[(i as usize).min(crate::dock::RECENT_COUNTS.len() - 1)],
         Key::TbSide => a.store.titlebar.side = i.min(2),
         Key::TbGlyphs => a.store.titlebar.glyphs = i.min(3),
         Key::TbTitle => a.store.titlebar.title = i.min(3),
@@ -1389,6 +1435,8 @@ fn slider_spec(k: Key) -> (u32, u32, u32) {
         Key::DockTile => (16, 128, 4),
         Key::DockMax => (16, 256, 4),
         Key::DockReveal => (0, 2000, 50),
+        Key::CornerDelay => (0, 1000, 50),
+        Key::DockDisplaySize(_) => (50, 150, 5),
         Key::DockWave => (15, 60, 5),
         Key::DockLift => (0, 20, 1),
         Key::DockMagSpeed | Key::DockSpeed => (50, 200, 10),
@@ -1414,6 +1462,8 @@ fn slider_get(a: &App, k: Key) -> u32 {
         Key::DockTile => s.dock.tile.round() as u32,
         Key::DockMax => s.dock.max.round() as u32,
         Key::DockReveal => s.dock.reveal_ms,
+        Key::CornerDelay => s.corners.delay_ms as u32,
+        Key::DockDisplaySize(i) => display_key(i).map_or(100, |id| (crate::dock::display_size(&s.dock, &id) * 100.0).round() as u32),
         Key::DockWave => (s.dock.wave * 10.0).round() as u32,
         Key::DockLift => (s.dock.mag_lift * 100.0).round() as u32,
         Key::DockMagSpeed => (s.dock.mag_speed * 100.0).round() as u32,
@@ -1425,6 +1475,11 @@ fn slider_get(a: &App, k: Key) -> u32 {
         Key::DockIcon => s.dock.icon_px().round() as u32,
         _ => 0,
     }
+}
+
+/// Display #i's device name (`sys::monitors` order).
+fn display_key(i: u8) -> Option<String> {
+    sys::monitors().get(i as usize).map(|m| crate::dock::display_id(*m)).filter(|id| !id.is_empty())
 }
 
 fn slider_set(a: &mut App, k: Key, v: u32) {
@@ -1443,6 +1498,15 @@ fn slider_set(a: &mut App, k: Key, v: u32) {
         Key::DockIcon => s.dock.set_icon(v as f32),
         Key::DockMax => s.dock.max = (v as f32).max(s.dock.tile),
         Key::DockReveal => s.dock.reveal_ms = v,
+        Key::CornerDelay => s.corners.delay_ms = v as u16,
+        Key::DockDisplaySize(i) => {
+            if let Some(id) = display_key(i) {
+                s.dock.display_sizes.retain(|(d, _)| *d != id);
+                if v != 100 {
+                    s.dock.display_sizes.push((id, v as u16));
+                }
+            }
+        }
         Key::DockWave => s.dock.wave = v as f32 / 10.0,
         Key::DockLift => s.dock.mag_lift = v as f32 / 100.0,
         Key::DockMagSpeed => s.dock.mag_speed = v as f32 / 100.0,
@@ -1458,8 +1522,10 @@ fn slider_set(a: &mut App, k: Key, v: u32) {
 
 fn slider_text(k: Key, v: u32) -> String {
     match k {
-        Key::HoverDelay | Key::DockReveal if v == 0 => "Instant".into(),
-        Key::DockReveal => format!("{v} ms"),
+        Key::HoverDelay | Key::DockReveal | Key::CornerDelay if v == 0 => "Instant".into(),
+        Key::DockReveal | Key::CornerDelay => format!("{v} ms"),
+        Key::DockDisplaySize(_) if v == 100 => "As set".into(),
+        Key::DockDisplaySize(_) => format!("{v} %"),
         Key::DockSpacing if v == 0 => "Standard".into(),
         Key::DockSpacing => format!("+{v} px"),
         Key::DockTile | Key::DockMax | Key::DockGap | Key::DockIcon => format!("{v} px"),
@@ -1526,7 +1592,7 @@ fn value(a: &App, k: Key) -> String {
             if s.settings.display == 0 || n < 2 { "Main display".into() } else { format!("Display {}", s.settings.display + 1) }
         }
         // Pop-ups show their current choice.
-        Key::DockTheme | Key::DockMotion | Key::DockPack | Key::DockProfile | Key::DockDisplay | Key::TbPreset | Key::TbShape | Key::TbSize | Key::TbBar => {
+        Key::DockTheme | Key::DockMotion | Key::DockPack | Key::DockProfile | Key::DockDisplay | Key::TbPreset | Key::TbShape | Key::TbSize | Key::TbBar | Key::Corner(_) => {
             let (opts, cur) = popup_opts(a, k);
             opts.get(cur).cloned().unwrap_or_default()
         }
@@ -1921,9 +1987,9 @@ fn act(a: &mut App, p: SAct) {
         SAct::Button(Key::DockResetMotion) => {
             let d = crate::store::DockCfg::default();
             let c = &mut a.store.dock;
-            (c.motion, c.motion_speed, c.magnify, c.mag_style, c.max, c.wave, c.mag_lift, c.mag_speed, c.smoothing) = (d.motion, d.motion_speed, d.magnify, d.mag_style, d.max.max(c.tile), d.wave, d.mag_lift, d.mag_speed, d.smoothing);
+            (c.mag_key, c.motion, c.motion_speed, c.magnify, c.mag_style, c.max, c.wave, c.mag_lift, c.mag_speed, c.smoothing) = (d.mag_key, d.motion, d.motion_speed, d.magnify, d.mag_style, d.max.max(c.tile), d.wave, d.mag_lift, d.mag_speed, d.smoothing);
             (c.bounce_launch, c.bounce_attention, c.bounce_style, c.bounce_height, c.bounce_count) = (d.bounce_launch, d.bounce_attention, d.bounce_style, d.bounce_height, d.bounce_count);
-            (c.genie, c.genie_speed, c.open_zoom) = (d.genie, d.genie_speed, d.open_zoom);
+            (c.genie, c.genie_speed, c.open_zoom, c.min_effect) = (d.genie, d.genie_speed, d.open_zoom, d.min_effect);
             a.apply_settings();
         }
         SAct::Button(Key::DockReset) => {
@@ -1968,7 +2034,7 @@ fn dock_key(k: Key) -> bool {
     matches!(
         k,
         Key::DockOn | Key::DockEdge | Key::DockDisplay | Key::DockMode | Key::DockTheme | Key::DockTile | Key::DockMagnify | Key::DockMax | Key::DockGlass | Key::DockDots | Key::DockLabels | Key::DockBadges | Key::DockOnlyRunning | Key::DockDimMin | Key::DockAutohide | Key::DockReveal | Key::DockHideFs | Key::DockBounceLaunch | Key::DockFront | Key::DockHotkey | Key::DockReset | Key::DockThemeCopy
-            | Key::DockPreviews | Key::DockBounceAttn | Key::DockHideStyle | Key::DockMiddle | Key::DockMagStyle | Key::DockSmoothing | Key::DockBounceCount | Key::DockBounceStyle | Key::DockMotion | Key::DockPack | Key::DockProfile | Key::DockWave | Key::DockLift | Key::DockMagSpeed | Key::DockSpeed | Key::DockBounceHeight | Key::DockIconsReset | Key::DockProfileNew | Key::DockProfileDelete | Key::DockResetLook | Key::DockResetMotion | Key::DockAlong | Key::DockGap | Key::DockSpacing | Key::DockIcon | Key::DockGenie | Key::DockGenieSpeed | Key::DockOpenZoom | Key::DockRecents | Key::DockShowMin | Key::DockPerDisplay | Key::DockOtherDesktops | Key::DockDownloads
+            | Key::DockPreviews | Key::DockBounceAttn | Key::DockHideStyle | Key::DockMiddle | Key::DockMagStyle | Key::DockSmoothing | Key::DockBounceCount | Key::DockBounceStyle | Key::DockMotion | Key::DockPack | Key::DockProfile | Key::DockWave | Key::DockLift | Key::DockMagSpeed | Key::DockSpeed | Key::DockBounceHeight | Key::DockIconsReset | Key::DockProfileNew | Key::DockProfileDelete | Key::DockResetLook | Key::DockResetMotion | Key::DockAlong | Key::DockGap | Key::DockSpacing | Key::DockIcon | Key::DockGenie | Key::DockGenieSpeed | Key::DockOpenZoom | Key::DockMagKey | Key::DockMinEffect | Key::DockRecents | Key::DockRecentCount | Key::DockShowMin | Key::DockPerDisplay | Key::DockOtherDesktops | Key::DockDownloads | Key::DockDisplaySize(_)
     )
 }
 

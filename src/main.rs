@@ -38,6 +38,7 @@ mod smb;
 mod store;
 mod sys;
 mod sysmon;
+mod corners;
 mod titlebar;
 mod theme;
 mod ui;
@@ -258,6 +259,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             with_app(|a| dock::taskbar::release(&a.store.dock));
             dock::flight::release_all(); // the genie's windows get their own animations back
             titlebar::stop(); // every custom title bar goes, captions get their colours back
+            corners::stop();
             unsafe { PostQuitMessage(0) };
             return LRESULT(0);
         }

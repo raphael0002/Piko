@@ -482,6 +482,8 @@ pub struct DockCfg {
     pub wave: f32,
     /// Magnification style: 0 Smooth, 1 Wave, 2 Hop, 3 Lens (`dock::geom::Style`).
     pub mag_style: u8,
+    /// Magnify only while a key is held: 0 always, 1 Ctrl, 2 Alt, 3 Shift.
+    pub mag_key: u8,
     /// Magnify enter / exit speed (× the default springs, 0.5–2).
     pub mag_speed: f32,
     /// How far the icon under the pointer rises, in tiles (0–0.2).
@@ -539,16 +541,23 @@ pub struct DockCfg {
     /// Genie speed: 0 Normal (0.5 s), 1 Fast (0.35 s), 2 Faster (0.25 s); the motion profile and
     /// speed re-time it like every dock animation.
     pub genie_speed: u8,
+    /// How windows go into their icon: 0 Genie, 1 Scale.
+    pub min_effect: u8,
     /// Dodging also hides for a window that merely overlaps the dock, not only a maximized one.
     pub smart_hide: bool,
     /// Recently closed apps that aren't pinned stay on the dock, like the Mac's (newest first).
     pub show_recents: bool,
+    /// How many recently closed apps it keeps (`RECENT_COUNTS`).
+    pub recents: u8,
     /// Minimized windows get a live thumbnail of their own at the end of the dock instead of going
     /// into their app's icon (Muelle's "show minimized windows").
     pub show_minimized: bool,
     /// With a dock on every display, each shows only the windows on its own display (pins stay on
     /// all of them), as Muelle's "dock apps: this display".
     pub per_display: bool,
+    /// The dock's size on particular displays, in percent of the set size, by the display's
+    /// device name (`\\.\DISPLAY2`); displays not listed use 100.
+    pub display_sizes: Vec<(String, u16)>,
     /// Also list windows on other virtual desktops; a click switches there.
     pub show_other_desktops: bool,
     /// The Windows taskbar's pins when the dock last looked (`None` before the first look).
@@ -572,6 +581,22 @@ pub struct DockCfg {
     #[serde(default)]
     pub mac_apps: bool,
     pub recent: Vec<String>,
+}
+
+/// Hot corners (`crate::corners`).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct CornersCfg {
+    /// Top left, top right, bottom left, bottom right: an index into `corners::ACTIONS` (0 nothing).
+    pub actions: [u8; 4],
+    /// How long the pointer rests in the corner first (ms): stray flicks do nothing.
+    pub delay_ms: u16,
+}
+
+impl Default for CornersCfg {
+    fn default() -> Self {
+        Self { actions: [0; 4], delay_ms: 150 }
+    }
 }
 
 /// Custom title bars over other apps' windows (`crate::titlebar`). Each override is 0 for "as the
@@ -640,6 +665,7 @@ impl Default for DockCfg {
             max: 96.0,
             wave: 3.0,
             mag_style: 0,
+            mag_key: 0,
             mag_speed: 1.0,
             mag_lift: 0.0,
             smoothing: 0,
@@ -672,10 +698,13 @@ impl Default for DockCfg {
             taskbar_saved: None,
             genie: true,
             genie_speed: 1,
+            min_effect: 0,
             smart_hide: false,
             show_recents: false,
+            recents: 3,
             show_minimized: false,
             per_display: false,
+            display_sizes: Vec::new(),
             show_other_desktops: false,
             taskbar_pins: None,
             show_downloads: false,
@@ -895,6 +924,7 @@ pub struct Store {
     pub timer_secs: u32,
     pub dock: DockCfg,
     pub titlebar: TitlebarCfg,
+    pub corners: CornersCfg,
 }
 
 fn path() -> Option<PathBuf> {

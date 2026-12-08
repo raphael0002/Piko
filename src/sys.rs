@@ -955,6 +955,22 @@ pub fn fullscreen_on(mon: HMONITOR, me: HWND) -> bool {
     }
 }
 
+/// Presses the Windows key with `vk` (alone when `None`), as if typed: Win+Tab, Win+D, Start…
+pub fn win_chord(vk: Option<VIRTUAL_KEY>) {
+    let key = |vk: VIRTUAL_KEY, up: bool| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, ..Default::default() } },
+    };
+    let mut keys = vec![key(VK_LWIN, false)];
+    if let Some(v) = vk {
+        keys.extend([key(v, false), key(v, true)]);
+    }
+    keys.push(key(VK_LWIN, true));
+    unsafe {
+        SendInput(&keys, std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
 // ---------------- clipboard ----------------
 
 struct ClipGuard;

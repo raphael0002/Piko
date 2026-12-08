@@ -68,10 +68,12 @@ pub struct Edges {
 }
 
 /// The window flows "down" into the slot: both in the genie's own frame (see `Turn`).
+/// `scale`: the Scale effect instead — the window shrinks whole, straight into the slot.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Genie {
     window: Edges,
     slot: Edges,
+    scale: bool,
 }
 
 /// The side edges finish bending at this fraction of the animation.
@@ -584,6 +586,8 @@ pub struct Place {
     pub screen: RECT,
     pub edge: u8,
     pub behind: HWND,
+    /// The Scale effect instead of the genie.
+    pub scale: bool,
 }
 
 struct Captured {
@@ -778,6 +782,9 @@ fn cut(comp: &Compositor, root: &ContainerVisual, image: &Px, window_height: u32
 /// strip's top is its resting row plus `shift`, its bottom stops at the slot, and its sides follow
 /// the cosine funnel scaled by `bend`.
 fn bind(comp: &Compositor, genie: &Genie, pieces: &[Piece], image: (f32, f32), reverse: bool) -> Result<CompositionPropertySet> {
+    if genie.scale {
+        return bind_scale(comp, genie, pieces, image, reverse);
+    }
     let (window, slot) = (genie.window, genie.slot);
     let travel = (slot.bottom - window.top).max(0.0);
     let at = |p: f32| if reverse { 1.0 - p } else { p };
@@ -820,7 +827,29 @@ fn bind(comp: &Compositor, genie: &Genie, pieces: &[Piece], image: (f32, f32), r
     Ok(drive)
 }
 
-/// Starts the flight bound by `bind`: the compositor animates `bend` and `shift` for `seconds`.
+/// The Scale effect: one piece whose rectangle runs straight from the window to the slot as
+/// `p` goes from 0 to 1.
+fn bind_scale(comp: &Compositor, genie: &Genie, pieces: &[Piece], image: (f32, f32), reverse: bool) -> Result<CompositionPropertySet> {
+    let (w, s) = (genie.window, genie.slot);
+    let drive = comp.CreatePropertySet()?;
+    drive.InsertScalar(h!("p"), if reverse { 1.0 } else { 0.0 })?;
+    let lerp = |a: f32, b: f32| format!("(({a:.3}) + ({d:.3}) * d.p)", d = b - a);
+    let offset = format!("Vector3({}, {}, 0)", lerp(w.left, s.left), lerp(w.top, s.top));
+    let scale = format!("Vector3({} / {:.3}, {} / rows, 1)", lerp(w.right - w.left, s.right - s.left), image.0, lerp(w.bottom - w.top, s.bottom - s.top));
+    let offset = comp.CreateExpressionAnimationWithExpression(&HSTRING::from(offset))?;
+    let scale = comp.CreateExpressionAnimationWithExpression(&HSTRING::from(scale))?;
+    offset.SetReferenceParameter(h!("d"), &drive)?;
+    scale.SetReferenceParameter(h!("d"), &drive)?;
+    for p in pieces {
+        scale.SetScalarParameter(h!("rows"), p.rows.max(1.0))?;
+        p.visual.StartAnimation(h!("Offset"), &offset)?;
+        p.visual.StartAnimation(h!("Scale"), &scale)?;
+    }
+    Ok(drive)
+}
+
+/// Starts the flight bound by `bind`: the compositor animates `bend` and `shift` (or the Scale
+/// effect's `p`) for `seconds`.
 fn launch(comp: &Compositor, genie: &Genie, drive: &CompositionPropertySet, reverse: bool, seconds: f32) -> Result<()> {
     let travel = (genie.slot.bottom - genie.window.top).max(0.0);
     let at = |p: f32| if reverse { 1.0 - p } else { p };
@@ -836,6 +865,9 @@ fn launch(comp: &Compositor, genie: &Genie, drive: &CompositionPropertySet, reve
         drive.StartAnimation(name, &a)?;
         Ok(())
     };
+    if genie.scale {
+        return animate(h!("p"), smoothstep, 1.0);
+    }
     animate(h!("bend"), Genie::bend, 1.0)?;
     animate(h!("shift"), Genie::slide, travel)
 }
@@ -1202,7 +1234,7 @@ impl Flight {
     /// `from` is the whole window, invisible borders included; `frame` bounds what is copied (the
     /// work area for a maximized window).
     pub fn minimize(hwnd: HWND, from: RECT, frame: RECT, slot: RECT, place: Place, seconds: f32) -> Option<Self> {
-        let Place { screen, edge, behind } = place;
+        let Place { screen, edge, behind, scale } = place;
         let turn = Turn::new(edge, screen);
         let visible = intersect(frame, screen);
         if is_empty(visible) || is_empty(slot) {
@@ -1245,7 +1277,7 @@ impl Flight {
         let visible = intersect(visible, shown);
         let setup = || -> Result<Genie> {
             turn.apply(&root)?;
-            let genie = Genie { window: turn.edges(local(visible, screen)), slot: turn.edges(local(slot, screen)) };
+            let genie = Genie { window: turn.edges(local(visible, screen)), slot: turn.edges(local(slot, screen)), scale };
             clip_at_slot(&comp, &root, &genie, turn)?;
             Ok(genie)
         };
@@ -1300,7 +1332,7 @@ impl Flight {
     /// Flies a minimized window out of its dock `slot` (screen pixels) back to where `snap` was
     /// taken. The caller restores the real window when `take_restore` says so.
     pub fn restore(hwnd: HWND, snap: Snapshot, slot: RECT, place: Place, seconds: f32) -> Option<Self> {
-        let Place { screen, edge, behind } = place;
+        let Place { screen, edge, behind, scale } = place;
         // A copy turned for another edge (the dock moved meanwhile) would fly sideways.
         let source = intersect(snap.window, screen);
         if is_empty(source) || is_empty(slot) || snap.edge != edge || source != snap.window {
@@ -1309,13 +1341,13 @@ impl Flight {
         let comp = crate::gfx::compositor().ok()?;
         let turn = Turn::new(edge, screen);
         let (overlay, target, root) = create_overlay(&comp, screen)?;
-        let genie = Genie { window: turn.edges(local(source, screen)), slot: turn.edges(local(slot, screen)) };
+        let genie = Genie { window: turn.edges(local(source, screen)), slot: turn.edges(local(slot, screen)), scale };
         let height = (genie.window.bottom - genie.window.top) as u32;
         let image = &snap.image;
         let drive = turn
             .apply(&root)
             .and_then(|()| clip_at_slot(&comp, &root, &genie, turn))
-            .and_then(|()| cut(&comp, &root, image, height))
+            .and_then(|()| cut(&comp, &root, image, if genie.scale { 1 } else { height }))
             .and_then(|pieces| bind(&comp, &genie, &pieces, (image.w as f32, image.h as f32), true))
             .and_then(|drive| launch(&comp, &genie, &drive, true, seconds).map(|()| drive));
         let Ok(drive) = drive else {
@@ -1448,7 +1480,7 @@ impl Flight {
 
     /// Cuts the copy into strips, ties them to the genie and starts it.
     fn take_off(&mut self, c: Captured) -> Result<CompositionPropertySet> {
-        let pieces = cut(&self.comp, &self.root, &c.image, c.image.h)?;
+        let pieces = cut(&self.comp, &self.root, &c.image, if self.genie.scale { 1 } else { c.image.h })?;
         let drive = bind(&self.comp, &self.genie, &pieces, (c.image.w as f32, c.image.h as f32), false)?;
         launch(&self.comp, &self.genie, &drive, false, self.seconds)?;
         self.captured = Some(c.restore);
@@ -1496,6 +1528,7 @@ mod tests {
     const GENIE: Genie = Genie {
         window: Edges { left: 200.0, top: 100.0, right: 1000.0, bottom: 600.0 },
         slot: Edges { left: 1200.0, top: 1000.0, right: 1260.0, bottom: 1060.0 },
+        scale: false,
     };
 
     fn targets(t: f32) -> Vec<Edges> {
@@ -1833,6 +1866,17 @@ mod tests {
     #[test]
     #[ignore = "needs an interactive desktop and DWM; shows a small window flying for a second"]
     fn native_a_window_flies_in_and_back_out() {
+        flies_in_and_back_out(false);
+    }
+
+    /// The same with the Scale effect.
+    #[test]
+    #[ignore = "needs an interactive desktop and DWM; shows a small window flying for a second"]
+    fn native_a_window_scales_in_and_back_out() {
+        flies_in_and_back_out(true);
+    }
+
+    fn flies_in_and_back_out(scale: bool) {
         unsafe {
             let make = |x: i32, y: i32, w: i32, h: i32, title: windows::core::PCWSTR| {
                 let h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("STATIC"), title, WS_OVERLAPPEDWINDOW, x, y, w, h, None, None, None, None).expect("window");
@@ -1862,7 +1906,7 @@ mod tests {
             let slot = rect(480, 700, 520, 740);
             let _ = ShowWindow(win, SW_MINIMIZE);
             let (from, frame) = rect_before_minimize(win).expect("where it was");
-            let mut f = Flight::minimize(win, from, frame, slot, Place { screen, edge: 0, behind: dock }, 0.3).expect("minimize flight");
+            let mut f = Flight::minimize(win, from, frame, slot, Place { screen, edge: 0, behind: dock, scale }, 0.3).expect("minimize flight");
             let (overlay, stand) = (f.overlay, f.stand);
             let t = Instant::now();
             while f.step(Instant::now()) {
@@ -1877,7 +1921,7 @@ mod tests {
             assert!(!IsWindow(Some(overlay)).as_bool() && stand.is_none_or(|s| !IsWindow(Some(s)).as_bool()), "nothing left on screen");
             assert!(has_snapshot(win), "the copy is kept for the way back");
             let snap = snapshot_for_restore(win).expect("still where it was minimized");
-            let mut f = Flight::restore(win, snap, slot, Place { screen, edge: 0, behind: dock }, 0.3).expect("restore flight");
+            let mut f = Flight::restore(win, snap, slot, Place { screen, edge: 0, behind: dock, scale }, 0.3).expect("restore flight");
             let (mut asked, t) = (0, Instant::now());
             loop {
                 let going = f.step(Instant::now());

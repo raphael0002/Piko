@@ -451,14 +451,7 @@ fn command(target: HWND, a: Action) {
 /// Windows 11's Snap layouts for the window in front (Win + Z). Only the user's own hover on the
 /// zoom button triggers it, and only for the window in front.
 fn snap_layouts() {
-    let key = |vk: VIRTUAL_KEY, up: bool| INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, ..Default::default() } },
-    };
-    let keys = [key(VK_LWIN, false), key(VK_Z, false), key(VK_Z, true), key(VK_LWIN, true)];
-    unsafe {
-        SendInput(&keys, std::mem::size_of::<INPUT>() as i32);
-    }
+    crate::sys::win_chord(Some(VK_Z));
 }
 
 // ---------------- drawing ----------------

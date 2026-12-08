@@ -1119,6 +1119,7 @@ impl App {
     pub fn start(&mut self) {
         self.place();
         crate::titlebar::configure(&self.store.titlebar);
+        crate::corners::configure(&self.store.corners);
         self.check_updates();
         media::start();
         self.audio = sys::Audio::new();
@@ -3249,6 +3250,7 @@ impl App {
         self.check_fullscreen();
         crate::dock::sync(self);
         crate::titlebar::configure(&self.store.titlebar);
+        crate::corners::configure(&self.store.corners);
         self.maybe_fetch_lyrics();
         self.schedule_lyric();
         self.schedule();

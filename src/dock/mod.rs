@@ -93,6 +93,9 @@ const T_RESCAN: usize = 9;
 const T_SWITCH: usize = 10;
 /// Copies the window in front for its close animation (`flight::face`).
 const T_FACE: usize = 11;
+/// While the pointer is on a dock that magnifies only with a key held: a look at the key.
+const T_MAGKEY: usize = 12;
+const MAGKEY_MS: u32 = 40;
 const FACE_EVERY_MS: u32 = 2500;
 /// Hold this long on an open app for its window previews.
 const PREVIEW_MS: u32 = 600;
@@ -1209,6 +1212,21 @@ fn taskbar_pins() -> Vec<String> {
     out
 }
 
+/// A display's device name (`\\.\DISPLAY2`): what per-display settings are kept by.
+pub fn display_id(mon: HMONITOR) -> String {
+    let mut mi = windows::Win32::Graphics::Gdi::MONITORINFOEXW { monitorInfo: MONITORINFO { cbSize: std::mem::size_of::<windows::Win32::Graphics::Gdi::MONITORINFOEXW>() as u32, ..Default::default() }, ..Default::default() };
+    if !unsafe { GetMonitorInfoW(mon, &mut mi as *mut _ as *mut MONITORINFO) }.as_bool() {
+        return String::new();
+    }
+    let n = mi.szDevice.iter().position(|c| *c == 0).unwrap_or(mi.szDevice.len());
+    String::from_utf16_lossy(&mi.szDevice[..n])
+}
+
+/// The dock's size on display `id` as a factor of the set size (50 %–150 %).
+pub fn display_size(cfg: &DockCfg, id: &str) -> f32 {
+    cfg.display_sizes.iter().find(|(d, _)| d == id).map_or(1.0, |(_, p)| (*p).clamp(50, 150) as f32 / 100.0)
+}
+
 fn place(d: &mut Dock, cfg: &DockCfg, tk: &theme::Tokens) {
     let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
     unsafe {
@@ -1217,7 +1235,8 @@ fn place(d: &mut Dock, cfg: &DockCfg, tk: &theme::Tokens) {
             let _ = GetMonitorInfoW(d.mon, &mut mi);
         }
     }
-    let scale = crate::app::monitor_scale(d.mon);
+    // A bigger or smaller dock on this display: everything in it scales together.
+    let scale = crate::app::monitor_scale(d.mon) * display_size(cfg, &display_id(d.mon));
     let wa = mi.rcWork;
     let cpx = (window_cross(cfg, tk) * scale).ceil() as i32;
     let (x, y, w, h) = match cfg.edge {
@@ -1697,12 +1716,17 @@ fn note_recents(cfg: &mut DockCfg, old: &[apps::WinApp], now: &[apps::WinApp]) -
             cfg.recent.insert(0, id);
         }
     }
-    cfg.recent.truncate(RECENTS);
+    cfg.recent.truncate(recents(cfg));
     cfg.recent != before
 }
 
+/// The choices for how many recently closed apps the dock keeps.
+pub const RECENT_COUNTS: [u8; 4] = [1, 3, 5, 8];
+
 /// How many recently closed apps the dock keeps.
-const RECENTS: usize = 3;
+fn recents(cfg: &DockCfg) -> usize {
+    cfg.recents.clamp(1, RECENT_COUNTS[RECENT_COUNTS.len() - 1]) as usize
+}
 
 fn compute_slots(ds: &mut Docks, cfg: &DockCfg, names: &[crate::launcher::AppEntry], badges: &HashMap<String, u32>) -> Vec<Slot> {
     let mut cache = std::mem::take(&mut ds.expanded);
@@ -1821,7 +1845,7 @@ fn compute_slots(ds: &mut Docks, cfg: &DockCfg, names: &[crate::launcher::AppEnt
     extra.sort_by_key(|s| ds.order.iter().position(|k| k == &s.key));
     // Recently closed apps after the open ones: no dot, a click starts them again.
     if cfg.show_recents {
-        for id in &cfg.recent {
+        for id in cfg.recent.iter().take(recents(cfg)) {
             if extra.iter().any(|s| s.app.as_deref() == Some(id.as_str())) {
                 continue;
             }
@@ -2484,6 +2508,9 @@ fn on_msg(a: &mut App, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<L
                     let _ = TrackMouseEvent(&mut t);
                 }
                 d.tracking = true;
+                if cfg.magnify && cfg.mag_key != 0 {
+                    unsafe { SetTimer(Some(hwnd), T_MAGKEY, MAGKEY_MS, None) };
+                }
             }
             unsafe {
                 let _ = KillTimer(Some(hwnd), T_HIDE);
@@ -2518,7 +2545,7 @@ fn on_msg(a: &mut App, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<L
             }
             let ds = a.dock.as_mut()?;
             let d = &mut ds.wins[wi];
-            if cfg.magnify && d.intensity.target < 0.5 && near_shelf(d, m, c, ENTER_HALO) {
+            if cfg.magnify && mag_key_held(&cfg) && d.intensity.target < 0.5 && near_shelf(d, m, c, ENTER_HALO) {
                 d.intensity.to(1.0, grow(&cfg));
             }
             // Hysteresis (Muelle's): the wave starts within 5 DIPs of the shelf and stays until the
@@ -2551,6 +2578,9 @@ fn on_msg(a: &mut App, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<L
         WM_MOUSELEAVE => {
             d.tracking = false;
             d.reveal_pending = false;
+            unsafe {
+                let _ = KillTimer(Some(hwnd), T_MAGKEY);
+            }
             if d.drag.is_none() && ds.focus.as_ref().is_none_or(|f| f.0 != wi) {
                 collapse(d, &cfg);
                 d.press = None;
@@ -2689,6 +2719,21 @@ fn on_msg(a: &mut App, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<L
                     d.dirty = true;
                 }
                 T_REMOVE => d.dirty = true, // the "Remove" label appears
+                T_MAGKEY if d.tracking && cfg.magnify && cfg.mag_key != 0 => {
+                    unsafe { SetTimer(Some(hwnd), T_MAGKEY, MAGKEY_MS, None) }; // until the pointer leaves
+                    if mag_key_held(&cfg) != (d.intensity.target > 0.5) && d.drag.is_none() && ds.focus.as_ref().is_none_or(|f| f.0 != wi) {
+                        let mut p = POINT::default();
+                        let _ = unsafe { GetCursorPos(&mut p) };
+                        let (m, c) = d.screen_to_axis(p.x, p.y);
+                        if d.intensity.target > 0.5 {
+                            collapse(d, &cfg);
+                        } else if near_shelf(d, m, c, ENTER_HALO) {
+                            point(d, &cfg, m, c);
+                            d.intensity.to(1.0, grow(&cfg));
+                        }
+                        d.dirty = true;
+                    }
+                }
                 T_TASKBAR => {
                     taskbar::hold(&cfg);
                     if cfg.taskbar_saved.is_some() {
@@ -2872,6 +2917,17 @@ fn on_shell(a: &mut App, code: usize, h: HWND) {
         }
         _ => {}
     }
+}
+
+/// The key magnification waits for is down (or it waits for none).
+fn mag_key_held(cfg: &DockCfg) -> bool {
+    let vk = match cfg.mag_key {
+        1 => VK_CONTROL,
+        2 => VK_MENU,
+        3 => VK_SHIFT,
+        _ => return true,
+    };
+    unsafe { GetAsyncKeyState(vk.0 as i32) < 0 }
 }
 
 fn zoom_on(a: &App) -> bool {
@@ -3590,7 +3646,7 @@ fn genie_target(a: &mut App, h: HWND, window: RECT, aspect: f32) -> Option<(RECT
     let r = if own && (i >= d.lay.x.len() || d.fx_appear(&d.slots[i].key) < 0.9) { landing(d, &cfg, &tk, anim_ok, i) } else { d.slot_screen(i) };
     let slot = flight::fit(r, aspect);
     let screen = flight::union(flight::monitor_rect(d.mon)?, flight::monitor_rect(mon)?);
-    Some((slot, flight::Place { screen, edge: d.edge, behind: d.hwnd }))
+    Some((slot, flight::Place { screen, edge: d.edge, behind: d.hwnd, scale: cfg.min_effect == 1 }))
 }
 
 /// Where tile `i` will rest once the row has settled (screen pixels): the layout with every tile
@@ -4948,6 +5004,15 @@ otes.txt".into() }, DockKind::Separator, DockKind::RecycleBin]);
     }
 
     #[test]
+    fn each_display_can_have_its_own_dock_size() {
+        let mut cfg = DockCfg::default();
+        assert_eq!(display_size(&cfg, r"\.\DISPLAY1"), 1.0, "unlisted: as set");
+        cfg.display_sizes = vec![(r"\.\DISPLAY2".into(), 80), (r"\.\DISPLAY3".into(), 400)];
+        assert_eq!(display_size(&cfg, r"\.\DISPLAY2"), 0.8);
+        assert_eq!(display_size(&cfg, r"\.\DISPLAY3"), 1.5, "a hand-edited value is kept in range");
+    }
+
+    #[test]
     fn closed_apps_become_recents_unless_pinned_or_running() {
         let w = |n: isize, exe: &str| WinApp { hwnd: HWND(n as _), aumid: None, exe: exe.into() };
         let mut cfg = DockCfg::default();
@@ -4965,6 +5030,14 @@ otes.txt".into() }, DockKind::Separator, DockKind::RecycleBin]);
         let mut ds = Docks::new();
         let keys: Vec<String> = compute_slots(&mut ds, &cfg, &[], &HashMap::new()).into_iter().map(|s| s.key).collect();
         assert_eq!(keys, ["i1", "sep", r"rc:\e.exe", r"rc:\c.exe"]);
+        cfg.recents = 1;
+        let keys: Vec<String> = compute_slots(&mut ds, &cfg, &[], &HashMap::new()).into_iter().map(|s| s.key).collect();
+        assert_eq!(keys, ["i1", "sep", r"rc:\e.exe"], "a lower count shows fewer at once");
+        cfg.recents = 5;
+        for x in ["f", "g", "h", "i"] {
+            note_recents(&mut cfg, &[w(9, &format!(r"c:\{x}.exe"))], &[]);
+        }
+        assert_eq!(cfg.recent.len(), 5, "and keeps as many as chosen");
     }
 
     #[test]
