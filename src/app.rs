@@ -1269,7 +1269,7 @@ impl App {
 
     /// Drop thumbnails nothing shows any more (launcher icons of past searches, removed files).
     /// Keeps memory bounded in a long session; anything dropped is fetched again if needed.
-    fn prune_thumbs(&mut self) {
+    pub fn prune_thumbs(&mut self) {
         let mut keep: std::collections::HashSet<u64> = self.store.shelf.iter().chain(self.shots.iter()).map(|p| path_key(p)).collect();
         keep.extend(self.dl.recent.iter().map(|d| path_key(&d.path)));
         keep.extend(self.store.launcher_pins.iter().map(|id| path_key(&crate::launcher::shell_path(id))));
@@ -1687,7 +1687,6 @@ impl App {
             || self.rolls.borrow().values().any(|r| r.start.elapsed().as_secs_f32() < ROLL_SECS)
             || crate::settings::needs_frame(self)
             || crate::dock::needs_frame(self)
-            || crate::start::needs_frame()
             || self.face.iter().any(|s| !s.settled())
             || (self.face_visible() && (self.face[crate::face::BOUNCE].value > 0.02 || self.face[crate::face::SPIN].value > 0.02 || self.face[crate::face::STAR].value > 0.02 || self.face[crate::face::TEAR].value > 0.02))
             || (self.expanded && self.page == Page::Ask && (self.ask.busy || (self.ask.shown as usize) < self.ask.answer.chars().count()))
@@ -1810,7 +1809,6 @@ impl App {
         self.was_moving = moving;
         crate::settings::frame(self, dt);
         crate::dock::frame(self);
-        crate::start::frame(self);
         self.dirty = false;
         if !moving {
             self.update_region(true);
@@ -3823,7 +3821,6 @@ impl App {
                 let d = unsafe { take::<Decoded>(lp) };
                 self.thumbs.insert(d.key, Image::new(d.w, d.h, d.px));
                 crate::dock::touch(self);
-                crate::start::touch();
                 if let Some(s) = &mut self.settings_win {
                     s.dirty = true; // the icon gallery shows dock icons too
                 }
@@ -3908,7 +3905,6 @@ impl App {
             crate::dock::WM_DOCK_MIN => crate::dock::minimize_start(self, HWND(wp.0 as *mut _)),
             crate::dock::flight::WM_DOCK_FACE => crate::dock::flight::face_ready(),
             crate::dock::WM_DOCK_RESTORE => crate::dock::restore_start(self, HWND(wp.0 as *mut _)),
-            crate::start::WM_START => crate::defer(crate::Deferred::Start(wp.0 as isize)),
             WM_APP_DRAG if wp.0 == 2 => {
                 let on = self.hit(x, y) == Some(Act::DropSend);
                 if on != self.drop_send {
@@ -4848,7 +4844,7 @@ pub fn trace_slow(msg: u32, wp: usize, secs: f32) {
         thread_local!(static H: std::cell::RefCell<(Instant, HashMap<(u32, usize), (u32, f32)>)> = std::cell::RefCell::new((Instant::now(), HashMap::new())));
         H.with(|h| {
             let mut h = h.borrow_mut();
-            let e = h.1.entry((msg, if msg == WM_TIMER || msg == 0xFFFF { wp } else { 0 })).or_insert((0, 0.0));
+            let e = h.1.entry((msg, if msg == WM_TIMER || msg >= 0xFFFE { wp } else { 0 })).or_insert((0, 0.0));
             e.0 += 1;
             e.1 += secs;
             if h.0.elapsed().as_secs() >= 10 {

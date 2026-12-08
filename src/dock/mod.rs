@@ -61,9 +61,23 @@ pub const BOUNCE_SECS: f32 = 0.7;
 const REMOVE_HOLD: f32 = 0.3;
 const POOF_SECS: f32 = 0.42;
 pub const RECYCLE_BIN: &str = "shell:RecycleBinFolder";
-/// Icons are fetched once, at the shell's largest size, and drawn scaled down: sharp at every
-/// tile size, display scale and magnification, with no swap between sizes mid-animation.
-pub const ICON_PX: u32 = 256;
+/// How big icons are fetched (pixels): the biggest the dock draws them (fully magnified, on its
+/// sharpest display), so every size is a scale-down and no memory goes to pixels never shown.
+/// Each icon costs its pixels twice (a copy for the GPU), so 256 px icons drawn at 96 cost
+/// seven times what they need. Set by `request_icons`.
+static ICON_PX: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(128);
+
+pub fn icon_px() -> u32 {
+    ICON_PX.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The icon size for docks drawn at `scales`: the magnified size (else the tile), in steps of
+/// 32 px so a small change of settings doesn't fetch every icon again.
+fn icon_px_for(cfg: &DockCfg, scales: impl Iterator<Item = f32>) -> u32 {
+    let dip = if cfg.magnify { cfg.max.max(cfg.tile) } else { cfg.tile };
+    let scale = scales.fold(1.0f32, f32::max);
+    ((dip * scale).ceil() as u32).next_multiple_of(32).clamp(64, 256)
+}
 const T_LEAVE: usize = 5;
 const T_PREVIEW: usize = 6;
 const T_MINUTE: usize = 7;
@@ -522,7 +536,7 @@ fn app_icons(ids: &[String]) -> Vec<Option<crate::gfx::Image>> {
         let want: Vec<(u64, String)> = keys.iter().filter(|(k, _)| !a.thumbs.contains_key(k) && !a.icon_req.contains(k)).cloned().collect();
         a.icon_req.extend(want.iter().map(|w| w.0));
         if !want.is_empty() {
-            crate::sys::spawn_icons(want, ICON_PX as i32);
+            crate::sys::spawn_icons(want, icon_px() as i32);
         }
     });
     let t = Instant::now();
@@ -734,7 +748,7 @@ impl Docks {
 
 /// Icon cache key for a shell path.
 pub fn icon_key(path: &str) -> u64 {
-    path_key(&format!("dock|{ICON_PX}|{path}"))
+    path_key(&format!("dock|{}|{path}", icon_px()))
 }
 
 /// Every icon key the dock may draw (kept when the shared thumbnail cache is pruned).
@@ -763,39 +777,6 @@ pub fn app_refs(a: &App) -> Vec<import::AppRef> {
 pub fn dock_apps(a: &App) -> Vec<import::AppRef> {
     let Some(d) = a.dock.as_ref().and_then(|ds| ds.wins.first()) else { return Vec::new() };
     d.slots.iter().filter(|s| s.kind == SlotKind::App && !s.leaving).filter_map(|s| Some(import::AppRef { id: s.app.clone()?, name: s.name.clone() })).collect()
-}
-
-/// The top of the dock's shelf on display `mon` (screen pixels), when a dock shows at its bottom:
-/// Start opens just above it.
-pub fn shelf_top(a: &App, mon: HMONITOR) -> Option<i32> {
-    a.dock.as_ref()?.wins.iter().find(|d| d.mon == mon && d.edge == 0 && d.reveal.target > 0.5).map(|d| d.shelf_screen().top)
-}
-
-/// The Windows key opens Perch's Start while the dock (which has replaced the taskbar) is on.
-fn start_keys(a: &App) {
-    let c = &a.store.dock;
-    crate::start::keys(c.on && c.perch_start && c.start_key && !safe());
-}
-
-/// App `id` is kept in the dock.
-pub fn is_docked(a: &App, id: &str) -> bool {
-    a.store.dock.items.iter().any(|i| matches!(&i.kind, DockKind::App { app } if app.eq_ignore_ascii_case(id)))
-}
-
-/// Keeps app `id` in the dock (before the separator ahead of folders and the bin), or takes it off.
-pub fn toggle_docked(a: &mut App, id: &str) {
-    let c = &mut a.store.dock;
-    match c.items.iter().position(|i| matches!(&i.kind, DockKind::App { app } if app.eq_ignore_ascii_case(id))) {
-        Some(p) => {
-            c.items.remove(p);
-        }
-        None => {
-            let at = c.items.iter().rposition(|i| matches!(i.kind, DockKind::App { .. } | DockKind::Group { .. })).map_or(c.items.len(), |p| p + 1);
-            c.add(at, DockKind::App { app: id.to_string() });
-        }
-    }
-    a.store.save();
-    rebuild(a);
 }
 
 /// Something the dock draws changed (a thumbnail arrived).
@@ -862,10 +843,9 @@ pub fn sync(a: &mut App) {
         // Windows get their own animations back, and nothing is watched any more.
         flight::release_all();
         dodge_hooks(false, HWND::default());
-        start_keys(a);
+        start_hook(false);
         return;
     }
-    start_keys(a);
     if a.store.dock.items.is_empty() && !a.store.dock.seeded {
         seed(&mut a.store.dock);
         a.store.save();
@@ -1277,7 +1257,49 @@ pub mod taskbar {
         v
     }
 
+    /// Explorer shows a taskbar again now and then (the pointer at the screen's bottom edge, where
+    /// the dock is, a notification, Win+T, a display change): it is hidden again the moment it
+    /// shows, from a thread of its own, so a busy Perch never leaves it up.
+    fn watch() {
+        static WATCHING: AtomicBool = AtomicBool::new(false);
+        if WATCHING.swap(true, Relaxed) {
+            return;
+        }
+        let _ = std::thread::Builder::new().name("perch-taskbar".into()).spawn(|| unsafe {
+            use windows::Win32::UI::Accessibility::SetWinEventHook;
+            use windows::Win32::UI::WindowsAndMessaging::{GetMessageW, EVENT_OBJECT_SHOW, MSG, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS};
+            let hook = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(shown), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+            if hook.is_invalid() {
+                WATCHING.store(false, Relaxed);
+                return;
+            }
+            let mut m = MSG::default();
+            while GetMessageW(&mut m, None, 0, 0).as_bool() {}
+        });
+    }
+
+    unsafe extern "system" fn shown(_: windows::Win32::UI::Accessibility::HWINEVENTHOOK, _: u32, h: HWND, id_object: i32, id_child: i32, _: u32, _: u32) {
+        use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, OBJID_WINDOW};
+        if id_object != OBJID_WINDOW.0 || id_child != 0 || !HIDDEN.load(Relaxed) {
+            return;
+        }
+        let mut class = [0u16; 24];
+        let n = unsafe { GetClassNameW(h, &mut class) } as usize;
+        if is_bar(&class[..n]) {
+            unsafe {
+                let _ = ShowWindow(h, SW_HIDE);
+            }
+        }
+    }
+
+    /// A taskbar's window class (UTF-16).
+    pub(super) fn is_bar(class: &[u16]) -> bool {
+        let c = String::from_utf16_lossy(class);
+        c == "Shell_TrayWnd" || c == "Shell_SecondaryTrayWnd"
+    }
+
     fn hide_bars() {
+        watch();
         for h in bars() {
             if unsafe { IsWindowVisible(h) }.as_bool() {
                 unsafe {
@@ -1924,10 +1946,15 @@ fn stem(p: &str) -> String {
 }
 
 fn request_icons(a: &mut App) {
+    let Some(ds) = a.dock.as_ref() else { return };
+    let px = icon_px_for(&a.store.dock, ds.wins.iter().map(|d| d.scale));
+    if ICON_PX.swap(px, std::sync::atomic::Ordering::Relaxed) != px {
+        a.prune_thumbs(); // the icons at the old size
+    }
     let Some(d) = a.dock.as_ref().and_then(|ds| ds.wins.first()) else { return };
     let srcs = d.slots.iter().flat_map(|s| std::iter::once(s.icon_src()).chain(s.members.iter().map(|m| m.icon.as_str())));
     let want: Vec<(u64, String)> = srcs.filter(|p| !p.is_empty()).map(|p| (icon_key(p), p.to_string())).filter(|(k, _)| !a.thumbs.contains_key(k) && a.icon_req.insert(*k)).collect();
-    crate::sys::spawn_icons(want, ICON_PX as i32);
+    crate::sys::spawn_icons(want, icon_px() as i32);
 }
 
 // ---------------- frame ----------------
@@ -3172,16 +3199,9 @@ pub fn click(a: &mut App, wi: usize, key: &str, new: bool, locate: bool, others:
     }
     let Some(app) = s.app.clone() else { return };
     if app == START {
-        let mon = ds.wins[wi].mon;
-        if a.store.dock.perch_start {
-            crate::sys::post_raw(crate::start::WM_START, mon.0 as usize, 0);
-        } else {
-            open_start(mon);
-        }
+        open_start(ds.wins[wi].mon);
         return;
     }
-    // Start's "Most used" counts the dock's launches too (saved with the next change).
-    *a.store.launcher_uses.entry(app.clone()).or_insert(0) += 1;
     if locate {
         let exe = s.windows.first().and_then(|h| crate::sys::window_exe(*h)).or_else(|| apps::app_exe(&app));
         if let Some(p) = exe {
@@ -3273,6 +3293,9 @@ thread_local! {
     static START_HOOK: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
 }
 
+/// Space between Start and the dock's shelf (DIPs), on top of Start's own margin.
+const START_GAP: f32 = 12.0;
+
 /// Start and Search (shown when typing in Start) open just above the taskbar, which the dock
 /// replaces: once Windows shows them, they are moved up to sit just above the dock's shelf, on
 /// the display Start was opened for from a dock (else where it opened).
@@ -3304,13 +3327,16 @@ fn place_start(a: &mut App, h: HWND, start: bool) {
     let here = unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) };
     let asked = START_MON.get().filter(|(_, at)| at.elapsed() < std::time::Duration::from_secs(2)).map(|(m, _)| HMONITOR(m as *mut _));
     let mon = if start { asked.unwrap_or(here) } else { here };
-    let Some(d) = ds.wins.iter().find(|d| d.mon == mon && d.edge == 0 && d.reveal.target > 0.5) else { return };
+    let Some(d) = ds.wins.iter().find(|d| d.mon == mon && d.edge == 0) else { return };
     let Some(m) = flight::monitor_rect(mon) else { return };
-    let shelf = d.shelf_screen();
-    // Start's window reaches down to the work area's bottom, its panel a margin above that:
-    // its bottom at the shelf's top puts that margin between them.
-    let (x, w, h_) = if mon == here { (r.left, r.right - r.left, r.bottom - r.top) } else { (m.left, m.right - m.left, shelf.top - m.top) };
-    let y = shelf.top - h_;
+    // Where the shelf rests, also while the dock is hidden (auto-hide, an app filling the
+    // screen): it shows again as Start comes to the front.
+    let top = d.shelf_screen().top;
+    // Start's window reaches down to the work area's bottom, its panel a margin above that: its
+    // bottom a little above the shelf's top leaves a clear gap between them.
+    let bottom = top - (START_GAP * d.scale).round() as i32;
+    let (x, w, h_) = if mon == here { (r.left, r.right - r.left, r.bottom - r.top) } else { (m.left, m.right - m.left, bottom - m.top) };
+    let y = bottom - h_;
     if (x, y, w, h_) != (r.left, r.top, r.right - r.left, r.bottom - r.top) {
         unsafe {
             let _ = SetWindowPos(h, None, x, y, w, h_, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -3586,9 +3612,6 @@ const M_UNGROUP: u32 = 17;
 const M_PROFILE_NEW: u32 = 18;
 const M_END_TASK: u32 = 19;
 const M_ADD_START: u32 = 20;
-/// The Start tile: Perch's Start menu or Windows', and whether the Windows key opens it.
-const M_START_PERCH: u32 = 23;
-const M_START_KEY: u32 = 24;
 /// "All apps" on a page of "Add apps".
 const M_APPS_BACK: u32 = 22;
 const M_ADD_APPS: u32 = 21;
@@ -3685,14 +3708,7 @@ fn menu_for(a: &mut App, wi: usize, key: &str) -> Vec<Entry> {
                 let label = if !jump.is_empty() { s.name.clone() } else if s.windows.is_empty() { format!("Open {}", s.name) } else { "New window".into() };
                 e.push(Entry::item(M_NEW, label).icon(ic::OPEN));
                 e.push(Entry::check(M_PIN, "Keep in dock", s.item.is_some()).icon(ic::PIN));
-                if s.app.as_deref() == Some(START) {
-                    let c = &a.store.dock;
-                    e.push(Entry::Sep);
-                    e.push(Entry::check(M_START_PERCH, "Perch Start menu", c.perch_start).icon(ic::APPS));
-                    e.push(Entry::check(M_START_KEY, "Windows key opens it", c.start_key).icon('\u{E765}').enabled(c.perch_start));
-                } else {
-                    e.push(Entry::item(M_LOCATION, "Open file location").icon(ic::FOLDER_OPEN));
-                }
+                e.push(Entry::item(M_LOCATION, "Open file location").icon(ic::FOLDER_OPEN));
                 if !s.windows.is_empty() {
                     e.push(Entry::Sep);
                     e.push(Entry::item(M_CLOSE, if s.windows.len() > 1 { "Close all windows" } else { "Close window" }).icon(ic::CLOSE));
@@ -3843,17 +3859,6 @@ fn menu_cmd(a: &mut App, wi: usize, key: &str, cmd: u32) -> bool {
             if let Some(ds) = a.dock.as_mut() {
                 ds.job = Some(Job::Apps { at, page: None });
             }
-            false
-        }
-        M_START_PERCH | M_START_KEY => {
-            let c = &mut a.store.dock;
-            if cmd == M_START_PERCH {
-                c.perch_start = !c.perch_start;
-            } else {
-                c.start_key = !c.start_key;
-            }
-            a.store.save();
-            start_keys(a);
             false
         }
         M_ADD_START => {
@@ -4209,7 +4214,6 @@ fn dodge_hooks(on: bool, fg: HWND) {
         }
     };
     let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
-    start_hook(on);
     if !on {
         unhook(min);
         loc.into_iter().for_each(unhook);
@@ -4243,6 +4247,7 @@ pub fn dodge(a: &mut App) {
     let on = cfg.on && cfg.dodge && !cfg.autohide;
     let fg = unsafe { GetForegroundWindow() };
     dodge_hooks(on || genie_on(a) || (cfg.per_display && cfg.mode == 2), fg);
+    start_hook(cfg.on);
     {
         // A new window in front: copy it for its close animation once it has painted.
         thread_local! {
@@ -4926,6 +4931,15 @@ otepad.exe".into() }, DockKind::Separator, DockKind::File { path: r"C:\Windows".
     /// the pointer's y, and the along / distance settings move the shelf.
     #[test]
     fn hidden_taskbar_keeps_auto_hide_on_and_leaves_it_alone_otherwise() {
+        let mut c = DockCfg { tile: 40.0, max: 60.0, magnify: true, ..Default::default() };
+        assert_eq!(icon_px_for(&c, [1.0, 1.6].into_iter()), 96, "magnified, on the sharpest display");
+        c.magnify = false;
+        assert_eq!(icon_px_for(&c, [1.5].into_iter()), 64, "the tile, never under 64");
+        c.max = 400.0;
+        c.magnify = true;
+        assert_eq!(icon_px_for(&c, [2.0].into_iter()), 256, "never over the shell's largest");
+        assert!(taskbar::is_bar(&"Shell_TrayWnd".encode_utf16().collect::<Vec<_>>()) && taskbar::is_bar(&"Shell_SecondaryTrayWnd".encode_utf16().collect::<Vec<_>>()));
+        assert!(!taskbar::is_bar(&"Shell_TrayWndX".encode_utf16().collect::<Vec<_>>()), "only the taskbars");
         assert_eq!(taskbar::held(0, Some(0)), Some(1), "turned on while hiding");
         assert_eq!(taskbar::held(2, Some(2)), Some(3), "other state bits kept");
         assert_eq!(taskbar::held(1, Some(0)), None, "already auto-hidden");

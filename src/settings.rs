@@ -2260,7 +2260,7 @@ pub fn frame(a: &mut App, _dt: f32) {
         s.retried = false;
         s.hits = hits;
         let want: Vec<(u64, String)> = out.want.into_iter().filter(|(k, _)| a.icon_req.insert(*k)).collect();
-        crate::sys::spawn_icons(want, crate::dock::ICON_PX as i32);
+        crate::sys::spawn_icons(want, crate::dock::icon_px() as i32);
         let Some(s) = a.settings_win.as_mut() else { return };
         s.content_h = out.content_h;
         for (k, on) in out.toggles {

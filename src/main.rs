@@ -38,7 +38,6 @@ mod smb;
 mod store;
 mod sys;
 mod sysmon;
-mod start;
 mod theme;
 mod ui;
 
@@ -66,9 +65,6 @@ pub enum Deferred {
     OpenSettingsAt(u8),
     /// The Open dialog for files to send (modal).
     PickFiles,
-    /// Open or close Start on a display (an HMONITOR, 0 = the cursor's): it creates a window and
-    /// takes the focus, which sends messages back here.
-    Start(isize),
 }
 
 /// Run `f` against the app unless it is already borrowed (re-entrant message
@@ -103,7 +99,6 @@ fn run_deferred(hwnd: HWND) {
             Deferred::OpenSettings => settings::open(),
             Deferred::OpenSettingsAt(s) => settings::open_at(s),
             Deferred::PickFiles => sys::pick_files(hwnd),
-            Deferred::Start(mon) => start::toggle(windows::Win32::Graphics::Gdi::HMONITOR(mon as *mut _)),
         }
     }
 }
@@ -298,12 +293,25 @@ pub(crate) fn create_window() -> Result<HWND> {
     }
 }
 
+thread_local! {
+    /// When the user last pointed at or typed into a window of Perch's.
+    static USED: std::cell::Cell<std::time::Instant> = std::cell::Cell::new(std::time::Instant::now());
+}
+
+/// Input for one of Perch's windows: Perch is in use.
+fn note_use(msg: &MSG) {
+    if (WM_MOUSEFIRST..=WM_MOUSELAST).contains(&msg.message) || (WM_KEYFIRST..=WM_KEYLAST).contains(&msg.message) || msg.message == WM_NCMOUSEMOVE {
+        USED.set(std::time::Instant::now());
+    }
+}
+
 fn pump(msg: &mut MSG) -> bool {
     unsafe {
         while PeekMessageW(msg, None, 0, 0, PM_REMOVE).as_bool() {
             if msg.message == WM_QUIT {
                 return false;
             }
+            note_use(msg);
             let _ = TranslateMessage(msg);
             DispatchMessageW(msg);
         }
@@ -311,10 +319,35 @@ fn pump(msg: &mut MSG) -> bool {
     true
 }
 
+/// Unused this long (no pointer or key on its windows), Perch gives back the memory it isn't
+/// using. Not "nothing drawn": the clock and the face's blinks draw now and then.
+const TRIM_AFTER: std::time::Duration = std::time::Duration::from_secs(45);
+
+/// Hands memory Perch isn't using back to Windows: the heap's free blocks, and the pages not
+/// touched since (Windows keeps them on its standby list, so the next use takes them back
+/// cheaply instead of reading them in again).
+fn trim() {
+    use windows::Win32::System::Memory::{GetProcessHeap, HeapCompact, HEAP_FLAGS};
+    use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+    unsafe {
+        if let Ok(heap) = GetProcessHeap() {
+            HeapCompact(heap, HEAP_FLAGS(0));
+        }
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
+}
+
 fn run() {
     let mut msg = MSG::default();
+    // When memory was last given back (once per stretch of not being used).
+    let mut trimmed: Option<std::time::Instant> = None;
     loop {
         let animating = with_app(|a| a.needs_frame()).unwrap_or(false);
+        let used = USED.get();
+        if !animating && used.elapsed() >= TRIM_AFTER && trimmed.is_none_or(|t| t < used) {
+            trim(); // timers wake this loop every few seconds, so it runs soon after the mark
+            trimmed = Some(std::time::Instant::now());
+        }
         if animating {
             with_app(|a| a.frame());
             // Pumping lets the visual layer commit this frame; then sleep to the next one.
@@ -330,6 +363,7 @@ fn run() {
                 if GetMessageW(&mut msg, None, 0, 0).0 <= 0 {
                     return;
                 }
+                note_use(&msg);
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }

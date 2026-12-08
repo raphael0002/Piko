@@ -570,12 +570,6 @@ pub struct DockCfg {
     #[serde(default)]
     pub mac_apps: bool,
     pub recent: Vec<String>,
-    /// The Start tile opens Perch's Start menu (`crate::start`) instead of Windows'.
-    pub perch_start: bool,
-    /// A lone press of the Windows key opens Perch's Start menu too.
-    pub start_key: bool,
-    /// Start's pinned apps were seeded once (from the dock and the usual apps).
-    pub start_seeded: bool,
 }
 
 /// Muelle settings revision: docks that moved to its look before its motion was added get that once.
@@ -653,9 +647,6 @@ impl Default for DockCfg {
             muelle_rev: 0,
             essentials: true, // new docks get them from `seed`; older files lack the field
             mac_apps: false, // added once Start's list is in
-            perch_start: true,
-            start_key: true,
-            start_seeded: false,
             recent: Vec::new(),
         };
         c.use_muelle_look();

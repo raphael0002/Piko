@@ -458,7 +458,7 @@ pub fn rect_before_minimize(h: HWND) -> Option<(RECT, RECT)> {
 /// At most this many minimized windows keep a copy…
 const MAX_SNAPS: usize = 6;
 /// …and all of them together at most this many bytes (a 4K window's half copy is ~8 MB).
-const SNAP_BUDGET: usize = 64 << 20;
+const SNAP_BUDGET: usize = 32 << 20;
 
 /// What a minimized window looked like, to fly it back out of the dock. Half the resolution each
 /// way: a quarter of the memory, and the softness does not show in a half-second flight.
