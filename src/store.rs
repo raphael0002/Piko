@@ -512,6 +512,8 @@ pub struct DockCfg {
     pub slide: f32,
     pub hide_fullscreen: bool,
     pub bounce_launch: bool,
+    /// A window opened from the dock grows out of its icon (`dock::zoom`).
+    pub open_zoom: bool,
     pub bounce_attention: bool,
     /// Motion profile: 0 Apple, 1 Snappy, 2 Playful, 3 Calm, 4 Instant (`dock::MOTIONS`).
     pub motion: u8,
@@ -657,6 +659,7 @@ impl Default for DockCfg {
             slide: 1.0,
             hide_fullscreen: true,
             bounce_launch: true,
+            open_zoom: true,
             bounce_attention: true,
             motion: 0,
             motion_speed: 1.0,

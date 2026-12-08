@@ -148,6 +148,7 @@ pub enum Key {
     DockBounceAttn,
     DockHideStyle,
     DockGenie,
+    DockOpenZoom,
     DockGenieSpeed,
     DockRecents,
     DockShowMin,
@@ -968,7 +969,8 @@ fn rows(a: &App, page: u8) -> Vec<Row> {
                     v.push(Seg(Key::DockBounceCount, "Bounces when opening", ""));
                 }
             }
-            v.push(Head("Minimize"));
+            v.push(Head("Windows"));
+            v.push(Toggle(Key::DockOpenZoom, "Zoom from the icon", "A window opened from the dock grows out of its icon"));
             v.push(Toggle(Key::DockGenie, "Genie effect", "Windows pour into their icon when minimized and flow back out"));
             if d.genie {
                 v.push(Seg(Key::DockGenieSpeed, "Genie speed", ""));
@@ -1142,7 +1144,7 @@ fn disabled(a: &App, k: Key) -> Option<&'static str> {
         Key::DockAlong | Key::DockGap if crate::dock::theme::resolve(&a.store.dock.theme).full_width => Some("This theme runs the whole length of the edge"),
         Key::DockDisplay if a.store.dock.mode != 0 => Some("Choose One under Displays to pick the display"),
         Key::DockReveal | Key::DockHideStyle if !a.store.dock.autohide => Some("Turn on Hide automatically to use this"),
-        Key::DockGenie | Key::DockGenieSpeed if !a.anim_ok || a.store.dock.motion == 4 => Some("Needs animations: Windows' animation effects on, and a Feel other than Instant"),
+        Key::DockGenie | Key::DockGenieSpeed | Key::DockOpenZoom if !a.anim_ok || a.store.dock.motion == 4 => Some("Needs animations: Windows' animation effects on, and a Feel other than Instant"),
         Key::DockMagStyle | Key::DockWave | Key::DockLift | Key::DockMagSpeed | Key::DockSmoothing if !a.store.dock.magnify => Some("Turn on Magnification to use this"),
         Key::TbTint | Key::TbSnap if !crate::titlebar::win11() => Some("Needs Windows 11"),
         _ => None,
@@ -1189,6 +1191,7 @@ fn keywords(k: Key) -> &'static str {
         Key::DockPreviews => "preview thumbnail windows hover peek",
         Key::DockBounceAttn => "attention flash bounce notify",
         Key::DockHideStyle => "hide fade slide autohide animation",
+        Key::DockOpenZoom => "open zoom launch window grow icon animation",
         Key::DockGenie | Key::DockGenieSpeed => "genie minimize minimise restore window animation effect suck lamp magic",
         Key::DockRecents => "recent apps closed recently used history",
         Key::DockShowMin => "minimized minimised windows thumbnails right section",
@@ -1269,6 +1272,7 @@ fn flag(a: &mut App, k: Key) -> Option<&mut bool> {
         Key::DockPreviews => &mut s.dock.previews,
         Key::DockBounceAttn => &mut s.dock.bounce_attention,
         Key::DockGenie => &mut s.dock.genie,
+        Key::DockOpenZoom => &mut s.dock.open_zoom,
         Key::DockRecents => &mut s.dock.show_recents,
         Key::DockShowMin => &mut s.dock.show_minimized,
         Key::DockPerDisplay => &mut s.dock.per_display,
@@ -1919,7 +1923,7 @@ fn act(a: &mut App, p: SAct) {
             let c = &mut a.store.dock;
             (c.motion, c.motion_speed, c.magnify, c.mag_style, c.max, c.wave, c.mag_lift, c.mag_speed, c.smoothing) = (d.motion, d.motion_speed, d.magnify, d.mag_style, d.max.max(c.tile), d.wave, d.mag_lift, d.mag_speed, d.smoothing);
             (c.bounce_launch, c.bounce_attention, c.bounce_style, c.bounce_height, c.bounce_count) = (d.bounce_launch, d.bounce_attention, d.bounce_style, d.bounce_height, d.bounce_count);
-            (c.genie, c.genie_speed) = (d.genie, d.genie_speed);
+            (c.genie, c.genie_speed, c.open_zoom) = (d.genie, d.genie_speed, d.open_zoom);
             a.apply_settings();
         }
         SAct::Button(Key::DockReset) => {
@@ -1964,7 +1968,7 @@ fn dock_key(k: Key) -> bool {
     matches!(
         k,
         Key::DockOn | Key::DockEdge | Key::DockDisplay | Key::DockMode | Key::DockTheme | Key::DockTile | Key::DockMagnify | Key::DockMax | Key::DockGlass | Key::DockDots | Key::DockLabels | Key::DockBadges | Key::DockOnlyRunning | Key::DockDimMin | Key::DockAutohide | Key::DockReveal | Key::DockHideFs | Key::DockBounceLaunch | Key::DockFront | Key::DockHotkey | Key::DockReset | Key::DockThemeCopy
-            | Key::DockPreviews | Key::DockBounceAttn | Key::DockHideStyle | Key::DockMiddle | Key::DockMagStyle | Key::DockSmoothing | Key::DockBounceCount | Key::DockBounceStyle | Key::DockMotion | Key::DockPack | Key::DockProfile | Key::DockWave | Key::DockLift | Key::DockMagSpeed | Key::DockSpeed | Key::DockBounceHeight | Key::DockIconsReset | Key::DockProfileNew | Key::DockProfileDelete | Key::DockResetLook | Key::DockResetMotion | Key::DockAlong | Key::DockGap | Key::DockSpacing | Key::DockIcon | Key::DockGenie | Key::DockGenieSpeed | Key::DockRecents | Key::DockShowMin | Key::DockPerDisplay | Key::DockOtherDesktops | Key::DockDownloads
+            | Key::DockPreviews | Key::DockBounceAttn | Key::DockHideStyle | Key::DockMiddle | Key::DockMagStyle | Key::DockSmoothing | Key::DockBounceCount | Key::DockBounceStyle | Key::DockMotion | Key::DockPack | Key::DockProfile | Key::DockWave | Key::DockLift | Key::DockMagSpeed | Key::DockSpeed | Key::DockBounceHeight | Key::DockIconsReset | Key::DockProfileNew | Key::DockProfileDelete | Key::DockResetLook | Key::DockResetMotion | Key::DockAlong | Key::DockGap | Key::DockSpacing | Key::DockIcon | Key::DockGenie | Key::DockGenieSpeed | Key::DockOpenZoom | Key::DockRecents | Key::DockShowMin | Key::DockPerDisplay | Key::DockOtherDesktops | Key::DockDownloads
     )
 }
 

@@ -23,6 +23,7 @@ pub mod import;
 pub mod preview;
 pub mod theme;
 pub mod uia;
+mod zoom;
 
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
@@ -678,6 +679,9 @@ pub struct Docks {
     flights: Vec<flight::Flight>,
     /// Windows' close animations Perch plays for calmed windows (`flight::closed`).
     closings: Vec<flight::Closing>,
+    /// Launches from the dock waiting for their window, and open zooms playing (`zoom`).
+    opening: Vec<zoom::Pending>,
+    zooms: Vec<zoom::Zoom>,
     /// Alt+Tab is open: a hidden dock is up to show the open apps until it closes.
     switching: bool,
     /// The selection Alt+Tab is on, worked out from the keys (see `Follow`).
@@ -791,7 +795,7 @@ impl Dock {
 
 impl Docks {
     fn new() -> Self {
-        Self { wins: Vec::new(), running: Vec::new(), ids: HashMap::new(), order: Vec::new(), expanded: HashMap::new(), attention: HashSet::new(), bin_full: None, user_hidden: false, focus: None, shellhook: unsafe { RegisterWindowMessageW(windows::core::w!("SHELLHOOK")) }, job: None, tk: theme::APPLE, pack: None, preview: None, jump: Vec::new(), flights: Vec::new(), closings: Vec::new(), switching: false, follow: None, last_front: HWND::default() }
+        Self { wins: Vec::new(), running: Vec::new(), ids: HashMap::new(), order: Vec::new(), expanded: HashMap::new(), attention: HashSet::new(), bin_full: None, user_hidden: false, focus: None, shellhook: unsafe { RegisterWindowMessageW(windows::core::w!("SHELLHOOK")) }, job: None, tk: theme::APPLE, pack: None, preview: None, jump: Vec::new(), flights: Vec::new(), closings: Vec::new(), opening: Vec::new(), zooms: Vec::new(), switching: false, follow: None, last_front: HWND::default() }
     }
 
     fn win_of(&self, hwnd: HWND) -> Option<usize> {
@@ -2013,7 +2017,7 @@ fn request_icons(a: &mut App) {
 // ---------------- frame ----------------
 
 pub fn needs_frame(a: &App) -> bool {
-    a.dock.as_ref().is_some_and(|ds| !ds.flights.is_empty() || !ds.closings.is_empty() || ds.wins.iter().any(|d| d.needs_frame()))
+    a.dock.as_ref().is_some_and(|ds| !ds.flights.is_empty() || !ds.closings.is_empty() || !ds.zooms.is_empty() || ds.wins.iter().any(|d| d.needs_frame()))
 }
 
 pub fn frame(a: &mut App) {
@@ -2832,11 +2836,13 @@ fn on_shell(a: &mut App, code: usize, h: HWND) {
         }
         HSHELL_WINDOWCREATED | HSHELL_WINDOWREPLACED => {
             refresh(a);
+            opened(a);
             rescan_soon(a);
         }
         HSHELL_GETMINRECT => refresh(a),
         HSHELL_WINDOWACTIVATED | HSHELL_RUDEAPPACTIVATED => {
             refresh(a);
+            opened(a);
             // The app came to the front: it no longer needs attention.
             if let Some(ds) = a.dock.as_mut() {
                 if let Some(s) = ds.wins.first().and_then(|d| d.slots.iter().find(|s| s.windows.contains(&h))) {
@@ -2865,6 +2871,50 @@ fn on_shell(a: &mut App, code: usize, h: HWND) {
             }
         }
         _ => {}
+    }
+}
+
+fn zoom_on(a: &App) -> bool {
+    let c = &a.store.dock;
+    c.on && c.open_zoom && c.motion != 4 && a.anim_ok && !safe()
+}
+
+/// Slot `i` of dock `wi` on screen (pixels).
+fn d_slot(ds: &Docks, wi: usize, i: usize) -> [f32; 4] {
+    ds.wins.get(wi).map_or([0.0; 4], |d| d.slot_screen(i))
+}
+
+/// A window appeared or came to the front: an app opened from the dock that now shows its first
+/// new window gets its open zoom, from the icon as it was clicked.
+fn opened(a: &mut App) {
+    let on = zoom_on(a);
+    let c = &a.store.dock;
+    let seconds = motion_timing(c.motion, c.motion_speed, zoom::SECONDS, 0.0).0.clamp(0.12, 0.8);
+    let dark = crate::quick::dark_mode();
+    let Some(ds) = a.dock.as_mut() else { return };
+    if ds.opening.is_empty() {
+        return;
+    }
+    let now = Instant::now();
+    ds.opening.retain(|p| on && !p.expired(now));
+    let mut i = 0;
+    while i < ds.opening.len() {
+        let p = &ds.opening[i];
+        let found = ds.wins.iter().find_map(|d| d.slots.iter().find(|s| s.key == p.key).and_then(|s| p.new_window(&s.windows)).map(|h| (d, h)));
+        let Some((d, h)) = found else {
+            i += 1;
+            continue;
+        };
+        let p = ds.opening.remove(i);
+        // Over the dock's display and the window's, under the dock.
+        let mon = unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) };
+        let screen = match (flight::monitor_rect(d.mon), flight::monitor_rect(mon)) {
+            (Some(x), Some(y)) => flight::union(x, y),
+            _ => continue,
+        };
+        if let Some(z) = zoom::open(p.from, h, p.icon.as_ref(), screen, d.hwnd, seconds, d.scale, dark) {
+            ds.zooms.push(z);
+        }
     }
 }
 
@@ -3228,6 +3278,8 @@ fn on_key(a: &mut App, wi: usize, vk: u16) -> bool {
 /// (Ctrl). `others`: minimize every other app (Alt).
 pub fn click(a: &mut App, wi: usize, key: &str, new: bool, locate: bool, others: bool) {
     let (bounce, anim_ok, front_click) = (Bounce::launch(&a.store.dock), a.anim_ok, a.store.dock.front_click);
+    let zoom_on = zoom_on(a);
+    let thumbs = &a.thumbs;
     let Some(ds) = a.dock.as_mut() else { return };
     let Some(d) = ds.wins.get_mut(wi) else { return };
     let Some(i) = d.slots.iter().position(|s| s.key == key) else { return };
@@ -3282,7 +3334,13 @@ pub fn click(a: &mut App, wi: usize, key: &str, new: bool, locate: bool, others:
     }
     if s.windows.is_empty() || new {
         // A running app that isn't pinned is known by its program or AUMID; either launches it.
-        if let (true, Some(b), true) = (apps::launch(&app), bounce, anim_ok) {
+        let launched = apps::launch(&app);
+        if launched && zoom_on {
+            let icon = thumbs.get(&icon_key(s.icon_src())).map(|img| (img.w, img.h, img.px.clone()));
+            ds.opening.retain(|p| p.key != s.key);
+            ds.opening.push(zoom::Pending { key: s.key.clone(), since: Instant::now(), from: d_slot(ds, wi, i), known: s.windows.iter().map(|h| h.0 as isize).collect(), icon });
+        }
+        if let (true, Some(b), true) = (launched, bounce, anim_ok) {
             for d in &mut ds.wins {
                 if let Some(f) = d.fx.get_mut(key) {
                     f.bounce = Some(Bounce { start: Instant::now(), ..b });
@@ -3632,6 +3690,7 @@ fn step_flights(a: &mut App) {
     let Some(ds) = a.dock.as_mut() else { return };
     let now = Instant::now();
     ds.closings.retain(|c| c.step(now));
+    ds.zooms.retain(|z| z.step(now));
     if ds.flights.is_empty() {
         return;
     }

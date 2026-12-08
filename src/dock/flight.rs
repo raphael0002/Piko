@@ -698,14 +698,14 @@ fn create_window(screen: RECT) -> Option<HWND> {
     }
 }
 
-fn destroy(h: HWND) {
+pub(super) fn destroy(h: HWND) {
     unsafe {
         let _ = DestroyWindow(h);
     }
 }
 
 /// The window the strips are drawn on, with the root of its visual tree.
-fn create_overlay(comp: &Compositor, screen: RECT) -> Option<(HWND, DesktopWindowTarget, ContainerVisual)> {
+pub(super) fn create_overlay(comp: &Compositor, screen: RECT) -> Option<(HWND, DesktopWindowTarget, ContainerVisual)> {
     let overlay = create_window(screen)?;
     let tree = || -> Result<(DesktopWindowTarget, ContainerVisual)> {
         let target = unsafe { comp.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(overlay, true)? };
@@ -725,7 +725,7 @@ fn create_overlay(comp: &Compositor, screen: RECT) -> Option<(HWND, DesktopWindo
 
 /// Shows the overlay right under `behind` in one step: showing it at the top first could put a
 /// full-window copy over the dock for a frame.
-fn show_overlay(overlay: HWND, behind: HWND) {
+pub(super) fn show_overlay(overlay: HWND, behind: HWND) {
     unsafe {
         let _ = SetWindowPos(overlay, Some(behind), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     }
@@ -914,7 +914,7 @@ fn last_input() -> u32 {
 }
 
 /// What is drawn of `h`, without its invisible resize borders.
-fn frame_bounds(h: HWND) -> Option<RECT> {
+pub(super) fn frame_bounds(h: HWND) -> Option<RECT> {
     use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
     let mut r = RECT::default();
     unsafe { DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut RECT as *mut _, std::mem::size_of::<RECT>() as u32) }.ok()?;
