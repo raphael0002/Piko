@@ -570,30 +570,6 @@ fn app_icons_now(ids: &[String]) -> Vec<Option<crate::gfx::Image>> {
     crate::with_app_pub(|a| keys.iter().map(|(k, _)| a.thumbs.get(k).map(|i| crate::gfx::Image::new(i.w, i.h, i.px.clone()))).collect()).unwrap_or_else(|| keys.iter().map(|_| None).collect())
 }
 
-/// The installed apps matching `query`, best first: names starting with it, then names with a
-/// word starting with it, then the rest that contain every word of it (alphabetical within each).
-fn search_apps(apps: &[crate::launcher::AppEntry], query: &str) -> Vec<usize> {
-    let q = query.trim().to_lowercase();
-    if q.is_empty() {
-        return Vec::new();
-    }
-    let words: Vec<&str> = q.split_whitespace().collect();
-    let mut hits: Vec<(u8, usize)> = apps
-        .iter()
-        .enumerate()
-        .filter_map(|(i, app)| {
-            let name = app.name.to_lowercase();
-            if !words.iter().all(|w| name.contains(w)) {
-                return None;
-            }
-            let word_start = name.split(|c: char| !c.is_alphanumeric()).any(|w| w.starts_with(words[0]));
-            Some((if name.starts_with(&q) { 0 } else if word_start { 1 } else { 2 }, i))
-        })
-        .collect();
-    hits.sort();
-    hits.into_iter().map(|(_, i)| i).collect()
-}
-
 /// App `id` comes off the dock if it is on it, else goes on at `at`.
 fn toggle_app(at: usize, id: &str) {
     crate::with_app_pub(|a| {
@@ -648,12 +624,27 @@ fn app_pages(apps: &[crate::launcher::AppEntry]) -> Vec<(String, std::ops::Range
         pages.push(start..end);
         start = end;
     }
-    let lead = |i: usize, n: usize| apps[i].name.chars().take(n).collect::<String>();
+    // A label end is as much of the name as tells it from its neighbour on the next page over
+    // (one letter, unless a letter is split across pages), capitalized.
+    let lower = |i: usize| apps[i].name.to_lowercase().chars().collect::<Vec<char>>();
+    let need = |i: usize, j: usize| lower(i).iter().zip(lower(j)).take_while(|(x, y)| **x == *y).count() + 1;
+    let lead = |i: usize, n: usize| {
+        let s: String = apps[i].name.chars().take(n.min(12)).collect();
+        let mut c = s.trim_end().chars();
+        c.next().map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
+    };
     pages
         .into_iter()
         .map(|r| {
             let (a, b) = (r.start, r.end - 1);
-            let label = if first(a) != first(b) { format!("{} – {}", first(a), first(b)) } else if a == b { lead(a, 12) } else { format!("{} – {}", lead(a, 2), lead(b, 2)) };
+            let mut start = if a > 0 { need(a, a - 1) } else { 1 };
+            let mut end = if b + 1 < apps.len() { need(b, b + 1) } else { 1 };
+            if first(a) == first(b) {
+                // One letter: both ends as long, enough to tell them apart too.
+                let n = start.max(end).max(need(a, b));
+                (start, end) = (n, n);
+            }
+            let label = if a == b { lead(a, 12) } else { format!("{} – {}", lead(a, start), lead(b, end)) };
             (label, r)
         })
         .collect()
@@ -2301,7 +2292,9 @@ fn run_one(hwnd: HWND, job: Job) {
                     let page_icons = app_icons(&firsts);
                     let (all, labels) = (apps.clone(), pages.clone());
                     let list = move |q: &str| {
-                        let found = search_apps(&all, q);
+                        // As the launcher ranks them (initials too, its most used first).
+                        let uses = crate::with_app_pub(|a| a.store.launcher_uses.clone()).unwrap_or_default();
+                        let found: Vec<usize> = crate::launcher::search(&all, q, &uses).into_iter().filter_map(|hit| all.iter().position(|x| x.id == hit.id)).collect();
                         let sub = match (q.trim().is_empty(), found.len()) {
                             (true, _) => format!("{} apps installed", all.len()),
                             (false, 0) => "No matches".to_string(),
@@ -4475,21 +4468,6 @@ otes.txt".into() }, DockKind::Separator, DockKind::RecycleBin]);
     }
 
     #[test]
-    fn app_search_ranks_name_then_word_then_anywhere() {
-        let apps: Vec<crate::launcher::AppEntry> = ["Calculator", "Google Chrome", "Microsoft Teams", "Visual Studio Code", "Xbox", "Character Map", "Notepad"]
-            .iter()
-            .map(|n| crate::launcher::AppEntry { name: n.to_string(), id: n.to_string() })
-            .collect();
-        let names = |q: &str| search_apps(&apps, q).into_iter().map(|i| apps[i].name.as_str()).collect::<Vec<_>>();
-        // Starts with it, then a word starting with it, then anywhere (alphabetical inside each).
-        assert_eq!(names("c"), ["Calculator", "Character Map", "Google Chrome", "Visual Studio Code", "Microsoft Teams"]);
-        assert_eq!(names("CODE"), ["Visual Studio Code"], "case doesn't matter");
-        assert_eq!(names("studio vis"), ["Visual Studio Code"], "every word, any order");
-        assert_eq!(names("  "), Vec::<&str>::new(), "nothing typed: no results");
-        assert_eq!(names("zz"), Vec::<&str>::new());
-    }
-
-    #[test]
     fn app_pages_keep_letters_together_and_stay_short() {
         let mk = |names: &[&str]| names.iter().map(|n| crate::launcher::AppEntry { name: n.to_string(), id: n.to_string() }).collect::<Vec<_>>();
         let few = mk(&["Brave", "Calculator", "Edge"]);
@@ -4501,7 +4479,10 @@ otes.txt".into() }, DockKind::Separator, DockKind::RecycleBin]);
         let p = app_pages(&mk(&refs));
         assert!(p.iter().all(|(_, r)| r.len() <= APPS_PAGE));
         assert_eq!(p.iter().map(|(_, r)| r.len()).sum::<usize>(), 35, "every app on a page");
-        assert_eq!(p.last().unwrap().0, "S – T", "the rest of S shares a page with T");
+        assert_eq!(p[0].0, "S00 – S17", "a letter split across pages: as much as tells them apart");
+        assert_eq!(p.last().unwrap().0, "S18 – T", "the rest of S shares a page with T");
+        let split = mk(&["Wave", "Whale", "Windows Media", "Windows Security", "Xbox"]);
+        assert_eq!(app_pages(&split).iter().map(|(l, _)| l.as_str()).collect::<Vec<_>>(), ["W – X"]);
         assert!(p.windows(2).all(|w| w[0].1.end == w[1].1.start));
     }
 

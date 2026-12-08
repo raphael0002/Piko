@@ -37,7 +37,7 @@ pub(crate) fn list() -> Vec<AppEntry> {
             let Some(item) = got[0].take() else { break };
             let name = display(&item, SIGDN_NORMALDISPLAY);
             let id = display(&item, SIGDN_PARENTRELATIVEPARSING);
-            if name.is_empty() || id.is_empty() || noise(&name) {
+            if name.is_empty() || id.is_empty() || noise(&name) || not_app(&id) {
                 continue;
             }
             out.push(AppEntry { name, id });
@@ -65,6 +65,14 @@ fn display(item: &IShellItem, kind: SIGDN) -> String {
 fn noise(name: &str) -> bool {
     let l = name.to_lowercase();
     ["uninstall", "readme", "read me", "release notes", "help", "website", "documentation", "license"].iter().any(|w| l.contains(w))
+}
+
+/// Start also lists documents and web links (a toolkit's samples page, an installer's notes, a
+/// support site): `id` is one of those, not an app.
+fn not_app(id: &str) -> bool {
+    let l = id.to_lowercase();
+    let docs = [".url", ".txt", ".chm", ".pdf", ".htm", ".html", ".md", ".rtf", ".doc", ".docx", ".hlp", ".xml", ".log", ".ini"];
+    l.starts_with("http://") || l.starts_with("https://") || docs.iter().any(|e| l.ends_with(e))
 }
 
 /// The shell path for an app (thumbnail source and launch target).
@@ -208,5 +216,11 @@ mod tests {
         assert!(noise("Uninstall Foo"));
         assert!(noise("Foo Website"));
         assert!(!noise("Firefox"));
+        assert!(not_app(r"{7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA8E}\Windows Kits\10\Shortcuts\DesktopAppsSamples.url"));
+        assert!(not_app(r"{6D809377-6AF0-444B-8957-A3773F02200E}\WinRAR\WhatsNew.txt"));
+        assert!(not_app("https://www.razer.com/cortex"));
+        assert!(!not_app(r"{6D809377-6AF0-444B-8957-A3773F02200E}\WinRAR\WinRAR.exe"));
+        assert!(!not_app("5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App"));
+        assert!(!not_app(r"{6D809377-6AF0-444B-8957-A3773F02200E}\PostgreSQL\18\scripts\runpsql.bat"), "a script runs");
     }
 }
