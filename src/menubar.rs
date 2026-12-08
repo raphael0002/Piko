@@ -147,8 +147,6 @@ static FRONT_POSTED: AtomicBool = AtomicBool::new(false);
 /// Creates, places or removes the bars for the settings and displays.
 pub fn sync(a: &mut App) {
     let cfg = a.store.menubar.clone();
-    // Start opened from the bar is moved under it (the dock's watcher does that, also for the bar).
-    crate::dock::start_hook(cfg.on || a.store.dock.on);
     if !cfg.on {
         release(a);
         crate::corners::set_edges(Vec::new());
@@ -978,8 +976,8 @@ fn click(a: &mut App, hwnd: HWND, it: Option<Item>, at: POINT, right: bool) {
     use crate::sys::win_chord;
     let mon = bar_mut(a, hwnd).map(|b| b.mon).unwrap_or_default();
     match (it, right) {
-        // Start comes down under the bar, at its button.
-        (Some(Item::Start), false) => crate::dock::open_start_below(mon, at),
+        // Windows' Start, where it always opens: just above the dock.
+        (Some(Item::Start), false) => crate::dock::open_start(mon),
         (Some(Item::Clock), false) => {
             if !a.open_from_bar(3) {
                 win_chord(Some(VK_N));
