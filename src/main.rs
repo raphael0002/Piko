@@ -38,6 +38,7 @@ mod smb;
 mod store;
 mod sys;
 mod sysmon;
+mod start;
 mod theme;
 mod ui;
 
@@ -65,6 +66,9 @@ pub enum Deferred {
     OpenSettingsAt(u8),
     /// The Open dialog for files to send (modal).
     PickFiles,
+    /// Open or close Start on a display (an HMONITOR, 0 = the cursor's): it creates a window and
+    /// takes the focus, which sends messages back here.
+    Start(isize),
 }
 
 /// Run `f` against the app unless it is already borrowed (re-entrant message
@@ -99,6 +103,7 @@ fn run_deferred(hwnd: HWND) {
             Deferred::OpenSettings => settings::open(),
             Deferred::OpenSettingsAt(s) => settings::open_at(s),
             Deferred::PickFiles => sys::pick_files(hwnd),
+            Deferred::Start(mon) => start::toggle(windows::Win32::Graphics::Gdi::HMONITOR(mon as *mut _)),
         }
     }
 }

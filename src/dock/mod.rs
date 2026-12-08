@@ -517,12 +517,12 @@ enum Job {
 /// The icons of apps `ids` (Start's), for a menu: those not loaded yet are asked for, and waited
 /// for a moment (the menu can't add them once open).
 fn app_icons(ids: &[String]) -> Vec<Option<crate::gfx::Image>> {
-    let keys: Vec<(u64, String)> = ids.iter().map(|id| crate::launcher::shell_path(id)).map(|p| (crate::app::path_key(&p), p)).collect();
+    let keys: Vec<(u64, String)> = ids.iter().map(|id| crate::launcher::shell_path(id)).map(|p| (icon_key(&p), p)).collect();
     crate::with_app_pub(|a| {
         let want: Vec<(u64, String)> = keys.iter().filter(|(k, _)| !a.thumbs.contains_key(k) && !a.icon_req.contains(k)).cloned().collect();
         a.icon_req.extend(want.iter().map(|w| w.0));
         if !want.is_empty() {
-            crate::sys::spawn_thumbs(want);
+            crate::sys::spawn_icons(want, ICON_PX as i32);
         }
     });
     let t = Instant::now();
@@ -765,6 +765,39 @@ pub fn dock_apps(a: &App) -> Vec<import::AppRef> {
     d.slots.iter().filter(|s| s.kind == SlotKind::App && !s.leaving).filter_map(|s| Some(import::AppRef { id: s.app.clone()?, name: s.name.clone() })).collect()
 }
 
+/// The top of the dock's shelf on display `mon` (screen pixels), when a dock shows at its bottom:
+/// Start opens just above it.
+pub fn shelf_top(a: &App, mon: HMONITOR) -> Option<i32> {
+    a.dock.as_ref()?.wins.iter().find(|d| d.mon == mon && d.edge == 0 && d.reveal.target > 0.5).map(|d| d.shelf_screen().top)
+}
+
+/// The Windows key opens Perch's Start while the dock (which has replaced the taskbar) is on.
+fn start_keys(a: &App) {
+    let c = &a.store.dock;
+    crate::start::keys(c.on && c.perch_start && c.start_key && !safe());
+}
+
+/// App `id` is kept in the dock.
+pub fn is_docked(a: &App, id: &str) -> bool {
+    a.store.dock.items.iter().any(|i| matches!(&i.kind, DockKind::App { app } if app.eq_ignore_ascii_case(id)))
+}
+
+/// Keeps app `id` in the dock (before the separator ahead of folders and the bin), or takes it off.
+pub fn toggle_docked(a: &mut App, id: &str) {
+    let c = &mut a.store.dock;
+    match c.items.iter().position(|i| matches!(&i.kind, DockKind::App { app } if app.eq_ignore_ascii_case(id))) {
+        Some(p) => {
+            c.items.remove(p);
+        }
+        None => {
+            let at = c.items.iter().rposition(|i| matches!(i.kind, DockKind::App { .. } | DockKind::Group { .. })).map_or(c.items.len(), |p| p + 1);
+            c.add(at, DockKind::App { app: id.to_string() });
+        }
+    }
+    a.store.save();
+    rebuild(a);
+}
+
 /// Something the dock draws changed (a thumbnail arrived).
 pub fn touch(a: &mut App) {
     if let Some(ds) = &mut a.dock {
@@ -829,8 +862,10 @@ pub fn sync(a: &mut App) {
         // Windows get their own animations back, and nothing is watched any more.
         flight::release_all();
         dodge_hooks(false, HWND::default());
+        start_keys(a);
         return;
     }
+    start_keys(a);
     if a.store.dock.items.is_empty() && !a.store.dock.seeded {
         seed(&mut a.store.dock);
         a.store.save();
@@ -3137,9 +3172,16 @@ pub fn click(a: &mut App, wi: usize, key: &str, new: bool, locate: bool, others:
     }
     let Some(app) = s.app.clone() else { return };
     if app == START {
-        open_start(ds.wins[wi].mon);
+        let mon = ds.wins[wi].mon;
+        if a.store.dock.perch_start {
+            crate::sys::post_raw(crate::start::WM_START, mon.0 as usize, 0);
+        } else {
+            open_start(mon);
+        }
         return;
     }
+    // Start's "Most used" counts the dock's launches too (saved with the next change).
+    *a.store.launcher_uses.entry(app.clone()).or_insert(0) += 1;
     if locate {
         let exe = s.windows.first().and_then(|h| crate::sys::window_exe(*h)).or_else(|| apps::app_exe(&app));
         if let Some(p) = exe {
@@ -3544,6 +3586,9 @@ const M_UNGROUP: u32 = 17;
 const M_PROFILE_NEW: u32 = 18;
 const M_END_TASK: u32 = 19;
 const M_ADD_START: u32 = 20;
+/// The Start tile: Perch's Start menu or Windows', and whether the Windows key opens it.
+const M_START_PERCH: u32 = 23;
+const M_START_KEY: u32 = 24;
 /// "All apps" on a page of "Add apps".
 const M_APPS_BACK: u32 = 22;
 const M_ADD_APPS: u32 = 21;
@@ -3640,7 +3685,14 @@ fn menu_for(a: &mut App, wi: usize, key: &str) -> Vec<Entry> {
                 let label = if !jump.is_empty() { s.name.clone() } else if s.windows.is_empty() { format!("Open {}", s.name) } else { "New window".into() };
                 e.push(Entry::item(M_NEW, label).icon(ic::OPEN));
                 e.push(Entry::check(M_PIN, "Keep in dock", s.item.is_some()).icon(ic::PIN));
-                e.push(Entry::item(M_LOCATION, "Open file location").icon(ic::FOLDER_OPEN));
+                if s.app.as_deref() == Some(START) {
+                    let c = &a.store.dock;
+                    e.push(Entry::Sep);
+                    e.push(Entry::check(M_START_PERCH, "Perch Start menu", c.perch_start).icon(ic::APPS));
+                    e.push(Entry::check(M_START_KEY, "Windows key opens it", c.start_key).icon('\u{E765}').enabled(c.perch_start));
+                } else {
+                    e.push(Entry::item(M_LOCATION, "Open file location").icon(ic::FOLDER_OPEN));
+                }
                 if !s.windows.is_empty() {
                     e.push(Entry::Sep);
                     e.push(Entry::item(M_CLOSE, if s.windows.len() > 1 { "Close all windows" } else { "Close window" }).icon(ic::CLOSE));
@@ -3791,6 +3843,17 @@ fn menu_cmd(a: &mut App, wi: usize, key: &str, cmd: u32) -> bool {
             if let Some(ds) = a.dock.as_mut() {
                 ds.job = Some(Job::Apps { at, page: None });
             }
+            false
+        }
+        M_START_PERCH | M_START_KEY => {
+            let c = &mut a.store.dock;
+            if cmd == M_START_PERCH {
+                c.perch_start = !c.perch_start;
+            } else {
+                c.start_key = !c.start_key;
+            }
+            a.store.save();
+            start_keys(a);
             false
         }
         M_ADD_START => {

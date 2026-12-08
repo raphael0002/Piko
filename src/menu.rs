@@ -83,7 +83,8 @@ impl Entry {
     }
 }
 
-const W: f32 = 280.0;
+/// A menu's width (DIPs).
+pub const W: f32 = 280.0;
 const ITEM: f32 = 30.0;
 const NOTE: f32 = 24.0;
 const HEADER: f32 = 54.0;
