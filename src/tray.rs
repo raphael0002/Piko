@@ -55,6 +55,11 @@ fn running_exes() -> HashMap<String, Vec<u32>> {
     out
 }
 
+/// The processes running program `exe` (a path as the tray lists it).
+pub fn pids(exe: &str) -> Vec<u32> {
+    running_exes().remove(&exe_name(exe)).unwrap_or_default()
+}
+
 fn exe_name(path: &str) -> String {
     path.rsplit(['\\', '/']).next().unwrap_or(path).to_lowercase()
 }
@@ -107,7 +112,7 @@ fn icons(promoted_too: bool, max: usize) -> Vec<TrayIcon> {
             }
             let tip = read("InitialTooltip").map(text).unwrap_or_default();
             let tip = tip.lines().next().unwrap_or("").trim().to_string();
-            let fallback = stem.trim_end_matches(".exe").to_string();
+            let fallback = crate::sys::file_description(&resolve(&exe)).unwrap_or_else(|| stem.trim_end_matches(".exe").to_string());
             let img = read("IconSnapshot").and_then(|png| decode_png(&png));
             let name = if tip.is_empty() { fallback } else { tip };
             if out.iter().any(|t| t.name == name) {
@@ -160,7 +165,7 @@ pub fn activate(name: String, exe: String, anchor: POINT, right: bool) {
 }
 
 /// `{KnownFolderGuid}\rest` → a real path.
-fn resolve(path: &str) -> String {
+pub fn resolve(path: &str) -> String {
     if let (Some(rest), true) = (path.strip_prefix('{').and_then(|p| p.split_once('}')), path.starts_with('{')) {
         if let Ok(g) = windows::core::GUID::try_from(rest.0) {
             if let Ok(p) = unsafe { windows::Win32::UI::Shell::SHGetKnownFolderPath(&g, windows::Win32::UI::Shell::KNOWN_FOLDER_FLAG(0), None) } {

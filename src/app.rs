@@ -71,6 +71,8 @@ const T_SERVERS: usize = 24;
 const T_METER: usize = 25;
 /// Looks for updates (at most once a day).
 const T_UPDATE: usize = 26;
+/// A panel summoned from the menu bar (notch off) has closed: hide the notch again.
+const T_UNSUMMON: usize = 27;
 const METER_MS: u32 = 40;
 /// Collapse: how long content gets to leave before the shell follows (reference: ~90–120 ms).
 const SHELL_DELAY: std::time::Duration = std::time::Duration::from_millis(15);
@@ -701,6 +703,9 @@ pub struct App {
     pub drafts: HashMap<Field, Editor>,
     pub todo_scroll: usize,
     pub hidden: bool,
+    /// The notch is turned off but one of its panels was opened from the menu bar: shown until
+    /// that panel closes.
+    summoned: bool,
     /// Vertical scroll of each page's list (kept while you move between pages), and the
     /// furthest each can scroll (written while drawing).
     pub scrolls: HashMap<Page, Spring>,
@@ -974,6 +979,7 @@ impl App {
             drafts: HashMap::new(),
             todo_scroll: 0,
             hidden: false,
+            summoned: false,
             scrolls: HashMap::new(),
             scroll_max: Default::default(),
             shelf_x: Spring::new(0.0, 0.1),
@@ -1959,6 +1965,10 @@ impl App {
         // Content out first (content.out), then the shell (released in `frame`).
         self.reveal.to(0.0, anim::CONTENT_OUT);
         self.hold_shell = Some(Instant::now() + SHELL_DELAY);
+        if self.summoned {
+            // Turned off: gone once the panel has folded back up into the top of the screen.
+            unsafe { SetTimer(Some(self.hwnd), T_UNSUMMON, 420, None) };
+        }
         self.page_closed(self.page);
         self.retarget();
         self.next_queued();
@@ -2616,8 +2626,8 @@ impl App {
     fn check_fullscreen(&mut self) {
         crate::dock::check_fullscreen(self);
         let full = self.store.settings.hide_fullscreen && sys::fullscreen_on(self.mon, self.hwnd);
-        // Turned off: hidden like over a full-screen app, for good.
-        let fs = full || !self.store.settings.notch;
+        // Turned off: hidden like over a full-screen app, unless a panel was opened from the bar.
+        let fs = full || (!self.store.settings.notch && !self.summoned);
         if fs != self.hidden {
             self.hidden = fs;
             unsafe {
@@ -3023,15 +3033,22 @@ impl App {
     }
 
     /// Opens one of the notch's panels from the menu bar: 0 Control Center, 1 its Wi-Fi list,
-    /// 2 the app launcher with its search field ready, 3 the calendar. Again on the same panel
-    /// closes it. `false` while the notch is off or hidden (the caller uses Windows' own).
+    /// 2 the app launcher with its search field ready, 3 the calendar, 4 notifications. Again on the same panel
+    /// closes it. Works with the notch turned off too (shown for the panel only). `false` while a
+    /// full-screen app hides it (the caller uses Windows' own).
     pub fn open_from_bar(&mut self, what: u8) -> bool {
+        if self.hidden && !self.store.settings.notch && !self.summoned {
+            // Turned off: the panel still drops down from the top, then the notch goes again.
+            self.summoned = true;
+            self.check_fullscreen();
+        }
         if self.hidden {
-            return false;
+            return false; // a full-screen app has the screen
         }
         let page = match what {
             0 | 1 => Page::Panel,
             2 => Page::Launcher,
+            4 => Page::Notifications,
             _ => Page::Calendar,
         };
         let view = if what == 1 { 1 } else { 0 };
@@ -4194,6 +4211,15 @@ impl App {
             T_LYRIC_DEMO => self.end_lyrics_demo(),
             T_CAL => self.refresh_calendar(true),
             T_FS => self.check_fullscreen(),
+            T_UNSUMMON => {
+                unsafe {
+                    let _ = KillTimer(Some(self.hwnd), T_UNSUMMON);
+                }
+                if !self.expanded {
+                    self.summoned = false;
+                    self.check_fullscreen();
+                }
+            }
             T_LS => {
                 // Nobody answered in time; the phone has been told "declined" already.
                 unsafe {

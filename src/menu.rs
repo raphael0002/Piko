@@ -145,6 +145,15 @@ const WM_MENU_TYPE: u32 = WM_APP + 91;
 static SEARCHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The button-up still to swallow after a click outside closed the menu (0: none).
+/// The last choice was made with the right button (see `right_clicked`).
+static RIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The item `show`/`show_at` just returned was chosen with a right click: callers that offer a
+/// second menu for an item (a tray app's actions) open it at the pointer.
+pub fn right_clicked() -> bool {
+    RIGHT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 static EAT_UP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// While the menu is open: any click outside it closes it, wherever it lands, and goes no further
@@ -270,6 +279,7 @@ pub fn show_search(owner: HWND, query: String, mut list: impl FnMut(&str) -> Vec
 }
 
 fn open(owner: HWND, entries: Vec<Entry>, pt: POINT, mut list: Option<List>, query: String) -> (u32, String) {
+    RIGHT.store(false, std::sync::atomic::Ordering::Relaxed);
     if entries.is_empty() || MENU.with(|m| m.borrow().is_some()) {
         return (0, query);
     }
@@ -476,8 +486,10 @@ fn draw(m: &Menu) {
     let h = m.h;
     let a = m.appear.value.clamp(0.0, 1.0);
     g.alpha.set(a);
-    // Grow out of the corner at the cursor, like iOS and macOS context menus.
-    let base = g.push_xf(0.92 + 0.08 * a, m.origin.0, m.origin.1, 0.0, 0.0);
+    // Grow out of the corner at the cursor, like iOS and macOS context menus, sliding the way it
+    // opens: down from a bar at the top, up from the dock.
+    let slide = (1.0 - a) * if m.origin.1 > 0.0 { 8.0 } else { -8.0 };
+    let base = g.push_xf(0.92 + 0.08 * a, m.origin.0, m.origin.1, 0.0, slide);
     if let Some(geo) = g
         .geometry(|k| unsafe {
             use windows::Win32::Graphics::Direct2D::Common::*;
@@ -661,6 +673,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             WM_LBUTTONUP | WM_RBUTTONUP => {
                 if let Some(h) = item_at(m, y) {
                     m.hot = Some(h);
+                    RIGHT.store(msg == WM_RBUTTONUP, std::sync::atomic::Ordering::Relaxed);
                     m.done = Some(choose(m));
                 }
                 Some(LRESULT(0))

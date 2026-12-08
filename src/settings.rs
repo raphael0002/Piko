@@ -724,8 +724,12 @@ const DISPLAY_SIZE_LABELS: [&str; 4] = ["Size on the main display", "Size on dis
 const TB_SHAPES: [&str; 5] = ["Auto", "Circle", "Rounded square", "Pill", "Square"];
 
 /// A pop-up's choices and the current one.
+/// The menu bar's looks in the order offered, as `MenuBarCfg.look` values.
+const MB_LOOKS: [(u8, &str); 6] = [(0, "Frosted glass (follows Windows)"), (3, "Dark glass"), (4, "Light glass"), (5, "Accent glass"), (1, "Black"), (2, "Clear")];
+
 fn popup_opts(a: &App, k: Key) -> (Vec<String>, usize) {
     match k {
+        Key::MbLook => (MB_LOOKS.iter().map(|l| l.1.to_string()).collect(), MB_LOOKS.iter().position(|l| l.0 == a.store.menubar.look).unwrap_or(0)),
         Key::Display => {
             let n = sys::monitors().len().max(1);
             ((0..n).map(|i| if i == 0 { "Main display".to_string() } else { format!("Display {}", i + 1) }).collect(), (a.store.settings.display as usize).min(n - 1))
@@ -765,6 +769,10 @@ fn popup_opts(a: &App, k: Key) -> (Vec<String>, usize) {
 }
 
 fn popup_set(a: &mut App, k: Key, i: usize) {
+    if k == Key::MbLook {
+        a.store.menubar.look = MB_LOOKS[i.min(MB_LOOKS.len() - 1)].0;
+        return;
+    }
     let t = &mut a.store.titlebar;
     match k {
         Key::Corner(c) => a.store.corners.actions[(c as usize).min(3)] = i.min(crate::corners::ACTIONS.len() - 1) as u8,
@@ -1070,7 +1078,7 @@ fn rows(a: &App, page: u8) -> Vec<Row> {
             if sys::monitors().len() > 1 {
                 v.push(Seg(Key::MbDisplays, "Show on", ""));
             }
-            v.push(Seg(Key::MbLook, "Appearance", ""));
+            v.push(Popup(Key::MbLook, "Appearance"));
             v.push(Head("On the bar"));
             v.push(Seg(Key::MbClock, "Clock", ""));
             v.push(Toggle(Key::MbControl, "Control Center", "Wi-Fi, Bluetooth, volume and more"));
@@ -1081,7 +1089,7 @@ fn rows(a: &App, page: u8) -> Vec<Row> {
                 }
             }
             v.push(Toggle(Key::MbLanguage, "Keyboard language", "When you have more than one"));
-            v.push(Toggle(Key::MbTray, "Running apps' icons", "The icons apps keep in the notification area"));
+            v.push(Toggle(Key::MbTray, "Background apps", "A dropdown of the apps in the notification area, with Open, Close and End task"));
             v.push(Toggle(Key::MbSearch, "Search", ""));
             v.push(Info("A hidden bar comes back when you rest the pointer at the top of the screen. Scroll on the volume icon to change the volume; right-click the bar for these settings. Full-screen games and videos always have the screen to themselves.".into()));
             v
@@ -1415,7 +1423,6 @@ fn seg_opts(k: Key) -> Vec<&'static str> {
         Key::DockRecentCount => vec!["1", "3", "5", "8"],
         Key::MbHide => vec!["Never", "Smart", "Always"],
         Key::MbDisplays => vec!["Notch display", "Every display"],
-        Key::MbLook => vec!["Glass", "Black", "Clear"],
         Key::MbClock => vec!["Time", "Day & time", "Date & time"],
         Key::TbSide => vec!["Auto", "Left", "Right"],
         Key::TbGlyphs => vec!["Auto", "On hover", "Always", "Never"],
@@ -1452,7 +1459,6 @@ fn seg_get(a: &App, k: Key) -> usize {
         Key::DockRecentCount => crate::dock::RECENT_COUNTS.iter().position(|n| *n >= a.store.dock.recents).unwrap_or(1),
         Key::MbHide => a.store.menubar.hide.min(2) as usize,
         Key::MbDisplays => a.store.menubar.displays.min(1) as usize,
-        Key::MbLook => a.store.menubar.look.min(2) as usize,
         Key::MbClock => a.store.menubar.clock.min(2) as usize,
         Key::TbSide => a.store.titlebar.side.min(2) as usize,
         Key::TbGlyphs => a.store.titlebar.glyphs.min(3) as usize,
@@ -1485,7 +1491,6 @@ fn seg_set(a: &mut App, k: Key, i: u8) {
         Key::DockRecentCount => a.store.dock.recents = crate::dock::RECENT_COUNTS[(i as usize).min(crate::dock::RECENT_COUNTS.len() - 1)],
         Key::MbHide => a.store.menubar.hide = i.min(2),
         Key::MbDisplays => a.store.menubar.displays = i.min(1),
-        Key::MbLook => a.store.menubar.look = i.min(2),
         Key::MbClock => a.store.menubar.clock = i.min(2),
         Key::TbSide => a.store.titlebar.side = i.min(2),
         Key::TbGlyphs => a.store.titlebar.glyphs = i.min(3),

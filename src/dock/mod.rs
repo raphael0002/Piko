@@ -903,7 +903,7 @@ pub fn sync(a: &mut App) {
         // Windows get their own animations back, and nothing is watched any more.
         flight::release_all();
         dodge_hooks(false, HWND::default());
-        start_hook(false);
+        start_hook(a.store.menubar.on);
         return;
     }
     if a.store.dock.items.is_empty() && !a.store.dock.seeded {
@@ -3472,7 +3472,61 @@ pub fn open_start(mon: HMONITOR) {
     }
 }
 
+/// Opens Start from the menu bar: its panel comes just under the bar, its left edge at `below.x`
+/// (screen pixels; `below.y` is the bar's bottom).
+pub fn open_start_below(mon: HMONITOR, below: POINT) {
+    START_BELOW.set(Some((below, Instant::now())));
+    open_start(mon);
+}
+
+/// Where Start's panel sits in Start's window (left and top, pixels from its window's top-left
+/// corner), as last measured: Windows decides that, and it only changes with Start's settings.
+static START_PANEL: std::sync::Mutex<Option<(i32, i32)>> = std::sync::Mutex::new(None);
+
+/// Measures Start's panel in window `h` (UI Automation: the union of its top-level parts, the
+/// search box on top, the account and power buttons at the bottom) and returns its left and top
+/// relative to the window. Off the UI thread: Start answers from another process.
+fn measure_start(h: HWND) -> Option<(i32, i32)> {
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Accessibility::{CUIAutomation8, IUIAutomation, TreeScope_Children};
+    unsafe {
+        let ua: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).ok()?;
+        let root = ua.ElementFromHandle(h).ok()?;
+        let kids = root.FindAll(TreeScope_Children, &ua.CreateTrueCondition().ok()?).ok()?;
+        let mut wr = RECT::default();
+        GetWindowRect(h, &mut wr).ok()?;
+        let (mut l, mut t) = (i32::MAX, i32::MAX);
+        for i in 0..kids.Length().ok()? {
+            let r = kids.GetElement(i).ok()?.CurrentBoundingRectangle().ok()?;
+            let full = r.right - r.left >= wr.right - wr.left - 2;
+            if r.right > r.left && r.bottom > r.top && !full {
+                l = l.min(r.left);
+                t = t.min(r.top);
+            }
+        }
+        if l == i32::MAX {
+            return None;
+        }
+        // The panel's own padding around its parts (Windows 11: 24-32 px at 100 %).
+        let pad = (28 * windows::Win32::UI::HiDpi::GetDpiForWindow(h).max(96) / 96) as i32;
+        Some((l - pad - wr.left, t - pad - wr.top))
+    }
+}
+
+/// Moves Start (window `h`, rect `r`) so its panel is just under the menu bar at `below`.
+fn start_below(h: HWND, r: RECT, below: POINT, panel: (i32, i32)) {
+    let gap = (8 * unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(h) }.max(96) / 96) as i32;
+    let (x, y) = (below.x - panel.0, below.y + gap - panel.1);
+    if (x, y) != (r.left, r.top) {
+        unsafe {
+            let _ = SetWindowPos(h, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+}
+
 thread_local! {
+    /// Start was asked for from the menu bar: where its panel goes, and when.
+    static START_BELOW: std::cell::Cell<Option<(POINT, Instant)>> = const { std::cell::Cell::new(None) };
     /// The display Start was last opened for from a dock, and when.
     static START_MON: std::cell::Cell<Option<(isize, Instant)>> = const { std::cell::Cell::new(None) };
     static START_HOOK: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
@@ -3504,6 +3558,33 @@ unsafe extern "system" fn start_event(_: HWINEVENTHOOK, _: u32, hwnd: HWND, id_o
 }
 
 fn place_start(a: &mut App, h: HWND, start: bool) {
+    let below = START_BELOW.take().filter(|(_, at)| at.elapsed() < std::time::Duration::from_secs(2)).map(|(p, _)| p);
+    if start {
+        let mut r = RECT::default();
+        let _ = unsafe { GetWindowRect(h, &mut r) };
+        if let (Some(p), Some(panel)) = (below, START_PANEL.lock().ok().and_then(|g| *g)) {
+            start_below(h, r, p, panel); // at once: no jump
+        }
+        // Measure again (Start's layout can change), and place it with that if it was asked for
+        // from the bar and wasn't yet.
+        let hh = h.0 as isize;
+        std::thread::spawn(move || {
+            crate::sys::com_mta();
+            let h = HWND(hh as *mut _);
+            // After Start's own entrance (it slides in): measured mid-way, the panel is off.
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            let Some(panel) = measure_start(h) else { return };
+            let old = START_PANEL.lock().ok().and_then(|mut g| g.replace(panel));
+            if let Some(p) = below.filter(|_| old.is_none_or(|o| (o.0 - panel.0).abs() > 3 || (o.1 - panel.1).abs() > 3)) {
+                let mut r = RECT::default();
+                let _ = unsafe { GetWindowRect(h, &mut r) };
+                start_below(h, r, p, panel);
+            }
+        });
+        if below.is_some() {
+            return;
+        }
+    }
     let Some(ds) = a.dock.as_ref() else { return };
     let mut r = RECT::default();
     if unsafe { GetWindowRect(h, &mut r) }.is_err() {
@@ -3529,8 +3610,8 @@ fn place_start(a: &mut App, h: HWND, start: bool) {
     }
 }
 
-/// Watches for Start and Search showing (`start_event`), while the dock is on.
-fn start_hook(on: bool) {
+/// Watches for Start and Search showing (`start_event`), while the dock or the menu bar is on.
+pub fn start_hook(on: bool) {
     let h = START_HOOK.get();
     if on && h == 0 {
         let hook = unsafe { SetWinEventHook(EVENT_OBJECT_UNCLOAKED, EVENT_OBJECT_UNCLOAKED, None, Some(start_event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS) };
@@ -4433,7 +4514,7 @@ pub fn dodge(a: &mut App) {
     let on = cfg.on && cfg.dodge && !cfg.autohide;
     let fg = unsafe { GetForegroundWindow() };
     dodge_hooks(on || genie_on(a) || (cfg.per_display && cfg.mode == 2), fg);
-    start_hook(cfg.on);
+    start_hook(cfg.on || a.store.menubar.on);
     {
         // A new window in front: copy it for its close animation once it has painted.
         thread_local! {

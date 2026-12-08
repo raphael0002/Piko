@@ -2210,3 +2210,43 @@ mod tests {
         assert_eq!(super::consent_app_name("Discord"), "Discord");
     }
 }
+
+/// A program's own name from its version info ("Windows Terminal" for WindowsTerminal.exe), as
+/// Task Manager shows it. Cached: the bar asks on every change of the app in front.
+pub fn file_description(path: &str) -> Option<String> {
+    use std::collections::HashMap;
+    use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
+    thread_local! {
+        static CACHE: std::cell::RefCell<HashMap<String, Option<String>>> = std::cell::RefCell::new(HashMap::new());
+    }
+    if let Some(hit) = CACHE.with(|c| c.borrow().get(path).cloned()) {
+        return hit;
+    }
+    let found = (|| unsafe {
+        let p = HSTRING::from(path);
+        let size = GetFileVersionInfoSizeW(&p, None);
+        if size == 0 {
+            return None;
+        }
+        let mut buf = vec![0u8; size as usize];
+        GetFileVersionInfoW(&p, None, size, buf.as_mut_ptr() as _).ok()?;
+        let query = |key: &str| -> Option<(*const u8, u32)> {
+            let (mut ptr, mut len) = (std::ptr::null_mut(), 0u32);
+            VerQueryValueW(buf.as_ptr() as _, &HSTRING::from(key), &mut ptr, &mut len).as_bool().then_some((ptr as *const u8, len))
+        };
+        // The first language the file has, else US English in Unicode.
+        let lang = match query(r"\VarFileInfo\Translation") {
+            Some((t, n)) if n >= 4 => {
+                let w = std::slice::from_raw_parts(t as *const u16, 2);
+                format!("{:04x}{:04x}", w[0], w[1])
+            }
+            _ => "040904b0".to_string(),
+        };
+        let (s, n) = query(&format!(r"\StringFileInfo\{lang}\FileDescription"))?;
+        let w = std::slice::from_raw_parts(s as *const u16, n as usize);
+        let text = String::from_utf16_lossy(w).trim_end_matches('\0').trim().to_string();
+        (!text.is_empty()).then_some(text)
+    })();
+    CACHE.with(|c| c.borrow_mut().insert(path.to_string(), found.clone()));
+    found
+}

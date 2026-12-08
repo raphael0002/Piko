@@ -46,9 +46,10 @@ const WM_MB_APPBAR: u32 = WM_APP + 122;
 const WM_MB_TRAY: u32 = WM_APP + 123;
 /// Tray icons are looked up again at most this often.
 const TRAY_TTL: std::time::Duration = std::time::Duration::from_secs(3);
-const TRAY_W: f32 = 28.0;
 const T_CLOCK: usize = 1;
 const T_HIDE: usize = 2;
+/// An app was ended from the tray: look at the tray again once its icon has gone.
+const T_TRAY_AGAIN: usize = 3;
 /// The pointer left a bar that hides: it goes after this long.
 const HIDE_MS: u32 = 450;
 /// The closed notch's height: the bar and the notch line up.
@@ -69,15 +70,15 @@ enum Item {
     Network,
     Language,
     Search,
-    /// A running app's notification-area icon (index into `Bars::tray`).
-    Tray(u8),
+    /// The running apps' notification-area icons, behind one button (a dropdown).
+    Tray,
 }
 
 /// One notification-area icon on the bar: its tooltip, its program and its picture.
 struct TrayIcon {
     name: String,
     exe: String,
-    img: Option<crate::gfx::Image>,
+    img: Option<(u32, u32, Vec<u8>)>,
 }
 
 /// What a menu is about: an item, or the bar itself.
@@ -146,6 +147,8 @@ static FRONT_POSTED: AtomicBool = AtomicBool::new(false);
 /// Creates, places or removes the bars for the settings and displays.
 pub fn sync(a: &mut App) {
     let cfg = a.store.menubar.clone();
+    // Start opened from the bar is moved under it (the dock's watcher does that, also for the bar).
+    crate::dock::start_hook(cfg.on || a.store.dock.on);
     if !cfg.on {
         release(a);
         crate::corners::set_edges(Vec::new());
@@ -504,6 +507,9 @@ fn app_name(h: HWND, names: &[crate::launcher::AppEntry]) -> Option<String> {
     if app.exe.ends_with("\\explorer.exe") {
         return Some("File Explorer".into());
     }
+    if let Some(d) = crate::sys::file_description(&app.exe) {
+        return Some(d);
+    }
     let stem = crate::launcher::exe_name(&app.exe);
     let mut c = stem.chars();
     Some(c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or(stem))
@@ -520,8 +526,8 @@ struct View {
     volume: (u8, bool),
     net: (bool, bool),
     lang: Option<String>,
-    /// The tray icons' tooltips.
-    tray: Vec<String>,
+    /// How many tray icons there are (the button shows while there are any).
+    tray: usize,
     dark: bool,
     /// Half the closed notch's width, in steps of 4 DIPs.
     notch: u32,
@@ -534,7 +540,7 @@ fn view(a: &App, bars: &Bars) -> View {
     View {
         app: bars.front.1.clone(),
         clock: bars.clock.clone(),
-        tray: bars.tray.iter().map(|t| t.name.clone()).collect(),
+        tray: bars.tray.len(),
         battery: battery.filter(|_| cfg.battery),
         volume: ((a.volume * 100.0).round() as u8, a.muted),
         net: a.net.as_ref().map_or((false, false), |n| (n.online, n.wifi)),
@@ -595,10 +601,9 @@ fn items(g: &Gfx, v: &View, cfg: &MenuBarCfg) -> (Vec<(Item, f32)>, Vec<(Item, f
     if let Some(l) = &v.lang {
         right.push((Item::Language, text(l, MEDIUM)));
     }
-    if !v.tray.is_empty() {
-        right.push((Item::Tray(u8::MAX), 9.0)); // a little space before the apps' icons
+    if v.tray > 0 {
+        right.push((Item::Tray, 30.0));
     }
-    right.extend((0..v.tray.len().min(u8::MAX as usize)).map(|i| (Item::Tray(i as u8), TRAY_W)));
     (left, right)
 }
 
@@ -630,28 +635,40 @@ fn arrange(w: f32, gap: Option<(f32, f32)>, left: &[(Item, f32)], right: &[(Item
     out
 }
 
-/// The bar's look: (glass, fill, ink, line), by `MenuBarCfg.look`: 0 glass in the system's light or
-/// dark, 1 black like the notch, 2 clear over the wallpaper.
-fn look(cfg: &MenuBarCfg, dark: bool, transparency: bool, high_contrast: bool) -> (f32, Rgba, Rgba, Rgba) {
+/// The bar's look: (glass, fill, ink, line), by `MenuBarCfg.look`: 0 frosted glass in the
+/// system's light or dark, 1 black like the notch, 2 clear over the wallpaper, 3 dark glass,
+/// 4 light glass, 5 glass tinted with the Windows accent colour. Glass is opaque when Windows'
+/// transparency effects are off.
+fn look(look: u8, dark: bool, transparency: bool, high_contrast: bool) -> (f32, Rgba, Rgba, Rgba) {
     if high_contrast {
         return (0.0, hex(0x000000, 1.0), hex(0xFFFFFF, 1.0), hex(0xFFFFFF, 1.0));
     }
-    match (cfg.look, dark) {
-        (1, _) => (0.0, hex(0x000000, 1.0), hex(0xFFFFFF, 0.92), hex(0xFFFFFF, 0.08)),
-        (2, _) => (0.0, hex(0x000000, 0.0), hex(0xFFFFFF, 0.96), hex(0x000000, 0.0)),
-        (_, true) if transparency => (1.0, hex(0x1C1C1E, 0.48), hex(0xFFFFFF, 0.92), hex(0xFFFFFF, 0.07)),
-        (_, true) => (0.0, hex(0x1C1C1E, 1.0), hex(0xFFFFFF, 0.92), hex(0xFFFFFF, 0.07)),
-        (_, false) if transparency => (1.0, hex(0xF6F6F6, 0.62), hex(0x000000, 0.86), hex(0x000000, 0.08)),
-        (_, false) => (0.0, hex(0xF2F2F2, 1.0), hex(0x000000, 0.86), hex(0x000000, 0.08)),
+    let glass = if transparency { 1.0 } else { 0.0 };
+    let see = |a: f32| if transparency { a } else { 1.0 };
+    let white = (hex(0xFFFFFF, 0.94), hex(0xFFFFFF, 0.08));
+    let black = (hex(0x000000, 0.86), hex(0x000000, 0.08));
+    let kind = if look == 0 { if dark { 3 } else { 4 } } else { look };
+    match kind {
+        1 => (0.0, hex(0x000000, 1.0), hex(0xFFFFFF, 0.92), hex(0xFFFFFF, 0.08)),
+        2 => (0.0, hex(0x000000, 0.0), hex(0xFFFFFF, 0.96), hex(0x000000, 0.0)),
+        4 => (glass, hex(0xF5F5F7, see(0.5)), black.0, black.1),
+        5 => {
+            let [r, g, b] = crate::dock::theme::accent();
+            // Ink that reads on the accent: dark on a light accent, white on a deep one.
+            let light = 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.6;
+            let (ink, line) = if light { black } else { white };
+            (glass, [r * 0.8, g * 0.8, b * 0.8, see(0.62)], ink, line)
+        }
+        _ => (glass, hex(0x1C1C1E, see(0.4)), white.0, white.1),
     }
 }
 
-fn draw(b: &mut Bar, v: &View, tray: &[TrayIcon], cfg: &MenuBarCfg, style: (bool, bool)) {
+fn draw(b: &mut Bar, v: &View, cfg: &MenuBarCfg, style: (bool, bool)) {
     let g = &b.gfx;
     if !g.begin(b.scale) {
         return;
     }
-    let (glass, fill, ink, line) = look(cfg, v.dark, style.0, style.1);
+    let (glass, fill, ink, line) = look(cfg.look, v.dark, style.0, style.1);
     let h = HEIGHT;
     // Sliding in from above the screen.
     let dy = -(1.0 - b.reveal.value.clamp(0.0, 1.0)) * h;
@@ -665,6 +682,10 @@ fn draw(b: &mut Bar, v: &View, tray: &[TrayIcon], cfg: &MenuBarCfg, style: (bool
     }
     g.fill_rect(0.0, dy, b.w, h, fill);
     g.fill_rect(0.0, dy + h - 1.0 / b.scale, b.w, 1.0 / b.scale, line);
+    if glass > 0.0 {
+        // A faint light catching the top edge, as on real frosted glass.
+        g.fill_rect(0.0, dy, b.w, 1.0 / b.scale, hex(0xFFFFFF, 0.12));
+    }
     let gap = (b.notch).then(|| (b.w / 2.0 - v.notch as f32, b.w / 2.0 + v.notch as f32));
     let (left, right) = items(g, v, cfg);
     let placed = arrange(b.w, gap, &left, &right);
@@ -678,9 +699,6 @@ fn draw(b: &mut Bar, v: &View, tray: &[TrayIcon], cfg: &MenuBarCfg, style: (bool
     b.hits.clear();
     let cy = dy + h / 2.0;
     for (it, [x, iw]) in placed {
-        if it == Item::Tray(u8::MAX) {
-            continue; // the space before the apps' icons
-        }
         let r = [x, dy + 4.0, iw, h - 8.0];
         let lit = if b.pressed == Some(it) || b.open == Some(it) { 0.2 } else if b.hot == Some(it) { 0.12 } else { 0.0 };
         if lit > 0.0 {
@@ -698,16 +716,8 @@ fn draw(b: &mut Bar, v: &View, tray: &[TrayIcon], cfg: &MenuBarCfg, style: (bool
             Item::Network => glyph(if v.net.1 { ic::WIFI } else { ic::ETHERNET }, 14.0),
             Item::Search => glyph(ic::SEARCH, 13.0),
             Item::Language => label(v.lang.as_deref().unwrap_or(""), MEDIUM, Align::Center),
-            Item::Tray(i) => match tray.get(i as usize) {
-                Some(TrayIcon { img: Some(img), .. }) => g.image(img, x + (iw - 16.0) / 2.0, cy - 8.0, 16.0, 16.0, 0.0, 1.0),
-                Some(t) => {
-                    // No picture saved by Windows: the program's initial.
-                    let c: String = t.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
-                    shadow(&|k| g.fill_rrect(x + (iw - 16.0) / 2.0, cy - 8.0, 16.0, 16.0, 4.0, [k[0], k[1], k[2], k[3] * 0.18]));
-                    shadow(&|k| g.text(&c, x, dy, iw, h, 10.5, SEMIBOLD, Align::Center, k));
-                }
-                None => {}
-            },
+            // Up while its dropdown is open, like the taskbar's "Show hidden icons".
+            Item::Tray => glyph(if b.open == Some(Item::Tray) { ic::CHEVRON_UP } else { ic::CHEVRON_DOWN }, 11.0),
             Item::Battery => {
                 let (pct, charging) = v.battery.unwrap_or((0, false));
                 let bx = x + iw - 34.0;
@@ -762,7 +772,6 @@ pub fn frame(a: &mut App) {
     let Some(bars) = a.menubar.as_ref() else { return };
     let v = view(a, bars);
     let Some(bars) = a.menubar.as_mut() else { return };
-    let tray = &bars.tray;
     for b in &mut bars.wins {
         let now = Instant::now();
         let dt = (now - b.last).as_secs_f32().min(1.0 / 30.0);
@@ -782,7 +791,7 @@ pub fn frame(a: &mut App) {
             continue;
         }
         if b.shown {
-            draw(b, &v, tray, &cfg, style);
+            draw(b, &v, &cfg, style);
         }
     }
 }
@@ -807,7 +816,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 
 fn set_tray(a: &mut App, list: Vec<crate::tray::TrayIcon>) {
     let Some(bars) = a.menubar.as_mut() else { return };
-    bars.tray = list.into_iter().map(|t| TrayIcon { name: t.name, exe: t.exe, img: t.img.map(|(w, h, px)| crate::gfx::Image::new(w, h, px)) }).collect();
+    bars.tray = list.into_iter().map(|t| TrayIcon { name: t.name, exe: t.exe, img: t.img }).collect();
     bars.sig = 0;
 }
 
@@ -839,6 +848,17 @@ fn on_msg(a: &mut App, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<L
                 ABN_POSCHANGED => sync(a),
                 ABN_FULLSCREENAPP => front_changed(a),
                 _ => {}
+            }
+            return Some(LRESULT(0));
+        }
+        WM_TIMER if wp.0 == T_TRAY_AGAIN => {
+            unsafe {
+                let _ = KillTimer(Some(hwnd), T_TRAY_AGAIN);
+            }
+            let cfg = a.store.menubar.clone();
+            if let Some(bars) = a.menubar.as_mut() {
+                bars.tray_at = None;
+                scan_tray(bars, &cfg);
             }
             return Some(LRESULT(0));
         }
@@ -958,14 +978,13 @@ fn click(a: &mut App, hwnd: HWND, it: Option<Item>, at: POINT, right: bool) {
     use crate::sys::win_chord;
     let mon = bar_mut(a, hwnd).map(|b| b.mon).unwrap_or_default();
     match (it, right) {
-        (Some(Item::Tray(i)), right) => {
-            // The real icon gets the click; whatever it opens is moved under the bar.
-            if let Some(t) = a.menubar.as_ref().and_then(|m| m.tray.get(i as usize)) {
-                crate::tray::activate(t.name.clone(), t.exe.clone(), at, right);
+        // Start comes down under the bar, at its button.
+        (Some(Item::Start), false) => crate::dock::open_start_below(mon, at),
+        (Some(Item::Clock), false) => {
+            if !a.open_from_bar(3) {
+                win_chord(Some(VK_N));
             }
         }
-        (Some(Item::Start), false) => crate::dock::open_start(mon),
-        (Some(Item::Clock), false) => win_chord(Some(VK_N)),
         (Some(Item::Control | Item::Volume), false) => {
             if !a.open_from_bar(0) {
                 win_chord(Some(VK_A));
@@ -1014,6 +1033,8 @@ struct Ctx {
     notch: bool,
     cfg: MenuBarCfg,
     displays: usize,
+    /// The tray's apps: name, program, icon.
+    tray: Vec<(String, String, Option<(u32, u32, Vec<u8>)>)>,
 }
 
 const M_EXPLORER: u32 = 10;
@@ -1057,6 +1078,16 @@ const M_EVERY_DISPLAY: u32 = 94;
 const M_BAR_SETTINGS: u32 = 95;
 const M_PERCH_SETTINGS: u32 = 96;
 const M_BAR_OFF: u32 = 97;
+const M_PERCH_NOTIFICATIONS: u32 = 36;
+const M_TRAY_SETTINGS: u32 = 98;
+/// + the app's index: a tray app in the dropdown.
+const M_TRAY_APP: u32 = 200;
+/// A tray app's own actions (its second menu).
+const A_OPEN: u32 = 1;
+const A_APP_MENU: u32 = 2;
+const A_EXPLORER: u32 = 3;
+const A_CLOSE: u32 = 4;
+const A_END: u32 = 5;
 
 fn menu_for(c: &Ctx) -> Vec<crate::menu::Entry> {
     use crate::menu::Entry;
@@ -1092,10 +1123,23 @@ fn menu_for(c: &Ctx) -> Vec<crate::menu::Entry> {
             }
             v
         }
+        Some(Item::Tray) => {
+            let mut v = vec![Entry::header("Running in the background", format!("{} apps · right-click one for its actions", c.tray.len()), None)];
+            v.extend(c.tray.iter().enumerate().map(|(i, (name, _, img))| {
+                let img = img.as_ref().map(|(w, h, px)| crate::gfx::Image::new(*w, *h, px.clone()));
+                Entry::item(M_TRAY_APP + i as u32, name.clone()).image(img)
+            }));
+            if c.tray.is_empty() {
+                v.push(Entry::note("Nothing running in the background"));
+            }
+            v.extend([Entry::Sep, Entry::item(M_TRAY_SETTINGS, "Notification area settings…").icon(ic::SETTINGS)]);
+            v
+        }
         Some(Item::Clock) => vec![
             Entry::header(clock_text(2), "", None),
-            Entry::item(M_NOTIFICATIONS, "Notifications & calendar").icon(ic::BELL),
-            Entry::item(M_CALENDAR, "Calendar in the notch").icon(ic::CALENDAR).enabled(c.notch),
+            Entry::item(M_CALENDAR, "Calendar").icon(ic::CALENDAR),
+            Entry::item(M_PERCH_NOTIFICATIONS, "Notifications").icon(ic::BELL),
+            Entry::item(M_NOTIFICATIONS, "Windows notification center	Win+N"),
             Entry::Sep,
             Entry::check(M_CLOCK_STYLE, "Show the time", c.cfg.clock == 0),
             Entry::check(M_CLOCK_STYLE + 1, "Show the day and time", c.cfg.clock == 1),
@@ -1195,6 +1239,7 @@ fn run_job() {
             notch,
             cfg,
             displays: crate::sys::monitors().len(),
+            tray: bars.tray.iter().map(|t| (t.name.clone(), t.exe.clone(), t.img.clone())).collect(),
         })
     });
     let Some(Some(c)) = ctx else { return };
@@ -1209,8 +1254,73 @@ fn run_job() {
             }
         }
     });
-    if chosen != 0 {
-        perform(&c, chosen);
+    match chosen {
+        0 => {}
+        n if n >= M_TRAY_APP => {
+            let i = (n - M_TRAY_APP) as usize;
+            if crate::menu::right_clicked() {
+                tray_app_menu(&c, i);
+            } else if let Some((name, exe, _)) = c.tray.get(i) {
+                // The app's own action, as a left click on its icon; what it opens comes under the bar.
+                crate::tray::activate(name.clone(), exe.clone(), c.at, false);
+            }
+        }
+        n => perform(&c, n),
+    }
+}
+
+/// A tray app's actions, opened where it was right-clicked: like the taskbar's, plus End task.
+fn tray_app_menu(c: &Ctx, i: usize) {
+    use crate::menu::Entry;
+    let Some((name, exe, img)) = c.tray.get(i).cloned() else { return };
+    let path = crate::tray::resolve(&exe);
+    let pids = crate::tray::pids(&exe);
+    let windows: Vec<HWND> = app_windows().into_iter().filter(|w| {
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(*w, Some(&mut pid)) };
+        pids.contains(&pid)
+    }).collect();
+    let stem = path.rsplit(['\\', '/']).next().unwrap_or(&path).to_string();
+    let entries = vec![
+        Entry::header(name.clone(), if pids.is_empty() { "Not running".to_string() } else { stem }, img.map(|(w, h, px)| crate::gfx::Image::new(w, h, px))),
+        Entry::item(A_OPEN, "Open").icon(ic::OPEN),
+        Entry::item(A_APP_MENU, format!("{name}'s menu…")).icon(ic::MORE),
+        Entry::item(A_EXPLORER, "Show in File Explorer").icon(ic::FOLDER).enabled(std::path::Path::new(&path).is_absolute()),
+        Entry::Sep,
+        Entry::item(A_CLOSE, match windows.len() { 0 => "Close window".to_string(), 1 => "Close window".to_string(), n => format!("Close all {n} windows") }).icon(ic::CLOSE).enabled(!windows.is_empty()),
+        Entry::item(A_END, "End task").danger().enabled(!pids.is_empty()),
+    ];
+    let mut at = POINT::default();
+    let _ = unsafe { GetCursorPos(&mut at) };
+    match crate::menu::show_at(c.hwnd, entries, at) {
+        A_OPEN => crate::tray::activate(name, exe, c.at, false),
+        A_APP_MENU => crate::tray::activate(name, exe, at, true),
+        A_EXPLORER => crate::sys::reveal(&path),
+        A_CLOSE => {
+            for w in windows {
+                unsafe {
+                    let _ = PostMessageW(Some(w), WM_SYSCOMMAND, WPARAM(SC_CLOSE as usize), LPARAM(0));
+                }
+            }
+        }
+        A_END => {
+            let me = std::process::id();
+            for pid in pids.into_iter().filter(|p| *p != me) {
+                crate::sysmon::stop(pid);
+            }
+            // Its icon goes from the tray in a moment: look again then.
+            crate::with_app_pub(|a| {
+                if let Some(m) = a.menubar.as_mut() {
+                    m.tray_at = None;
+                    m.tray.retain(|t| t.exe != exe);
+                    m.sig = 0;
+                    if let Some(b) = m.wins.first() {
+                        unsafe { SetTimer(Some(b.hwnd), T_TRAY_AGAIN, 1500, None) };
+                    }
+                }
+            });
+        }
+        _ => {}
     }
 }
 
@@ -1260,9 +1370,17 @@ fn perform(c: &Ctx, id: u32) {
         },
         n @ M_CLOCK_STYLE..=32 => set_cfg(|m| m.clock = (n - M_CLOCK_STYLE) as u8),
         M_CALENDAR => {
-            crate::with_app_pub(|a| a.open_from_bar(3));
+            if crate::with_app_pub(|a| a.open_from_bar(3)) != Some(true) {
+                win_chord(Some(VK_N));
+            }
         }
         M_NOTIFICATIONS => win_chord(Some(VK_N)),
+        M_PERCH_NOTIFICATIONS => {
+            if crate::with_app_pub(|a| a.open_from_bar(4)) != Some(true) {
+                win_chord(Some(VK_N));
+            }
+        }
+        M_TRAY_SETTINGS => open_path("ms-settings:taskbar"),
         M_DATE_SETTINGS => open_path("ms-settings:dateandtime"),
         M_BATTERY_PCT => set_cfg(|m| m.battery_pct = !m.battery_pct),
         M_POWER_SETTINGS => open_path("ms-settings:powersleep"),
@@ -1413,6 +1531,12 @@ mod tests {
     /// nothing is left behind. Needs a desktop. `PERCH_MB_HOLD` (ms) keeps it up for a look,
     /// `PERCH_MB_LOOK` picks the appearance.
     #[test]
+    fn a_program_is_named_by_its_own_description() {
+        assert_eq!(crate::sys::file_description(r"C:\Windows\explorer.exe").as_deref(), Some("Windows Explorer"));
+        assert_eq!(crate::sys::file_description(r"C:\nowhere\none.exe"), None);
+    }
+
+    #[test]
     #[ignore]
     fn native_a_bar_draws_its_items_around_the_notch() {
         let mon = crate::sys::monitors()[0];
@@ -1424,20 +1548,10 @@ mod tests {
         b.notch = true;
         b.reveal.snap(0.0);
         reveal(&mut b, true, false);
-        let v = View { app: "Character Map".into(), clock: clock_text(2), battery: Some((76, false)), volume: (40, false), net: (true, true), lang: Some("EN".into()), tray: vec!["Dropbox".into()], dark: true, notch: 102 };
-        let tray = [TrayIcon { name: "Dropbox".into(), exe: String::new(), img: None }];
-        draw(&mut b, &v, &tray, &cfg, (true, false));
-        if std::env::var("PERCH_MB_REAL_TRAY").is_ok() {
-            // For a look with this PC's own notification-area icons.
-            crate::sys::com_mta();
-            let tray: Vec<TrayIcon> = crate::tray::running_icons().into_iter().map(|t| TrayIcon { name: t.name, exe: t.exe, img: t.img.map(|(w, h, px)| crate::gfx::Image::new(w, h, px)) }).collect();
-            let v = View { tray: tray.iter().map(|t| t.name.clone()).collect(), ..v };
-            draw(&mut b, &v, &tray, &cfg, (true, false));
-            println!("tray: {:?}", v.tray);
-            return hold_and_drop(b);
-        }
+        let v = View { app: "Character Map".into(), clock: clock_text(2), battery: Some((76, false)), volume: (40, false), net: (true, true), lang: Some("EN".into()), tray: 3, dark: true, notch: 102 };
+        draw(&mut b, &v, &cfg, (true, false));
         let kinds: Vec<Item> = b.hits.iter().map(|h| h.0).collect();
-        assert_eq!(kinds, [Item::Start, Item::App, Item::Clock, Item::Control, Item::Search, Item::Battery, Item::Network, Item::Volume, Item::Language, Item::Tray(0)]);
+        assert_eq!(kinds, [Item::Start, Item::App, Item::Clock, Item::Control, Item::Search, Item::Battery, Item::Network, Item::Volume, Item::Language, Item::Tray]);
         let mid = b.w / 2.0;
         assert!(b.hits.iter().all(|(_, r)| r[0] + r[2] <= mid - 102.0 || r[0] >= mid + 102.0), "clear of the notch");
         let mut r = RECT::default();
