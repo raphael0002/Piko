@@ -898,6 +898,13 @@ thread_local! {
     static SHOT: RefCell<Option<Shot>> = const { RefCell::new(None) };
     /// The last copy started: which window, when, and the input tick then.
     static LAST_FACE: std::cell::Cell<Option<(isize, Instant, u32)>> = const { std::cell::Cell::new(None) };
+    /// Until when a close fade plays: the screen then shows it, not the window behind.
+    static FADING: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// A close fade is on screen (a copy taken now would keep a ghost of the closed window).
+fn fading() -> bool {
+    FADING.get().is_some_and(|t| Instant::now() < t)
 }
 
 fn last_input() -> u32 {
@@ -930,6 +937,9 @@ pub fn face(h: HWND, fresh: bool) {
             place_under(f.overlay, h);
         }
     });
+    if fading() {
+        return; // copied once the fade is over (`Closing::step`)
+    }
     let input = last_input();
     if let Some((was, at, tick)) = LAST_FACE.get() {
         if at.elapsed() < FACE_GAP || (!fresh && was == k && tick == input) {
@@ -978,7 +988,8 @@ pub fn face_ready() {
     let h = HWND(shot.hwnd as *mut _);
     // Hidden or moved while it was copied: the copy may show what is behind it.
     let mut now = RECT::default();
-    if unsafe { !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() || GetWindowRect(h, &mut now).is_err() } || now != shot.window {
+    if unsafe { !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() || GetWindowRect(h, &mut now).is_err() } || now != shot.window || fading() {
+        LAST_FACE.set(None); // copied again at the next chance
         return;
     }
     let made = (|| -> Option<Face> {
@@ -1109,6 +1120,9 @@ impl Closing {
                 let _ = SetWindowPos(overlay, Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             }
         }
+        if now >= self.until && !fading() {
+            face(foreground(), true); // the window now in front, without the fade over it
+        }
         now < self.until
     }
 }
@@ -1172,12 +1186,14 @@ pub fn closed(h: HWND, seconds: f32) -> Option<Closing> {
         face.visual.StartAnimation(h!("Scale"), &shrink)
     };
     play().ok()?;
+    let until = Instant::now() + Duration::from_secs_f32(seconds) + Duration::from_millis(50);
+    FADING.set(Some(FADING.get().map_or(until, |t| t.max(until))));
     // Windows has just activated another window and raised it over the copy: back in front, in
     // its own layer (moved among the always-on-top windows, it would be off screen for a frame).
     unsafe {
         let _ = SetWindowPos(face.overlay, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     }
-    Some(Closing { face, until: Instant::now() + Duration::from_secs_f32(seconds) + Duration::from_millis(50) })
+    Some(Closing { face, until })
 }
 
 impl Flight {
@@ -1777,18 +1793,36 @@ mod tests {
             LAST_FACE.set(Some((win.0 as isize, Instant::now(), last_input())));
             face(win, false);
             assert!(SHOT.with(|s| s.borrow().is_none()), "not copied again so soon");
+            // Another window, behind it.
+            let other = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("STATIC"), w!("Perch close test 2"), WS_OVERLAPPEDWINDOW, 100, 100, 400, 300, None, None, None, None).expect("window");
+            let _ = ShowWindow(other, SW_SHOWNOACTIVATE);
+            calm(&[other]);
+            std::thread::sleep(OPENING);
+            calm(&[other]);
             let _ = ShowWindow(win, SW_HIDE);
             let c = closed(win, 0.2).expect("it fades");
             assert!(!flies(win), "its own transitions are back");
             assert!(IsWindowVisible(overlay).as_bool(), "the copy is on screen");
+            // The window in front during the fade is not copied yet: its copy would keep the fading
+            // window, and raising the fading copy raises its sibling over that window with it (the
+            // closed window shown frozen for seconds).
+            LAST_FACE.set(None);
+            face(other, true);
+            assert!(SHOT.with(|s| s.borrow().is_none()), "not copied while a close fades over it");
             let t = Instant::now();
             while c.step(Instant::now()) {
                 assert!(t.elapsed() < Duration::from_secs(2), "the fade ends");
                 pump();
             }
+            LAST_FACE.set(None);
+            face(other, true);
+            assert!(SHOT.with(|s| s.borrow().as_ref().is_some_and(|s| s.hwnd == other.0 as isize)), "copied once the fade is over");
             drop(c);
             assert!(!IsWindow(Some(overlay)).as_bool(), "nothing left on screen");
             assert!(closed(win, 0.2).is_none(), "once");
+            SHOT.with(|s| s.borrow_mut().take());
+            uncalm(other);
+            let _ = DestroyWindow(other);
             let _ = DestroyWindow(win);
         }
     }
