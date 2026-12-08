@@ -949,6 +949,13 @@ pub fn fullscreen_on(mon: HMONITOR, me: HWND) -> bool {
         if fg.is_invalid() || fg == me || MonitorFromWindow(fg, MONITOR_DEFAULTTONULL) != mon {
             return false;
         }
+        // Perch's own (the dock's close-fade copy is activated, the size of the display, as the
+        // last window closes): never an app in full screen.
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(fg, Some(&mut pid));
+        if pid == std::process::id() {
+            return false;
+        }
         let mut cls = [0u16; 64];
         let n = GetClassNameW(fg, &mut cls) as usize;
         let cls = String::from_utf16_lossy(&cls[..n]);

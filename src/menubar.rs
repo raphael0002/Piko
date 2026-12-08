@@ -48,6 +48,9 @@ const WM_MB_TRAY: u32 = WM_APP + 123;
 const TRAY_TTL: std::time::Duration = std::time::Duration::from_secs(3);
 const T_CLOCK: usize = 1;
 const T_HIDE: usize = 2;
+/// Looks at what is in front again once a minimize or a close has settled.
+const T_FRONT: usize = 3;
+const FRONT_SETTLE_MS: u32 = 450;
 /// An app was ended from the tray: look at the tray again once its icon has gone.
 const T_TRAY_AGAIN: usize = 3;
 /// The pointer left a bar that hides: it goes after this long.
@@ -185,7 +188,7 @@ pub fn sync(a: &mut App) {
     TARGET.store(bars.wins[0].hwnd.0 as isize, Ordering::Relaxed);
     NOTCH.store(a.hwnd.0 as isize, Ordering::Relaxed);
     if bars.fg_hook.is_none() {
-        bars.fg_hook = hook(EVENT_SYSTEM_FOREGROUND, 0, 0);
+        bars.fg_hook = hook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, 0, 0);
     }
     let notch_mon = a.mon;
     let notch_on = a.store.settings.notch;
@@ -417,17 +420,30 @@ fn arm_clock(a: &App) {
 
 // ---------------- the window in front ----------------
 
-fn hook(event: u32, pid: u32, tid: u32) -> Option<HWINEVENTHOOK> {
-    let h = unsafe { SetWinEventHook(event, event, None, Some(on_event), pid, tid, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS) };
+fn hook(first: u32, last: u32, pid: u32, tid: u32) -> Option<HWINEVENTHOOK> {
+    let h = unsafe { SetWinEventHook(first, last, None, Some(on_event), pid, tid, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS) };
     (!h.is_invalid()).then_some(h)
 }
 
+/// The app window the bar watches (moves, minimizes, hides, closes): the one in front.
+static WATCH: AtomicIsize = AtomicIsize::new(0);
+
 unsafe extern "system" fn on_event(_: HWINEVENTHOOK, event: u32, h: HWND, obj: i32, _: i32, _: u32, _: u32) {
-    if event == EVENT_OBJECT_LOCATIONCHANGE && (obj != OBJID_WINDOW.0 || h != unsafe { GetForegroundWindow() }) {
-        return; // the caret, the pointer, a control: not the window
+    // From the front app's thread: only its window itself counts (not the caret, the pointer, a
+    // control, a tooltip).
+    if event != EVENT_SYSTEM_FOREGROUND && (obj != OBJID_WINDOW.0 || h.0 as isize != WATCH.load(Ordering::Relaxed)) {
+        return;
     }
     let t = TARGET.load(Ordering::Relaxed);
-    if t != 0 && !FRONT_POSTED.swap(true, Ordering::Relaxed) {
+    if t == 0 {
+        return;
+    }
+    // A minimize starts before the window is minimized, and what comes forward after it may be
+    // Perch's own (the close fade's copy) or nothing, which say nothing: looked at again after.
+    if matches!(event, EVENT_SYSTEM_MINIMIZESTART | EVENT_OBJECT_HIDE | EVENT_OBJECT_DESTROY) {
+        unsafe { SetTimer(Some(HWND(t as *mut _)), T_FRONT, FRONT_SETTLE_MS, None) };
+    }
+    if !FRONT_POSTED.swap(true, Ordering::Relaxed) {
         unsafe {
             let _ = PostMessageW(Some(HWND(t as *mut _)), WM_MB_FRONT, WPARAM(0), LPARAM(0));
         }
@@ -445,15 +461,21 @@ fn front_changed(a: &mut App) {
     let Some(bars) = a.menubar.as_mut() else { return };
     let mut pid = 0u32;
     let tid = unsafe { GetWindowThreadProcessId(fg, Some(&mut pid)) };
-    if bars.move_hook.is_none_or(|m| m.1 != tid) {
+    // Perch's own window in front (the close fade's copy) or none: the last app's hook stays.
+    if tid != 0 && pid != std::process::id() && bars.move_hook.is_none_or(|m| m.1 != tid) {
         if let Some((h, _)) = bars.move_hook.take() {
             unsafe {
                 let _ = UnhookWinEvent(h);
             }
         }
-        if tid != 0 && pid != std::process::id() {
-            bars.move_hook = hook(EVENT_OBJECT_LOCATIONCHANGE, pid, tid).map(|h| (h, tid));
-        }
+        // Minimized, shown, hidden, closed, moved: everything that changes what it covers.
+        bars.move_hook = hook(EVENT_SYSTEM_MINIMIZESTART, EVENT_OBJECT_LOCATIONCHANGE, pid, tid).map(|h| (h, tid));
+    }
+    if tid != 0 && pid != std::process::id() {
+        WATCH.store(fg.0 as isize, Ordering::Relaxed);
+    } else if let Some(t) = bars.wins.first().filter(|_| fg.is_invalid() || class_of(fg) == "PerchGenie") {
+        // Nothing in front, or the close fade's copy (about to go): once more after.
+        unsafe { SetTimer(Some(t.hwnd), T_FRONT, FRONT_SETTLE_MS, None) };
     }
     let fg_name = app_name(fg, names);
     let fg_app = fg_name.is_some();
@@ -471,15 +493,15 @@ fn front_changed(a: &mut App) {
     }
     bars.layouts = crate::sys::layout_count() > 1;
     scan_tray(bars, &cfg);
-    let fg_mon = unsafe { MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) };
-    let zoomed = unsafe { IsZoomed(fg) }.as_bool();
-    let mut fg_rect = RECT::default();
-    let fg_rect = unsafe { GetWindowRect(fg, &mut fg_rect) }.is_ok().then_some(fg_rect);
+    // What is on top of each display: the app in front where it is; elsewhere (and when the
+    // desktop, Start or Perch is in front) the topmost app window there. The desktop with no
+    // window up is covered by nothing.
+    let mut tops = if fg_app { vec![fg] } else { Vec::new() };
+    tops.extend(app_windows().into_iter().filter(|w| unsafe { !IsIconic(*w).as_bool() } && !crate::dock::apps::on_other_desktop(*w)));
     for b in &mut bars.wins {
         let fs = crate::sys::fullscreen_on(b.mon, HWND::default());
-        // Maximized, or sized over the whole display (some apps' full screen keeps its frame).
-        let fills = fg_rect.zip(monitor_rect(b.mon)).is_some_and(|(w, m)| w.left <= m.left && w.top <= m.top && w.right >= m.right && w.bottom >= m.bottom);
-        let covered = fg_mon == b.mon && (zoomed || fills) && fg_app;
+        let top = tops.iter().copied().find(|w| unsafe { MonitorFromWindow(*w, MONITOR_DEFAULTTONEAREST) } == b.mon);
+        let covered = top.is_some_and(covers);
         if fs != b.fullscreen {
             b.fullscreen = fs;
             place(b, &cfg, HMONITOR::default());
@@ -488,6 +510,22 @@ fn front_changed(a: &mut App) {
         let want = wants_shown(&cfg, b);
         reveal(b, want, anim);
     }
+}
+
+fn class_of(h: HWND) -> String {
+    let mut c = [0u16; 64];
+    let n = unsafe { GetClassNameW(h, &mut c) } as usize;
+    String::from_utf16_lossy(&c[..n])
+}
+
+/// Window `w` is maximized, or sized over its whole display (some apps' full screen keeps its
+/// frame): it covers the bar's strip.
+fn covers(w: HWND) -> bool {
+    if unsafe { IsZoomed(w) }.as_bool() {
+        return true;
+    }
+    let mut r = RECT::default();
+    unsafe { GetWindowRect(w, &mut r) }.is_ok() && monitor_rect(unsafe { MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST) }).is_some_and(|m| r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom)
 }
 
 /// What the menu bar calls the app that owns `h`: its Start menu name, else its program's.
@@ -993,6 +1031,13 @@ fn below(b: &Bar, r: [f32; 4]) -> POINT {
 fn on_msg(a: &mut App, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
     match msg {
         WM_MB_FRONT => {
+            front_changed(a);
+            return Some(LRESULT(0));
+        }
+        WM_TIMER if wp.0 == T_FRONT => {
+            unsafe {
+                let _ = KillTimer(Some(hwnd), T_FRONT);
+            }
             front_changed(a);
             return Some(LRESULT(0));
         }
