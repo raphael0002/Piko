@@ -371,8 +371,10 @@ fn unreserve(b: &Bar) {
 }
 
 fn wants_shown(cfg: &MenuBarCfg, b: &Bar) -> bool {
+    // Full screen (a video, a game, a presentation) keeps the whole display: no bar, not even at
+    // the edge.
     if b.fullscreen {
-        return b.peek;
+        return false;
     }
     match cfg.hide {
         1 => !b.covered || b.peek,
@@ -453,7 +455,9 @@ fn front_changed(a: &mut App) {
             bars.move_hook = hook(EVENT_OBJECT_LOCATIONCHANGE, pid, tid).map(|h| (h, tid));
         }
     }
-    if let Some(name) = app_name(fg, names) {
+    let fg_name = app_name(fg, names);
+    let fg_app = fg_name.is_some();
+    if let Some(name) = fg_name {
         bars.front = (fg.0 as isize, name);
     } else {
         // Nothing nameable in front (a helper window, a flyout): the previous app keeps the bar
@@ -469,9 +473,13 @@ fn front_changed(a: &mut App) {
     scan_tray(bars, &cfg);
     let fg_mon = unsafe { MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) };
     let zoomed = unsafe { IsZoomed(fg) }.as_bool();
+    let mut fg_rect = RECT::default();
+    let fg_rect = unsafe { GetWindowRect(fg, &mut fg_rect) }.is_ok().then_some(fg_rect);
     for b in &mut bars.wins {
         let fs = crate::sys::fullscreen_on(b.mon, HWND::default());
-        let covered = fg_mon == b.mon && zoomed;
+        // Maximized, or sized over the whole display (some apps' full screen keeps its frame).
+        let fills = fg_rect.zip(monitor_rect(b.mon)).is_some_and(|(w, m)| w.left <= m.left && w.top <= m.top && w.right >= m.right && w.bottom >= m.bottom);
+        let covered = fg_mon == b.mon && (zoomed || fills) && fg_app;
         if fs != b.fullscreen {
             b.fullscreen = fs;
             place(b, &cfg, HMONITOR::default());
@@ -704,6 +712,29 @@ fn look(look: u8, dark: bool, transparency: bool, high_contrast: bool) -> (f32, 
             (glass, [r * 0.8, g * 0.8, b * 0.8, see(0.62)], ink, line)
         }
         _ => (glass, hex(0x1C1C1E, see(0.4)), white.0, white.1),
+    }
+}
+
+/// The look of the bar's menus and panels, from the bar's: the same glass, light or dark or in
+/// the accent, but denser so text reads on it; solid black for Black. Clear has no glass to
+/// match, so they are dark glass.
+pub fn dropdown_look(a: &App) -> crate::menu::Look {
+    use crate::menu::Look;
+    if a.high_contrast {
+        return Look { tint: hex(0x000000, 1.0), ink: [1.0, 1.0, 1.0], light: false };
+    }
+    let see = |x: f32| if a.transparency { x } else { 1.0 };
+    let dark_ink = [0.07, 0.07, 0.08];
+    let look = a.store.menubar.look;
+    match if look == 0 { if a.dark { 3 } else { 4 } } else { look } {
+        1 => Look { tint: hex(0x000000, 0.96), ink: [1.0, 1.0, 1.0], light: false },
+        4 => Look { tint: hex(0xF3F3F5, see(0.62)), ink: dark_ink, light: true },
+        5 => {
+            let [r, g, b] = crate::dock::theme::accent();
+            let light = 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.6;
+            Look { tint: [r * 0.7, g * 0.7, b * 0.7, see(0.72)], ink: if light { dark_ink } else { [1.0, 1.0, 1.0] }, light }
+        }
+        _ => Look { tint: [0.10, 0.10, 0.11, see(0.42)], ..Look::DARK },
     }
 }
 
@@ -1012,15 +1043,18 @@ fn on_msg(a: &mut App, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<L
         WM_MB_EDGE => {
             if !b.peek {
                 b.peek = true;
-                reveal(b, true, anim);
+                let want = wants_shown(&cfg, b); // not over a full-screen app
+                reveal(b, want, anim);
             }
+            // Checked until the pointer is gone, whether or not it ever reached the bar (it can
+            // leave during the slide, or an app holds the mouse): it never stays up for good.
+            unsafe { SetTimer(Some(hwnd), T_HIDE, HIDE_MS, None) };
         }
         WM_MOUSEMOVE => {
             if !b.tracking {
                 let mut t = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
                 unsafe {
                     let _ = TrackMouseEvent(&mut t);
-                    let _ = KillTimer(Some(hwnd), T_HIDE);
                 }
                 b.tracking = true;
             }
@@ -1040,12 +1074,13 @@ fn on_msg(a: &mut App, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<L
             }
         }
         WM_TIMER if wp.0 == T_HIDE => {
-            unsafe {
-                let _ = KillTimer(Some(hwnd), T_HIDE);
-            }
+            // Repeats while the pointer is on the bar or something of it is open.
             let mut p = POINT::default();
             let over = unsafe { GetCursorPos(&mut p).is_ok() && WindowFromPoint(p) == hwnd };
             if !over && !crate::menu::is_open() && !crate::mbpanel::is_open() && !crate::tray::menu_active() {
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), T_HIDE);
+                }
                 b.peek = false;
                 let want = wants_shown(&cfg, b);
                 reveal(b, want, anim);
@@ -1160,6 +1195,7 @@ struct Ctx {
     displays: usize,
     /// The apps using the microphone and the camera.
     privacy: (Option<String>, Option<String>),
+    look: crate::menu::Look,
 }
 
 const M_EXPLORER: u32 = 10;
@@ -1348,10 +1384,12 @@ fn run_job() {
         let (battery, volume, hkl) = (a.battery, ((a.volume * 100.0).round() as u8, a.muted), a.hkl);
         let net = a.net.as_ref().map(|n| (n.online, n.wifi, n.name.clone()));
         let privacy = (a.privacy.mic.clone(), a.privacy.cam.clone());
+        let look = dropdown_look(a);
         let bars = a.menubar.as_mut()?;
         let (hwnd, item, at) = bars.job.take()?;
         let front = HWND(bars.front.0 as *mut _);
         Some(Ctx {
+            look,
             hwnd,
             item,
             at,
@@ -1370,7 +1408,7 @@ fn run_job() {
         })
     });
     let Some(Some(c)) = ctx else { return };
-    let chosen = crate::menu::show_at(c.hwnd, menu_for(&c), c.at);
+    let chosen = crate::menu::with_look(c.look, || crate::menu::show_at(c.hwnd, menu_for(&c), c.at));
     crate::with_app_pub(|a| {
         if let Some(b) = bar_mut(a, c.hwnd) {
             b.open = None;

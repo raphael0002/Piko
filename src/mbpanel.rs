@@ -76,9 +76,19 @@ const TRAY_MAX: usize = 9;
 const WHEEL_STEP: f32 = 56.0;
 const CARD: f32 = 66.0;
 const BLUE: Rgba = hex(0x0A84FF, 1.0);
-const WHITE: Rgba = hex(0xFFFFFF, 0.96);
-const DIM: Rgba = hex(0xFFFFFF, 0.62);
-const FAINT: Rgba = hex(0xFFFFFF, 0.4);
+/// White on the blue (a switch that is on, the joined network): whatever the look.
+const ON_BLUE: Rgba = hex(0xFFFFFF, 1.0);
+
+thread_local! {
+    /// The panel's ink for this frame (the menu bar's look).
+    static INK: std::cell::Cell<[f32; 3]> = const { std::cell::Cell::new([1.0, 1.0, 1.0]) };
+}
+
+/// The ink at alpha `a`: text at 0.96, secondary 0.62, faint 0.4; washes far lower.
+fn fg(a: f32) -> Rgba {
+    let c = INK.with(|i| i.get());
+    [c[0], c[1], c[2], a]
+}
 const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 /// Redraws the music panel's progress while it plays.
 const T_TICK: usize = 1;
@@ -110,6 +120,8 @@ struct Panel {
     /// The list's scroll (DIPs), eased, and how far it can go (from the last frame).
     scroll: Spring,
     scroll_max: f32,
+    /// The look last applied to the window's acrylic.
+    look: Option<crate::menu::Look>,
     /// A background app right-clicked: its menu opens once the App is free (row top, screen px).
     pending: Option<(usize, i32)>,
     tray_icons: HashMap<String, Image>,
@@ -186,6 +198,8 @@ fn refresh(a: &mut App, kind: Kind) {
         Kind::Control => {
             crate::quick::read_radios();
             a.mic_muted = crate::quick::mic_muted();
+            // Changed in Settings meanwhile, or never read yet.
+            a.dark = crate::quick::dark_mode();
             if let Some(b) = crate::quick::read_brightness() {
                 a.brightness = b as f32 / 100.0;
             }
@@ -289,6 +303,7 @@ fn open(kind: Kind, anchor: RECT) {
                 hits: Vec::new(),
                 scroll: Spring::new(0.0, 0.05),
                 scroll_max: 0.0,
+                look: None,
                 pending: None,
                 tray_icons: HashMap::new(),
                 cal_off: 0,
@@ -557,7 +572,7 @@ impl Dc<'_> {
         if self.scroll_max > 0.0 {
             let bh = (vh * vh / total).max(24.0);
             let by = y + (vh - bh) * off / self.scroll_max;
-            self.g.fill_rrect(W - 6.0, by, 3.0, bh, 1.5, hex(0xFFFFFF, 0.25));
+            self.g.fill_rrect(W - 6.0, by, 3.0, bh, 1.5, fg(0.25));
         }
         y + vh
     }
@@ -578,16 +593,16 @@ impl Dc<'_> {
     fn row_bg(&self, h: Hit, y: f32, rh: f32) {
         let l = self.lit(h);
         if l > 0.01 {
-            self.g.fill_rrect(PAD - 6.0, y, W - (PAD - 6.0) * 2.0, rh, 8.0, hex(0xFFFFFF, 0.1 * l));
+            self.g.fill_rrect(PAD - 6.0, y, W - (PAD - 6.0) * 2.0, rh, 8.0, fg(0.1 * l));
         }
     }
     fn sep(&self, y: f32) {
-        self.g.fill_rect(PAD, y, W - PAD * 2.0, 1.0, hex(0xFFFFFF, 0.1));
+        self.g.fill_rect(PAD, y, W - PAD * 2.0, 1.0, fg(0.1));
     }
     fn switch(&mut self, h: Hit, x: f32, cy: f32, on: Option<bool>) {
         let (sw, sh) = (34.0, 20.0);
         let on_ = on.unwrap_or(false);
-        let track = if on.is_none() { hex(0xFFFFFF, 0.08) } else if on_ { BLUE } else { hex(0xFFFFFF, 0.2 + 0.06 * self.lit(h)) };
+        let track = if on.is_none() { fg(0.08) } else if on_ { BLUE } else { fg(0.2 + 0.06 * self.lit(h)) };
         self.g.fill_rrect(x, cy - sh / 2.0, sw, sh, sh / 2.0, track);
         let kx = if on_ { x + sw - sh / 2.0 } else { x + sh / 2.0 };
         self.g.circle(kx, cy, sh / 2.0 - 2.0, hex(0xFFFFFF, if on.is_none() { 0.4 } else { 1.0 }));
@@ -598,7 +613,7 @@ impl Dc<'_> {
     /// A plain clickable line ("Wi-Fi Settings…").
     fn link(&mut self, h: Hit, label: &str, y: f32) -> f32 {
         self.row_bg(h, y, 28.0);
-        self.g.text(label, PAD + 4.0, y, W - PAD * 2.0 - 8.0, 28.0, 13.0, MEDIUM, Align::Left, WHITE);
+        self.g.text(label, PAD + 4.0, y, W - PAD * 2.0 - 8.0, 28.0, 13.0, MEDIUM, Align::Left, fg(0.96));
         self.hit(h, [PAD - 6.0, y, W - (PAD - 6.0) * 2.0, 28.0]);
         y + 28.0
     }
@@ -607,13 +622,13 @@ impl Dc<'_> {
         if back {
             let l = self.lit(Hit::Back);
             if l > 0.01 {
-                self.g.circle(PAD + 10.0, y + 16.0, 13.0, hex(0xFFFFFF, 0.12 * l));
+                self.g.circle(PAD + 10.0, y + 16.0, 13.0, fg(0.12 * l));
             }
-            self.g.icon(ic::BACK, PAD + 10.0, y + 16.0, 11.0, WHITE);
+            self.g.icon(ic::BACK, PAD + 10.0, y + 16.0, 11.0, fg(0.96));
             self.hit(Hit::Back, [PAD - 4.0, y + 2.0, 28.0, 28.0]);
             tx = PAD + 28.0;
         }
-        self.g.text(title, tx, y, 200.0, 32.0, 15.0, BOLD, Align::Left, WHITE);
+        self.g.text(title, tx, y, 200.0, 32.0, 15.0, BOLD, Align::Left, fg(0.96));
     }
 }
 
@@ -621,6 +636,13 @@ impl Dc<'_> {
 fn draw(a: &App, p: &mut Panel) -> f32 {
     if !p.gfx.begin(p.scale) {
         return p.h;
+    }
+    // The menu bar's look: its material and ink.
+    let look = crate::menubar::dropdown_look(a);
+    INK.with(|i| i.set(look.ink));
+    if p.look != Some(look) {
+        look.apply(p.hwnd);
+        p.look = Some(look);
     }
     let ap = p.appear.value.clamp(0.0, 1.0);
     p.gfx.alpha.set(ap * p.fade.value.clamp(0.25, 1.0));
@@ -640,9 +662,9 @@ fn draw(a: &App, p: &mut Panel) -> f32 {
         })
         .and_then(|g| windows::core::Interface::cast::<windows::Win32::Graphics::Direct2D::ID2D1Geometry>(&g).ok())
     {
-        let _ = p.gfx.set_shape(&geo, [0.10, 0.10, 0.11, 0.42], 0.0);
+        let _ = p.gfx.set_shape(&geo, look.tint, 0.0);
     }
-    p.gfx.stroke_rrect(0.5, 0.5, W - 1.0, ph - 1.0, 8.0, 1.0, hex(0xFFFFFF, 0.09));
+    p.gfx.stroke_rrect(0.5, 0.5, W - 1.0, ph - 1.0, 8.0, 1.0, fg(0.09));
     let mut icons = std::mem::take(&mut p.icons);
     let mut tray_icons = std::mem::take(&mut p.tray_icons);
     let mut dc = Dc { g: &p.gfx, hits: Vec::new(), hot: p.hot, hover: p.hover.value.clamp(0.0, 1.0), press: p.press, scroll: p.scroll.value, scroll_max: 0.0 };
@@ -709,19 +731,19 @@ fn control(a: &App, dc: &mut Dc) -> f32 {
     };
     for (i, (title, sub, glyph, on, q, view)) in [("Wi-Fi", wifi_sub, ic::WIFI, a.radios.wifi, 0u8, Kind::Wifi), ("Bluetooth", bt_sub, ic::BLUETOOTH, bt_on, 1, Kind::Bluetooth)].into_iter().enumerate() {
         let x = PAD + i as f32 * (tw + 8.0);
-        g.fill_rrect(x, y, tw, th, 12.0, hex(0xFFFFFF, 0.07 + 0.05 * dc.lit(Hit::View(view))));
+        g.fill_rrect(x, y, tw, th, 12.0, fg(0.07 + 0.05 * dc.lit(Hit::View(view))));
         let (cx, cy) = (x + 25.0, y + th / 2.0);
         let active = on == Some(true);
         let lit = dc.lit(Hit::Quick(q));
-        g.circle(cx, cy, 15.0, if on.is_none() { hex(0xFFFFFF, 0.06) } else if active { BLUE } else { hex(0xFFFFFF, 0.14 + 0.08 * lit) });
-        g.icon(glyph, cx, cy, 13.0, if on.is_none() { FAINT } else { WHITE });
+        g.circle(cx, cy, 15.0, if on.is_none() { fg(0.06) } else if active { BLUE } else { fg(0.14 + 0.08 * lit) });
+        g.icon(glyph, cx, cy, 13.0, if on.is_none() { fg(0.4) } else if active { ON_BLUE } else { fg(0.96) });
         if on.is_some() {
             dc.hit(Hit::Quick(q), [cx - 17.0, cy - 17.0, 34.0, 34.0]);
         }
         let tx = cx + 23.0;
-        g.text(title, tx, cy - 17.0, x + tw - tx - 18.0, 17.0, 12.5, SEMIBOLD, Align::Left, WHITE);
-        g.text(&sub, tx, cy + 1.0, x + tw - tx - 18.0, 15.0, 11.0, MEDIUM, Align::Left, DIM);
-        g.icon(ic::FORWARD, x + tw - 12.0, cy, 9.0, FAINT);
+        g.text(title, tx, cy - 17.0, x + tw - tx - 18.0, 17.0, 12.5, SEMIBOLD, Align::Left, fg(0.96));
+        g.text(&sub, tx, cy + 1.0, x + tw - tx - 18.0, 15.0, 11.0, MEDIUM, Align::Left, fg(0.62));
+        g.icon(ic::FORWARD, x + tw - 12.0, cy, 9.0, fg(0.4));
         dc.hit(Hit::View(view), [tx - 4.0, y, x + tw - tx + 4.0, th]);
     }
     y += th + 8.0;
@@ -733,10 +755,10 @@ fn control(a: &App, dc: &mut Dc) -> f32 {
     for (i, (q, glyph, label, on)) in tiles.into_iter().enumerate() {
         let x = PAD + i as f32 * (sw + 8.0);
         let l = dc.lit(Hit::Quick(q));
-        g.fill_rrect(x, y, sw, sh, 12.0, hex(0xFFFFFF, 0.07 + 0.05 * l));
-        g.circle(x + sw / 2.0, y + 23.0, 14.0, if on { BLUE } else { hex(0xFFFFFF, 0.12) });
-        g.icon(glyph, x + sw / 2.0, y + 23.0, 12.0, WHITE);
-        g.text(label, x + 2.0, y + 41.0, sw - 4.0, 18.0, 10.5, MEDIUM, Align::Center, if on { WHITE } else { DIM });
+        g.fill_rrect(x, y, sw, sh, 12.0, fg(0.07 + 0.05 * l));
+        g.circle(x + sw / 2.0, y + 23.0, 14.0, if on { BLUE } else { fg(0.12) });
+        g.icon(glyph, x + sw / 2.0, y + 23.0, 12.0, if on { ON_BLUE } else { fg(0.96) });
+        g.text(label, x + 2.0, y + 41.0, sw - 4.0, 18.0, 10.5, MEDIUM, Align::Center, if on { fg(0.96) } else { fg(0.62) });
         dc.hit(Hit::Quick(q), [x, y, sw, sh]);
     }
     y += sh + 8.0;
@@ -744,15 +766,17 @@ fn control(a: &App, dc: &mut Dc) -> f32 {
     let vol = a.volume_level();
     for (k, title, v) in [(0u8, "Display", a.brightness), (1, "Sound", vol)] {
         let bh = 76.0;
-        g.fill_rrect(PAD, y, W - PAD * 2.0, bh, 14.0, hex(0xFFFFFF, 0.07));
-        g.text(title, PAD + 14.0, y + 8.0, 140.0, 20.0, 12.5, SEMIBOLD, Align::Left, WHITE);
-        g.text(&format!("{}%", (v.clamp(0.0, 1.0) * 100.0).round()), W - PAD - 74.0, y + 8.0, 60.0, 20.0, 12.0, MEDIUM, Align::Right, DIM);
+        g.fill_rrect(PAD, y, W - PAD * 2.0, bh, 14.0, fg(0.07));
+        g.text(title, PAD + 14.0, y + 8.0, 140.0, 20.0, 12.5, SEMIBOLD, Align::Left, fg(0.96));
+        g.text(&format!("{}%", (v.clamp(0.0, 1.0) * 100.0).round()), W - PAD - 74.0, y + 8.0, 60.0, 20.0, 12.0, MEDIUM, Align::Right, fg(0.62));
         let (sx, sy, sw_, sh_) = (PAD + 12.0, y + 36.0, W - PAD * 2.0 - 24.0, 30.0);
         let l = dc.lit(Hit::Slider(k));
-        g.fill_rrect(sx, sy, sw_, sh_, sh_ / 2.0, hex(0xFFFFFF, 0.13 + 0.04 * l));
+        g.fill_rrect(sx, sy, sw_, sh_, sh_ / 2.0, fg(0.13 + 0.04 * l));
         let filled = (sw_ * v.clamp(0.0, 1.0)).max(sh_);
         g.fill_rrect(sx, sy, filled, sh_, sh_ / 2.0, hex(0xF5F5FA, 0.96));
         // A soft edge where the fill ends, like a knob.
+        // A faint ring sets it off a white fill on light glass.
+        g.circle(sx + filled - sh_ / 2.0, sy + sh_ / 2.0, sh_ / 2.0 - 2.0, fg(0.12));
         g.circle(sx + filled - sh_ / 2.0, sy + sh_ / 2.0, sh_ / 2.0 - 3.0, hex(0xFFFFFF, 1.0));
         let glyph = if k == 0 { ic::SUN } else if a.muted || vol < 0.01 { ic::MUTE } else if vol < 0.34 { ic::VOL_1 } else if vol < 0.67 { ic::VOL_2 } else { ic::VOL_3 };
         g.icon(glyph, sx + 15.0, sy + sh_ / 2.0, 13.0, hex(0x15151D, 0.78));
@@ -775,15 +799,15 @@ fn wifi(a: &App, p: &Panel, dc: &mut Dc) -> f32 {
     dc.sep(y);
     y += 6.0;
     if a.radios.wifi == Some(false) {
-        g.text("Wi-Fi is off", PAD + 4.0, y, W - PAD * 2.0, 30.0, 12.5, MEDIUM, Align::Left, FAINT);
+        g.text("Wi-Fi is off", PAD + 4.0, y, W - PAD * 2.0, 30.0, 12.5, MEDIUM, Align::Left, fg(0.4));
         y += 30.0;
     } else {
-        g.text("Networks", PAD + 4.0, y, 140.0, 22.0, 11.5, SEMIBOLD, Align::Left, FAINT);
+        g.text("Networks", PAD + 4.0, y, 140.0, 22.0, 11.5, SEMIBOLD, Align::Left, fg(0.4));
         if a.wifi_busy {
-            g.text("Looking…", W - PAD - 120.0, y, 116.0, 22.0, 11.0, MEDIUM, Align::Right, FAINT);
+            g.text("Looking…", W - PAD - 120.0, y, 116.0, 22.0, 11.0, MEDIUM, Align::Right, fg(0.4));
         } else {
             let l = dc.lit(Hit::Rescan);
-            g.icon(ic::REFRESH, W - PAD - 10.0, y + 11.0, 10.0, if l > 0.5 { WHITE } else { FAINT });
+            g.icon(ic::REFRESH, W - PAD - 10.0, y + 11.0, 10.0, if l > 0.5 { fg(0.96) } else { fg(0.4) });
             dc.hit(Hit::Rescan, [W - PAD - 24.0, y, 26.0, 22.0]);
         }
         y += 22.0;
@@ -793,11 +817,11 @@ fn wifi(a: &App, p: &Panel, dc: &mut Dc) -> f32 {
                     let n = &list[i];
                     let g = dc.g;
                     dc.row_bg(Hit::Net(i), ry, ROW);
-                    g.icon(wifi_glyph(n.bars), PAD + 14.0, ry + ROW / 2.0, 13.0, if n.connected { BLUE } else { WHITE });
+                    g.icon(wifi_glyph(n.bars), PAD + 14.0, ry + ROW / 2.0, 13.0, if n.connected { BLUE } else { fg(0.96) });
                     let right = if n.secure { 40.0 } else { 22.0 };
-                    g.text(&n.ssid, PAD + 34.0, ry, W - PAD * 2.0 - 34.0 - right, ROW, 13.0, if n.connected { SEMIBOLD } else { MEDIUM }, Align::Left, WHITE);
+                    g.text(&n.ssid, PAD + 34.0, ry, W - PAD * 2.0 - 34.0 - right, ROW, 13.0, if n.connected { SEMIBOLD } else { MEDIUM }, Align::Left, fg(0.96));
                     if n.secure {
-                        g.icon(ic::LOCK, W - PAD - 30.0, ry + ROW / 2.0, 10.0, FAINT);
+                        g.icon(ic::LOCK, W - PAD - 30.0, ry + ROW / 2.0, 10.0, fg(0.4));
                     }
                     if n.connected {
                         g.icon(ic::CHECK, W - PAD - 12.0, ry + ROW / 2.0, 10.0, BLUE);
@@ -807,37 +831,37 @@ fn wifi(a: &App, p: &Panel, dc: &mut Dc) -> f32 {
             }
             // Still looking (the adapter can take a moment): say so rather than the error.
             Some(Err(_)) if a.wifi_busy => {
-                g.text("Looking for networks…", PAD + 4.0, y, W - PAD * 2.0, 30.0, 12.0, MEDIUM, Align::Left, FAINT);
+                g.text("Looking for networks…", PAD + 4.0, y, W - PAD * 2.0, 30.0, 12.0, MEDIUM, Align::Left, fg(0.4));
                 y += 30.0;
             }
             Some(Err(e)) => {
-                g.text(e, PAD + 4.0, y, W - PAD * 2.0 - 8.0, 30.0, 12.0, MEDIUM, Align::Left, FAINT);
+                g.text(e, PAD + 4.0, y, W - PAD * 2.0 - 8.0, 30.0, 12.0, MEDIUM, Align::Left, fg(0.4));
                 y += 30.0;
             }
             _ => {
-                g.text(if a.wifi_busy { "Looking for networks…" } else { "No networks found" }, PAD + 4.0, y, W - PAD * 2.0, 30.0, 12.0, MEDIUM, Align::Left, FAINT);
+                g.text(if a.wifi_busy { "Looking for networks…" } else { "No networks found" }, PAD + 4.0, y, W - PAD * 2.0, 30.0, 12.0, MEDIUM, Align::Left, fg(0.4));
                 y += 30.0;
             }
         }
         if let Some((ssid, typed)) = &p.pw {
             y += 4.0;
-            g.text(&format!("Password for {ssid}"), PAD + 4.0, y, W - PAD * 2.0, 20.0, 11.5, SEMIBOLD, Align::Left, DIM);
+            g.text(&format!("Password for {ssid}"), PAD + 4.0, y, W - PAD * 2.0, 20.0, 11.5, SEMIBOLD, Align::Left, fg(0.62));
             y += 22.0;
             let fw = W - PAD * 2.0 - 70.0;
-            g.fill_rrect(PAD, y, fw, 30.0, 8.0, hex(0xFFFFFF, 0.08));
+            g.fill_rrect(PAD, y, fw, 30.0, 8.0, fg(0.08));
             g.stroke_rrect(PAD + 0.5, y + 0.5, fw - 1.0, 29.0, 8.0, 1.0, [BLUE[0], BLUE[1], BLUE[2], 0.8]);
             let dots: String = "•".repeat(typed.chars().count());
             let shown = if dots.is_empty() { 0.0 } else { g.measure(&dots, 13.0, MEDIUM) };
-            g.text(&dots, PAD + 10.0, y, fw - 20.0, 30.0, 13.0, MEDIUM, Align::Left, WHITE);
+            g.text(&dots, PAD + 10.0, y, fw - 20.0, 30.0, 13.0, MEDIUM, Align::Left, fg(0.96));
             g.fill_rect(PAD + 10.0 + shown.min(fw - 20.0) + 1.0, y + 8.0, 1.5, 14.0, BLUE);
             dc.hit(Hit::PwField, [PAD, y, fw, 30.0]);
             let bx = PAD + fw + 8.0;
             g.fill_rrect(bx, y, 62.0, 30.0, 8.0, hex(0x0A84FF, 0.85 + 0.15 * dc.lit(Hit::PwJoin)));
-            g.text("Join", bx, y, 62.0, 30.0, 12.5, SEMIBOLD, Align::Center, WHITE);
+            g.text("Join", bx, y, 62.0, 30.0, 12.5, SEMIBOLD, Align::Center, ON_BLUE);
             dc.hit(Hit::PwJoin, [bx, y, 62.0, 30.0]);
             y += 36.0;
         } else if let Some(note) = &a.wifi_note {
-            g.text(note, PAD + 4.0, y, W - PAD * 2.0, 24.0, 11.5, MEDIUM, Align::Left, DIM);
+            g.text(note, PAD + 4.0, y, W - PAD * 2.0, 24.0, 11.5, MEDIUM, Align::Left, fg(0.62));
             y += 24.0;
         }
     }
@@ -857,31 +881,31 @@ fn bluetooth(a: &App, p: &Panel, dc: &mut Dc) -> f32 {
     dc.sep(y);
     y += 6.0;
     if a.radios.bluetooth == Some(false) {
-        g.text("Bluetooth is off", PAD + 4.0, y, W - PAD * 2.0, 30.0, 12.5, MEDIUM, Align::Left, FAINT);
+        g.text("Bluetooth is off", PAD + 4.0, y, W - PAD * 2.0, 30.0, 12.5, MEDIUM, Align::Left, fg(0.4));
         y += 30.0;
     } else {
-        g.text("Devices", PAD + 4.0, y, 140.0, 22.0, 11.5, SEMIBOLD, Align::Left, FAINT);
+        g.text("Devices", PAD + 4.0, y, 140.0, 22.0, 11.5, SEMIBOLD, Align::Left, fg(0.4));
         if a.bt_busy {
-            g.text("Looking…", W - PAD - 120.0, y, 116.0, 22.0, 11.0, MEDIUM, Align::Right, FAINT);
+            g.text("Looking…", W - PAD - 120.0, y, 116.0, 22.0, 11.0, MEDIUM, Align::Right, fg(0.4));
         }
         y += 22.0;
         if a.bt.is_empty() {
-            g.text(if a.bt_busy { "Looking for devices…" } else { "No devices" }, PAD + 4.0, y, W - PAD * 2.0, 30.0, 12.0, MEDIUM, Align::Left, FAINT);
+            g.text(if a.bt_busy { "Looking for devices…" } else { "No devices" }, PAD + 4.0, y, W - PAD * 2.0, 30.0, 12.0, MEDIUM, Align::Left, fg(0.4));
             y += 30.0;
         }
         y = dc.list(y, a.bt.len(), ROW, LIST_MAX, |dc, i, ry| {
             let d = &a.bt[i];
             let g = dc.g;
             dc.row_bg(Hit::Dev(i), ry, ROW);
-            g.circle(PAD + 14.0, ry + ROW / 2.0, 12.0, if d.connected { BLUE } else { hex(0xFFFFFF, 0.12) });
-            g.icon(ic::BLUETOOTH, PAD + 14.0, ry + ROW / 2.0, 11.0, WHITE);
-            g.text(&d.name, PAD + 34.0, ry, W - PAD * 2.0 - 110.0, ROW, 13.0, MEDIUM, Align::Left, WHITE);
+            g.circle(PAD + 14.0, ry + ROW / 2.0, 12.0, if d.connected { BLUE } else { fg(0.12) });
+            g.icon(ic::BLUETOOTH, PAD + 14.0, ry + ROW / 2.0, 11.0, if d.connected { ON_BLUE } else { fg(0.96) });
+            g.text(&d.name, PAD + 34.0, ry, W - PAD * 2.0 - 110.0, ROW, 13.0, MEDIUM, Align::Left, fg(0.96));
             let state = if d.connected { "Connected" } else if d.paired { "Paired" } else { "Pair" };
-            g.text(state, W - PAD - 84.0, ry, 80.0, ROW, 11.5, MEDIUM, Align::Right, if d.paired || d.connected { FAINT } else { BLUE });
+            g.text(state, W - PAD - 84.0, ry, 80.0, ROW, 11.5, MEDIUM, Align::Right, if d.paired || d.connected { fg(0.4) } else { BLUE });
             dc.hit(Hit::Dev(i), [PAD - 6.0, ry, W - (PAD - 6.0) * 2.0, ROW]);
         });
         if let Some(note) = &a.bt_note {
-            g.text(note, PAD + 4.0, y, W - PAD * 2.0, 24.0, 11.5, MEDIUM, Align::Left, DIM);
+            g.text(note, PAD + 4.0, y, W - PAD * 2.0, 24.0, 11.5, MEDIUM, Align::Left, fg(0.62));
             y += 24.0;
         }
     }
@@ -912,14 +936,14 @@ fn notes(a: &App, icons: &mut HashMap<u32, Image>, dc: &mut Dc) -> f32 {
     dc.header("Notifications", false, y);
     if !list.is_empty() {
         let l = dc.lit(Hit::ClearNotes);
-        g.fill_rrect(W - PAD - 74.0, y + 5.0, 74.0, 22.0, 11.0, hex(0xFFFFFF, 0.1 + 0.08 * l));
-        g.text("Clear all", W - PAD - 74.0, y + 5.0, 74.0, 22.0, 11.5, SEMIBOLD, Align::Center, WHITE);
+        g.fill_rrect(W - PAD - 74.0, y + 5.0, 74.0, 22.0, 11.0, fg(0.1 + 0.08 * l));
+        g.text("Clear all", W - PAD - 74.0, y + 5.0, 74.0, 22.0, 11.5, SEMIBOLD, Align::Center, fg(0.96));
         dc.hit(Hit::ClearNotes, [W - PAD - 74.0, y + 5.0, 74.0, 22.0]);
     }
     y += 38.0;
     if list.is_empty() {
-        g.icon(ic::BELL, W / 2.0, y + 26.0, 22.0, FAINT);
-        g.text("No new notifications", PAD, y + 44.0, W - PAD * 2.0, 22.0, 12.5, MEDIUM, Align::Center, FAINT);
+        g.icon(ic::BELL, W / 2.0, y + 26.0, 22.0, fg(0.4));
+        g.text("No new notifications", PAD, y + 44.0, W - PAD * 2.0, 22.0, 12.5, MEDIUM, Align::Center, fg(0.4));
         y += 78.0;
     } else {
         let now = now_ms();
@@ -928,28 +952,28 @@ fn notes(a: &App, icons: &mut HashMap<u32, Image>, dc: &mut Dc) -> f32 {
             let n = list[i];
             let g = dc.g;
             let l = dc.lit(Hit::Note(n.id));
-            g.fill_rrect(PAD, y, W - PAD * 2.0, CARD - 6.0, 12.0, hex(0xFFFFFF, 0.07 + 0.05 * l));
+            g.fill_rrect(PAD, y, W - PAD * 2.0, CARD - 6.0, 12.0, fg(0.07 + 0.05 * l));
             let ix = PAD + 10.0;
             if let Some((w, h, px)) = &n.icon {
                 let img = icons.entry(n.id).or_insert_with(|| Image::new(*w, *h, px.clone()));
                 g.image(img, ix, y + 10.0, 22.0, 22.0, 5.0, 1.0);
             } else {
-                g.fill_rrect(ix, y + 10.0, 22.0, 22.0, 6.0, hex(0xFFFFFF, 0.14));
-                g.icon(ic::BELL, ix + 11.0, y + 21.0, 11.0, WHITE);
+                g.fill_rrect(ix, y + 10.0, 22.0, 22.0, 6.0, fg(0.14));
+                g.icon(ic::BELL, ix + 11.0, y + 21.0, 11.0, fg(0.96));
             }
             let tx = ix + 30.0;
             let tw = W - PAD - 10.0 - tx;
-            g.text(&n.app, tx, y + 6.0, tw - 60.0, 16.0, 10.5, SEMIBOLD, Align::Left, FAINT);
+            g.text(&n.app, tx, y + 6.0, tw - 60.0, 16.0, 10.5, SEMIBOLD, Align::Left, fg(0.4));
             // Hovering a card offers its close button where its time was.
             if matches!(dc.hot, Some(Hit::Note(id) | Hit::NoteClose(id)) if id == n.id) {
                 let cl = dc.lit(Hit::NoteClose(n.id));
-                g.circle(W - PAD - 16.0, y + 14.0, 9.0, hex(0xFFFFFF, 0.14 + 0.12 * cl));
-                g.icon(ic::CLOSE, W - PAD - 16.0, y + 14.0, 7.5, WHITE);
+                g.circle(W - PAD - 16.0, y + 14.0, 9.0, fg(0.14 + 0.12 * cl));
+                g.icon(ic::CLOSE, W - PAD - 16.0, y + 14.0, 7.5, fg(0.96));
             } else {
-                g.text(&ago(n.at_ms, now), tx, y + 6.0, tw, 16.0, 10.5, MEDIUM, Align::Right, FAINT);
+                g.text(&ago(n.at_ms, now), tx, y + 6.0, tw, 16.0, 10.5, MEDIUM, Align::Right, fg(0.4));
             }
-            g.text(&n.title, tx, y + 21.0, tw, 17.0, 12.5, SEMIBOLD, Align::Left, WHITE);
-            g.text(&n.body.replace(['\r', '\n'], " "), tx, y + 37.0, tw, 17.0, 11.5, MEDIUM, Align::Left, DIM);
+            g.text(&n.title, tx, y + 21.0, tw, 17.0, 12.5, SEMIBOLD, Align::Left, fg(0.96));
+            g.text(&n.body.replace(['\r', '\n'], " "), tx, y + 37.0, tw, 17.0, 11.5, MEDIUM, Align::Left, fg(0.62));
             // The close button first: it sits over the card.
             dc.hit(Hit::NoteClose(n.id), [W - PAD - 28.0, y + 3.0, 24.0, 22.0]);
             dc.hit(Hit::Note(n.id), [PAD, y, W - PAD * 2.0, CARD - 6.0]);
@@ -969,25 +993,25 @@ fn calendar(a: &App, p: &Panel, dc: &mut Dc) -> f32 {
     let (yr, mo, _) = crate::store::add_months(today.year as i64, today.month as i64, 1, p.cal_off);
     let mut y = PAD - 2.0;
     let title = if yr == today.year as i64 { MONTHS[(mo - 1) as usize].to_string() } else { format!("{} {yr}", MONTHS[(mo - 1) as usize]) };
-    g.text(&title, PAD + 4.0, y, 180.0, 32.0, 15.0, BOLD, Align::Left, WHITE);
+    g.text(&title, PAD + 4.0, y, 180.0, 32.0, 15.0, BOLD, Align::Left, fg(0.96));
     for (d, cx, glyph) in [(-1i8, W - PAD - 46.0, ic::BACK), (1, W - PAD - 14.0, ic::FORWARD)] {
         let l = dc.lit(Hit::Month(d));
         if l > 0.01 {
-            g.circle(cx, y + 16.0, 13.0, hex(0xFFFFFF, 0.12 * l));
+            g.circle(cx, y + 16.0, 13.0, fg(0.12 * l));
         }
-        g.icon(glyph, cx, y + 16.0, 10.0, WHITE);
+        g.icon(glyph, cx, y + 16.0, 10.0, fg(0.96));
         dc.hit(Hit::Month(d), [cx - 14.0, y + 2.0, 28.0, 28.0]);
     }
     if p.cal_off != 0 {
         let l = dc.lit(Hit::Month(0));
-        g.fill_rrect(W - PAD - 126.0, y + 6.0, 56.0, 20.0, 10.0, hex(0xFFFFFF, 0.1 + 0.08 * l));
-        g.text("Today", W - PAD - 126.0, y + 6.0, 56.0, 20.0, 11.0, SEMIBOLD, Align::Center, WHITE);
+        g.fill_rrect(W - PAD - 126.0, y + 6.0, 56.0, 20.0, 10.0, fg(0.1 + 0.08 * l));
+        g.text("Today", W - PAD - 126.0, y + 6.0, 56.0, 20.0, 11.0, SEMIBOLD, Align::Center, fg(0.96));
         dc.hit(Hit::Month(0), [W - PAD - 126.0, y + 6.0, 56.0, 20.0]);
     }
     y += 36.0;
     let cw = (W - PAD * 2.0) / 7.0;
     for (d, s) in ["M", "T", "W", "T", "F", "S", "S"].iter().enumerate() {
-        g.text(s, PAD + d as f32 * cw, y, cw, 16.0, 10.5, SEMIBOLD, Align::Center, FAINT);
+        g.text(s, PAD + d as f32 * cw, y, cw, 16.0, 10.5, SEMIBOLD, Align::Center, fg(0.4));
     }
     y += 20.0;
     let (lead, len) = crate::store::month_grid(yr, mo);
@@ -1006,15 +1030,15 @@ fn calendar(a: &App, p: &Panel, dc: &mut Dc) -> f32 {
         if is_today {
             g.circle(cx, cy, 13.0, BLUE);
         } else if n == sel {
-            g.circle(cx, cy, 13.0, hex(0xFFFFFF, 0.2));
+            g.circle(cx, cy, 13.0, fg(0.2));
         } else if l > 0.01 {
-            g.circle(cx, cy, 13.0, hex(0xFFFFFF, 0.1 * l));
+            g.circle(cx, cy, 13.0, fg(0.1 * l));
         }
-        let ink = if is_today || col < 5.0 { WHITE } else { DIM };
+        let ink = if is_today { ON_BLUE } else if col < 5.0 { fg(0.96) } else { fg(0.62) };
         g.text(&d.to_string(), cx - cw / 2.0, cy - 10.0, cw, 20.0, 12.5, if is_today { BOLD } else { MEDIUM }, Align::Center, ink);
         let key = crate::store::fmt_date(yr, mo, d);
         if a.events.iter().any(|e| local_at(e.start).key() == key) {
-            g.circle(cx, cy + 11.0, 1.8, if is_today { WHITE } else { DIM });
+            g.circle(cx, cy + 11.0, 1.8, if is_today { fg(0.96) } else { fg(0.62) });
         }
         dc.hit(Hit::Day(n), [cx - cw / 2.0, cy - ch / 2.0, cw, ch]);
     }
@@ -1025,20 +1049,20 @@ fn calendar(a: &App, p: &Panel, dc: &mut Dc) -> f32 {
     let day_ms = crate::store::local_midnight(now) + (sel - today_n) * DAY_MS;
     let dl = local_at(day_ms + 12 * 3_600_000);
     let label = if sel == today_n { "Today".to_string() } else if sel == today_n + 1 { "Tomorrow".to_string() } else { format!("{} {}", dl.day, MONTHS[(dl.month as usize + 11) % 12]) };
-    g.text(&label, PAD + 4.0, y, W - PAD * 2.0, 20.0, 12.5, SEMIBOLD, Align::Left, WHITE);
+    g.text(&label, PAD + 4.0, y, W - PAD * 2.0, 20.0, 12.5, SEMIBOLD, Align::Left, fg(0.96));
     y += 24.0;
     let key = dl.key();
     let mut evs: Vec<&crate::calendar::Event> = a.events.iter().filter(|e| local_at(e.start).key() == key).collect();
     evs.sort_by_key(|e| (!e.all_day, e.start));
     if evs.is_empty() {
-        g.text("No events", PAD + 4.0, y, W - PAD * 2.0, 22.0, 12.0, MEDIUM, Align::Left, FAINT);
+        g.text("No events", PAD + 4.0, y, W - PAD * 2.0, 22.0, 12.0, MEDIUM, Align::Left, fg(0.4));
         y += 24.0;
     }
     for e in evs.iter().take(5) {
         g.fill_rrect(PAD + 4.0, y + 4.0, 3.0, 22.0, 1.5, BLUE);
         let when = if e.all_day { "All day".to_string() } else { format!("{}–{}", local_at(e.start).hhmm(), local_at(e.end).hhmm()) };
-        g.text(&e.title, PAD + 14.0, y, W - PAD * 2.0 - 110.0, 30.0, 12.5, MEDIUM, Align::Left, WHITE);
-        g.text(&when, W - PAD - 96.0, y, 92.0, 30.0, 11.0, MEDIUM, Align::Right, FAINT);
+        g.text(&e.title, PAD + 14.0, y, W - PAD * 2.0 - 110.0, 30.0, 12.5, MEDIUM, Align::Left, fg(0.96));
+        g.text(&when, W - PAD - 96.0, y, 92.0, 30.0, 11.0, MEDIUM, Align::Right, fg(0.4));
         y += 30.0;
     }
     y += 2.0;
@@ -1057,8 +1081,8 @@ fn music(a: &App, dc: &mut Dc) -> f32 {
     let g = dc.g;
     let mut y = PAD + 2.0;
     let Some(m) = &a.media else {
-        g.icon(ic::MUSIC, W / 2.0, y + 26.0, 22.0, FAINT);
-        g.text("Nothing playing", PAD, y + 44.0, W - PAD * 2.0, 22.0, 12.5, MEDIUM, Align::Center, FAINT);
+        g.icon(ic::MUSIC, W / 2.0, y + 26.0, 22.0, fg(0.4));
+        g.text("Nothing playing", PAD, y + 44.0, W - PAD * 2.0, 22.0, 12.5, MEDIUM, Align::Center, fg(0.4));
         return y + 78.0;
     };
     // ---- artwork, title, artist, app ----
@@ -1066,15 +1090,15 @@ fn music(a: &App, dc: &mut Dc) -> f32 {
     match &a.art {
         Some(img) => g.image(img, PAD + 2.0, y, side, side, 10.0, 1.0),
         None => {
-            g.fill_rrect(PAD + 2.0, y, side, side, 10.0, hex(0xFFFFFF, 0.1));
-            g.icon(ic::MUSIC, PAD + 2.0 + side / 2.0, y + side / 2.0, 22.0, FAINT);
+            g.fill_rrect(PAD + 2.0, y, side, side, 10.0, fg(0.1));
+            g.icon(ic::MUSIC, PAD + 2.0 + side / 2.0, y + side / 2.0, 22.0, fg(0.4));
         }
     }
     let tx = PAD + side + 16.0;
     let tw = W - PAD - tx;
-    g.text(&m.title, tx, y + 4.0, tw, 20.0, 14.0, SEMIBOLD, Align::Left, WHITE);
-    g.text(&m.artist, tx, y + 24.0, tw, 18.0, 12.5, MEDIUM, Align::Left, DIM);
-    g.text(&m.app, tx, y + 44.0, tw, 16.0, 11.0, MEDIUM, Align::Left, FAINT);
+    g.text(&m.title, tx, y + 4.0, tw, 20.0, 14.0, SEMIBOLD, Align::Left, fg(0.96));
+    g.text(&m.artist, tx, y + 24.0, tw, 18.0, 12.5, MEDIUM, Align::Left, fg(0.62));
+    g.text(&m.app, tx, y + 44.0, tw, 16.0, 11.0, MEDIUM, Align::Left, fg(0.4));
     y += side + 14.0;
     // ---- progress ----
     if m.dur_ms > 0 {
@@ -1082,14 +1106,14 @@ fn music(a: &App, dc: &mut Dc) -> f32 {
         let (bx, bw) = (PAD + 2.0, W - PAD * 2.0 - 4.0);
         let l = dc.lit(Hit::Seek);
         let th = 4.0 + 2.0 * l;
-        g.fill_rrect(bx, y + 6.0 - th / 2.0, bw, th, th / 2.0, hex(0xFFFFFF, 0.18));
+        g.fill_rrect(bx, y + 6.0 - th / 2.0, bw, th, th / 2.0, fg(0.18));
         let f = (pos as f32 / m.dur_ms as f32).clamp(0.0, 1.0);
-        g.fill_rrect(bx, y + 6.0 - th / 2.0, (bw * f).max(th), th, th / 2.0, hex(0xFFFFFF, 0.9));
+        g.fill_rrect(bx, y + 6.0 - th / 2.0, (bw * f).max(th), th, th / 2.0, fg(0.9));
         if m.can_seek {
             dc.hit(Hit::Seek, [bx, y - 4.0, bw, 20.0]);
         }
-        g.text(&mmss(pos), bx, y + 12.0, 80.0, 16.0, 10.5, MEDIUM, Align::Left, FAINT);
-        g.text(&format!("-{}", mmss(m.dur_ms - pos)), bx + bw - 80.0, y + 12.0, 80.0, 16.0, 10.5, MEDIUM, Align::Right, FAINT);
+        g.text(&mmss(pos), bx, y + 12.0, 80.0, 16.0, 10.5, MEDIUM, Align::Left, fg(0.4));
+        g.text(&format!("-{}", mmss(m.dur_ms - pos)), bx + bw - 80.0, y + 12.0, 80.0, 16.0, 10.5, MEDIUM, Align::Right, fg(0.4));
         y += 32.0;
     }
     // ---- controls ----
@@ -1098,8 +1122,8 @@ fn music(a: &App, dc: &mut Dc) -> f32 {
         let cx = W / 2.0 + dx;
         let l = dc.lit(Hit::Media(i as u8));
         let r = if i == 1 { 22.0 } else { 18.0 };
-        g.circle(cx, cy, r, hex(0xFFFFFF, if i == 1 { 0.14 + 0.1 * l } else { 0.1 * l }));
-        g.icon(glyph, cx, cy, size, WHITE);
+        g.circle(cx, cy, r, fg(if i == 1 { 0.14 + 0.1 * l } else { 0.1 * l }));
+        g.icon(glyph, cx, cy, size, fg(0.96));
         dc.hit(Hit::Media(i as u8), [cx - r, cy - r, r * 2.0, r * 2.0]);
     }
     y + 40.0 + PAD
@@ -1111,16 +1135,16 @@ fn tray(a: &App, icons: &mut HashMap<String, Image>, dc: &mut Dc) -> f32 {
     let apps = crate::menubar::tray_apps(a);
     dc.header("Background apps", false, y);
     if !apps.is_empty() {
-        g.text(&apps.len().to_string(), W - PAD - 64.0, y, 60.0, 32.0, 12.0, MEDIUM, Align::Right, FAINT);
+        g.text(&apps.len().to_string(), W - PAD - 64.0, y, 60.0, 32.0, 12.0, MEDIUM, Align::Right, fg(0.4));
     }
     y += 32.0;
-    g.text("Click to open, right-click for more", PAD + 4.0, y - 4.0, W - PAD * 2.0, 18.0, 11.0, MEDIUM, Align::Left, FAINT);
+    g.text("Click to open, right-click for more", PAD + 4.0, y - 4.0, W - PAD * 2.0, 18.0, 11.0, MEDIUM, Align::Left, fg(0.4));
     y += 18.0;
     dc.sep(y);
     y += 6.0;
     icons.retain(|exe, _| apps.iter().any(|t| &t.1 == exe));
     if apps.is_empty() {
-        g.text("Nothing running in the background", PAD + 4.0, y, W - PAD * 2.0, 30.0, 12.0, MEDIUM, Align::Left, FAINT);
+        g.text("Nothing running in the background", PAD + 4.0, y, W - PAD * 2.0, 30.0, 12.0, MEDIUM, Align::Left, fg(0.4));
         y += 30.0;
     }
     y = dc.list(y, apps.len(), ROW, TRAY_MAX, |dc, i, ry| {
@@ -1133,11 +1157,11 @@ fn tray(a: &App, icons: &mut HashMap<String, Image>, dc: &mut Dc) -> f32 {
                 g.image(im, PAD + 6.0, ry + (ROW - 20.0) / 2.0, 20.0, 20.0, 4.0, 1.0);
             }
             None => {
-                g.fill_rrect(PAD + 6.0, ry + (ROW - 20.0) / 2.0, 20.0, 20.0, 5.0, hex(0xFFFFFF, 0.14));
-                g.icon(ic::APPS, PAD + 16.0, ry + ROW / 2.0, 10.0, WHITE);
+                g.fill_rrect(PAD + 6.0, ry + (ROW - 20.0) / 2.0, 20.0, 20.0, 5.0, fg(0.14));
+                g.icon(ic::APPS, PAD + 16.0, ry + ROW / 2.0, 10.0, fg(0.96));
             }
         }
-        g.text(name, PAD + 36.0, ry, W - PAD * 2.0 - 44.0, ROW, 13.0, MEDIUM, Align::Left, WHITE);
+        g.text(name, PAD + 36.0, ry, W - PAD * 2.0 - 44.0, ROW, 13.0, MEDIUM, Align::Left, fg(0.96));
         dc.hit(Hit::App(i), [PAD - 6.0, ry, W - (PAD - 6.0) * 2.0, ROW]);
     });
     y += 4.0;
@@ -1435,10 +1459,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 /// A click back on the panel goes on to it; a choice closes both.
 fn run_pending(hwnd: HWND) {
     let Some((i, row)) = PANEL.with(|p| p.try_borrow_mut().ok()?.as_mut()?.pending.take()) else { return };
-    let Some(Some(app)) = crate::with_app_pub(|a| crate::menubar::tray_apps(a).into_iter().nth(i)) else { return };
+    let Some((Some(app), look)) = crate::with_app_pub(|a| (crate::menubar::tray_apps(a).into_iter().nth(i), crate::menubar::dropdown_look(a))) else { return };
     let mut wr = RECT::default();
     let _ = unsafe { GetWindowRect(hwnd, &mut wr) };
-    let chosen = crate::menubar::tray_actions(hwnd, app, wr, row);
+    let chosen = crate::menu::with_look(look, || crate::menubar::tray_actions(hwnd, app, wr, row));
     with_panel(|p| p.press = None);
     if chosen {
         close();

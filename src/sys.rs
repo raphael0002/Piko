@@ -956,11 +956,13 @@ pub fn fullscreen_on(mon: HMONITOR, me: HWND) -> bool {
             return false;
         }
         // Maximized is not full screen, even drawing its own title bar (Terminal, browsers) on a
-        // display with no taskbar, where it covers all of it.
-        if IsZoomed(fg).as_bool() {
+        // display with no taskbar, where it covers all of it. Full screen drops the resizing frame
+        // (a browser's F11, Terminal's, a game), maximized or not.
+        let style = GetWindowLongW(fg, GWL_STYLE) as u32;
+        if IsZoomed(fg).as_bool() && style & WS_THICKFRAME.0 != 0 {
             return false;
         }
-        if GetWindowLongW(fg, GWL_STYLE) as u32 & WS_CAPTION.0 == WS_CAPTION.0 {
+        if style & WS_CAPTION.0 == WS_CAPTION.0 {
             return false; // a maximised window with a title bar is not "full-screen"
         }
         let mut wr = RECT::default();

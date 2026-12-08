@@ -1064,18 +1064,26 @@ pub fn face_ready() {
 /// Lets Windows activate the copy waiting behind its window. When the window goes, Windows
 /// activates the window next in line and brings it to the front, over the copy (the flash before
 /// the fade), unless that is the copy itself: still where it was, it fades, and once it is gone
-/// Windows activates the next window. Owned by a hidden window of Perch's, it stays out of the
-/// taskbar and Alt+Tab (as a tool window, Windows would pass it over).
+/// Windows activates the next window. Owned by a window of Perch's, it stays out of the taskbar
+/// and Alt+Tab (as a tool window, Windows would pass it over). The owner is shown, though of no
+/// size: Alt+Tab lists a window whose owner is hidden as an app of its own (the copy showed there
+/// as a second of the app it copies).
 fn activatable(overlay: HWND) {
     thread_local! {
         static OWNER: HWND = unsafe {
-            CreateWindowExW(Default::default(), w!("STATIC"), w!(""), WS_POPUP, 0, 0, 0, 0, None, None, None, None).unwrap_or_default()
+            let h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("STATIC"), w!(""), WS_POPUP, 0, 0, 0, 0, None, None, None, None).unwrap_or_default();
+            let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+            h
         };
     }
     unsafe {
+        let owner = OWNER.with(|o| *o);
+        // Owned windows stay above their owner: at the bottom, it leaves the copy free to go right
+        // behind any window (activating the last copy brought it up).
+        let _ = SetWindowPos(owner, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         let ex = GetWindowLongW(overlay, GWL_EXSTYLE) as u32 & !(WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0);
         SetWindowLongW(overlay, GWL_EXSTYLE, ex as i32);
-        SetWindowLongPtrW(overlay, GWLP_HWNDPARENT, OWNER.with(|o| o.0 as isize));
+        SetWindowLongPtrW(overlay, GWLP_HWNDPARENT, owner.0 as isize);
     }
 }
 

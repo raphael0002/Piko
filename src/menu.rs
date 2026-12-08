@@ -22,6 +22,46 @@ use crate::gfx::{hex, Align, Gfx, Rgba, MEDIUM, SEMIBOLD};
 /// macOS's blue: the hovered item.
 const ACCENT: Rgba = hex(0x0A84FF, 1.0);
 
+/// A dropdown's material and ink: the dark acrylic by default; the menu bar's own look for its
+/// menus and panels.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Look {
+    /// Laid over the acrylic (alpha 1: solid).
+    pub tint: Rgba,
+    /// Text and glyphs; washes for hover and wells are this at low alpha.
+    pub ink: [f32; 3],
+    /// A light material: Windows' light acrylic under it, dark ink on it.
+    pub light: bool,
+}
+
+impl Look {
+    pub const DARK: Look = Look { tint: [0.10, 0.10, 0.11, 0.42], ink: [1.0, 1.0, 1.0], light: false };
+
+    pub fn fg(&self, a: f32) -> Rgba {
+        [self.ink[0], self.ink[1], self.ink[2], a]
+    }
+
+    /// Windows' acrylic under the tint, light or dark to match it.
+    pub fn apply(&self, hwnd: HWND) {
+        let dark = windows::core::BOOL(!self.light as i32);
+        unsafe {
+            let _ = windows::Win32::Graphics::Dwm::DwmSetWindowAttribute(hwnd, windows::Win32::Graphics::Dwm::DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);
+        }
+    }
+}
+
+thread_local! {
+    static LOOK: std::cell::Cell<Look> = const { std::cell::Cell::new(Look::DARK) };
+}
+
+/// Runs `f` (which opens menus) with menus in `look`.
+pub fn with_look<R>(look: Look, f: impl FnOnce() -> R) -> R {
+    let was = LOOK.with(|l| l.replace(look));
+    let r = f();
+    LOOK.with(|l| l.set(was));
+    r
+}
+
 pub enum Entry {
     /// A choice: a glyph before it (Segoe Fluent Icons), a check after it if `checked`; a
     /// `danger` one (End task, Empty) is red.
@@ -109,6 +149,7 @@ struct Menu {
     hwnd: HWND,
     gfx: Gfx,
     scale: f32,
+    look: Look,
     entries: Vec<Entry>,
     hot: Option<usize>,
     glow: Spring,      // highlight y (in item index units) for a sliding highlight
@@ -412,7 +453,9 @@ fn open(owner: HWND, entries: Vec<Entry>, pt: POINT, mut list: Option<List>, que
         let searching = list.is_some();
         let typed = !query.is_empty();
         MENU.with(|m| {
-            let mut menu = Menu { hwnd, gfx, scale, entries, hot: None, glow: Spring::new(first.unwrap_or(0) as f32, 0.002), appear, done: None, active: false, last: Instant::now(), origin, h, list, query, typed: Instant::now() };
+            let look = LOOK.with(|l| l.get());
+            look.apply(hwnd);
+            let mut menu = Menu { hwnd, gfx, scale, look, entries, hot: None, glow: Spring::new(first.unwrap_or(0) as f32, 0.002), appear, done: None, active: false, last: Instant::now(), origin, h, list, query, typed: Instant::now() };
             if typed {
                 let first = first_fit(&menu);
                 set_hot(&mut menu, first);
@@ -553,10 +596,11 @@ fn draw(m: &Menu) {
         })
         .and_then(|p| windows::core::Interface::cast::<windows::Win32::Graphics::Direct2D::ID2D1Geometry>(&p).ok())
     {
-        let _ = g.set_shape(&geo, [0.10, 0.10, 0.11, 0.42], 0.0);
+        let _ = g.set_shape(&geo, m.look.tint, 0.0);
     }
+    let fg = |a: f32| m.look.fg(a);
     // A light rim, as on frosted glass.
-    g.stroke_rrect(0.5, 0.5, W - 1.0, h - 1.0, 8.0, 1.0, hex(0xFFFFFF, 0.09));
+    g.stroke_rrect(0.5, 0.5, W - 1.0, h - 1.0, 8.0, 1.0, if m.look.light { fg(0.1) } else { fg(0.09) });
     // Sliding highlight under the hovered item, in the accent (red for a destructive one).
     let hot_danger = m.hot.and_then(|i| m.entries.get(i)).is_some_and(|e| matches!(e, Entry::Item { danger: true, .. }));
     if m.hot.is_some() {
@@ -571,19 +615,19 @@ fn draw(m: &Menu) {
         let y = ys[i];
         let hot = m.hot == Some(i);
         match e {
-            Entry::Sep => g.fill_rect(PAD + 10.0, y + SEP / 2.0, W - PAD * 2.0 - 20.0, 1.0, hex(0xFFFFFF, 0.1)),
+            Entry::Sep => g.fill_rect(PAD + 10.0, y + SEP / 2.0, W - PAD * 2.0 - 20.0, 1.0, fg(0.1)),
             Entry::Search { hint } => {
                 let (fx, fy, fw, fh) = (PAD + 4.0, y + 4.0, W - PAD * 2.0 - 8.0, SEARCH - 8.0);
-                g.fill_rrect(fx, fy, fw, fh, 8.0, hex(0xFFFFFF, 0.07));
-                let rim = if m.query.is_empty() { hex(0xFFFFFF, 0.1) } else { [ACCENT[0], ACCENT[1], ACCENT[2], 0.75] };
+                g.fill_rrect(fx, fy, fw, fh, 8.0, fg(0.07));
+                let rim = if m.query.is_empty() { fg(0.1) } else { [ACCENT[0], ACCENT[1], ACCENT[2], 0.75] };
                 g.stroke_rrect(fx + 0.5, fy + 0.5, fw - 1.0, fh - 1.0, 8.0, 1.0, rim);
-                g.icon(crate::theme::ic::SEARCH, fx + 16.0, fy + fh / 2.0, 13.0, hex(0xFFFFFF, 0.55));
+                g.icon(crate::theme::ic::SEARCH, fx + 16.0, fy + fh / 2.0, 13.0, fg(0.55));
                 let (tx, tw) = (fx + 32.0, fw - 40.0);
                 let shown = if m.query.is_empty() { 0.0 } else { g.measure(&m.query, 13.0, MEDIUM) };
                 if m.query.is_empty() {
-                    g.text(hint, tx, fy, tw, fh, 13.0, MEDIUM, Align::Left, hex(0xFFFFFF, 0.38));
+                    g.text(hint, tx, fy, tw, fh, 13.0, MEDIUM, Align::Left, fg(0.38));
                 } else {
-                    g.text(&m.query, tx, fy, tw, fh, 13.0, MEDIUM, Align::Left, hex(0xFFFFFF, 0.96));
+                    g.text(&m.query, tx, fy, tw, fh, 13.0, MEDIUM, Align::Left, fg(0.96));
                 }
                 // The caret, after the text: typing goes here.
                 g.fill_rect(tx + shown.min(tw) + 1.0, fy + 8.0, 1.5, fh - 16.0, ACCENT);
@@ -595,26 +639,26 @@ fn draw(m: &Menu) {
                 }
                 let tx = if image.is_some() { x + side + 10.0 } else { x + 4.0 };
                 let tw = W - tx - PAD - 8.0;
-                g.text(title, tx, y + 8.0, tw, 20.0, 13.5, SEMIBOLD, Align::Left, hex(0xFFFFFF, 0.96));
-                g.text(sub, tx, y + 27.0, tw, 16.0, 11.5, MEDIUM, Align::Left, hex(0xFFFFFF, 0.5));
+                g.text(title, tx, y + 8.0, tw, 20.0, 13.5, SEMIBOLD, Align::Left, fg(0.96));
+                g.text(sub, tx, y + 27.0, tw, 16.0, 11.5, MEDIUM, Align::Left, fg(0.5));
             }
             e if e.is_note() => {
                 if let Entry::Item { label, .. } = e {
-                    g.text(label, PAD + 12.0, y + 6.0, W - PAD * 2.0 - 24.0, NOTE - 6.0, 11.0, SEMIBOLD, Align::Left, hex(0xFFFFFF, 0.42));
+                    g.text(label, PAD + 12.0, y + 6.0, W - PAD * 2.0 - 24.0, NOTE - 6.0, 11.0, SEMIBOLD, Align::Left, fg(0.42));
                 }
             }
             Entry::Item { label, enabled, checked, icon, danger, image, .. } => {
                 let (text, tab) = label.split_once('\t').unwrap_or((label.as_str(), ""));
                 let c = match (hot, *enabled, *danger) {
-                    (true, ..) => hex(0xFFFFFF, 1.0),
-                    (_, false, _) => hex(0xFFFFFF, 0.34),
-                    (_, _, true) => hex(0xFF6961, 1.0),
-                    _ => hex(0xFFFFFF, 0.93),
+                    (true, ..) => hex(0xFFFFFF, 1.0), // on the highlight@@
+                    (_, false, _) => fg(0.34),
+                    (_, _, true) => if m.look.light { hex(0xD70015, 1.0) } else { hex(0xFF6961, 1.0) },
+                    _ => fg(0.93),
                 };
                 if let Some(img) = image {
                     g.image(img, PAD + 8.0, y + (ITEM - 18.0) / 2.0, 18.0, 18.0, 0.0, if *enabled { 1.0 } else { 0.4 });
                 } else if let Some(glyph) = icon {
-                    let ic = if hot || *danger { c } else { hex(0xFFFFFF, if *enabled { 0.72 } else { 0.3 }) };
+                    let ic = if hot || *danger { c } else { fg(if *enabled { 0.72 } else { 0.3 }) };
                     g.icon(*glyph, PAD + 17.0, y + ITEM / 2.0, 14.0, ic);
                 }
                 let right = if *checked { 30.0 } else { 12.0 };
@@ -622,7 +666,7 @@ fn draw(m: &Menu) {
                 if *checked {
                     g.icon(crate::theme::ic::CHECK, W - PAD - 17.0, y + ITEM / 2.0, 12.0, if hot { c } else { ACCENT });
                 } else if !tab.is_empty() {
-                    g.text(tab, PAD + 34.0, y, W - PAD * 2.0 - 46.0, ITEM, 11.5, SEMIBOLD, Align::Right, hex(0xFFFFFF, if hot { 0.8 } else { 0.4 }));
+                    g.text(tab, PAD + 34.0, y, W - PAD * 2.0 - 46.0, ITEM, 11.5, SEMIBOLD, Align::Right, if hot { hex(0xFFFFFF, 0.8) } else { fg(0.4) });
                 }
             }
         }

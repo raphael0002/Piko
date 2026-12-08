@@ -1035,7 +1035,7 @@ impl App {
             cal_sel: None,
             dismissed: Default::default(),
             mic_muted: None,
-            dark: false,
+            dark: crate::quick::dark_mode(),
             tray: Vec::new(),
             panel_view: 0,
             wifi: None,
@@ -3895,6 +3895,8 @@ impl App {
                 self.apply_motion();
                 self.high_contrast = sys::high_contrast();
                 self.transparency = sys::transparency_enabled();
+                // Light or dark switched in Settings: the bar and its panels follow.
+                self.dark = crate::quick::dark_mode();
                 self.update_tick();
                 self.dirty = true;
             }
