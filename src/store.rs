@@ -572,6 +572,40 @@ pub struct DockCfg {
     pub recent: Vec<String>,
 }
 
+/// Custom title bars over other apps' windows (`crate::titlebar`). Each override is 0 for "as the
+/// style", else a choice (see the Settings rows).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct TitlebarCfg {
+    pub on: bool,
+    /// Index into `titlebar::look::PRESETS`.
+    pub preset: u8,
+    /// 1 left, 2 right.
+    pub side: u8,
+    /// 1 circle, 2 rounded square, 3 pill, 4 square.
+    pub shape: u8,
+    /// Button size choice (`titlebar::SIZES`).
+    pub size: u8,
+    /// 1 on hover, 2 always, 3 never.
+    pub glyphs: u8,
+    /// 1 left, 2 centred, 3 hidden.
+    pub title: u8,
+    /// Bar colour pair (`titlebar::BARS`).
+    pub bar: u8,
+    /// Windows 11: tint the window's own caption to the bar's colour.
+    pub tint: bool,
+    /// Windows 11: resting on the zoom button opens Snap layouts.
+    pub snap: bool,
+    /// Programs left alone, by file name ("charmap" or "charmap.exe").
+    pub excluded: Vec<String>,
+}
+
+impl Default for TitlebarCfg {
+    fn default() -> Self {
+        Self { on: false, preset: 0, side: 0, shape: 0, size: 0, glyphs: 0, title: 0, bar: 0, tint: true, snap: true, excluded: Vec::new() }
+    }
+}
+
 /// Muelle settings revision: docks that moved to its look before its motion was added get that once.
 const MUELLE_REV: u8 = 1;
 
@@ -857,6 +891,7 @@ pub struct Store {
     /// Countdown timer length in seconds (Focus → Timer).
     pub timer_secs: u32,
     pub dock: DockCfg,
+    pub titlebar: TitlebarCfg,
 }
 
 fn path() -> Option<PathBuf> {

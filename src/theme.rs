@@ -128,6 +128,8 @@ pub mod ic {
     pub const MONITOR: char = '\u{E7F4}';
     pub const POWER: char = '\u{E7E8}';
     pub const LOCK: char = '\u{E72E}';
+    /// Two stacked windows (title bars).
+    pub const WINDOWS: char = '\u{E923}';
     pub const WIFI_1: char = '\u{E872}';
     pub const WIFI_2: char = '\u{E873}';
     pub const WIFI_3: char = '\u{E874}';
