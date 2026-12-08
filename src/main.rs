@@ -162,9 +162,6 @@ fn show_menu(hwnd: HWND, s: [bool; 10]) -> u32 {
     menu::show(
         hwnd,
         vec![
-            Entry::check(14, "Show the notch", s[8]),
-            Entry::check(15, "Menu bar", s[9]),
-            Entry::Sep,
             Entry::check(1, "Synced lyrics", s[0]),
             Entry::check(2, "Clipboard history", s[1]),
             Entry::check(3, "Volume, battery & device peeks", s[2]),
@@ -173,6 +170,9 @@ fn show_menu(hwnd: HWND, s: [bool; 10]) -> u32 {
             Entry::check(4, "Start with Windows", s[3]),
             Entry::check(12, "Resting companion", s[6]),
             Entry::check(13, "Minimal notch", s[7]),
+            Entry::Sep,
+            Entry::check(15, "Menu bar", s[9]),
+            Entry::check(14, "Show the notch", s[8]),
             Entry::Sep,
             Entry::item(10, "Ask…\tCtrl+Alt+Space"),
             Entry::item(11, format!("About {APP_NAME}")),

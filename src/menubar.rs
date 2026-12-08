@@ -444,6 +444,15 @@ fn front_changed(a: &mut App) {
     }
     if let Some(name) = app_name(fg, names) {
         bars.front = (fg.0 as isize, name);
+    } else {
+        // Nothing nameable in front (a helper window, a flyout): the previous app keeps the bar
+        // while its window is up, else the topmost app window does, else the desktop.
+        let prev = HWND(bars.front.0 as *mut _);
+        let gone = bars.front.0 == 0 || unsafe { !IsWindow(Some(prev)).as_bool() || IsIconic(prev).as_bool() };
+        if gone {
+            let top = app_windows().into_iter().find(|w| unsafe { !IsIconic(*w).as_bool() });
+            bars.front = top.and_then(|w| app_name(w, names).map(|n| (w.0 as isize, n))).unwrap_or((0, "Desktop".into()));
+        }
     }
     bars.layouts = crate::sys::layout_count() > 1;
     scan_tray(bars, &cfg);
@@ -483,6 +492,10 @@ fn app_name(h: HWND, names: &[crate::launcher::AppEntry]) -> Option<String> {
     }
     if matches!(class.as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Windows.UI.Core.CoreWindow" | "XamlExplorerHostIslandWindow" | "TopLevelWindowForOverflowXamlIsland") {
         return None; // Start, the taskbar, flyouts: the app behind keeps the bar
+    }
+    // Only windows that would be on the taskbar: never an app's hidden helper window.
+    if !crate::dock::apps::is_app_window(h) {
+        return None;
     }
     let app = crate::dock::apps::window_app(h)?;
     if let Some(e) = names.iter().find(|e| crate::dock::apps::matches(&e.id, &app)) {
@@ -1136,8 +1149,6 @@ fn menu_for(c: &Ctx) -> Vec<crate::menu::Entry> {
         ],
         _ => {
             let mut v = vec![
-                Entry::check(M_NOTCH, "Show the notch", c.notch),
-                Entry::Sep,
                 Entry::check(M_HIDE, "Never hide the menu bar", c.cfg.hide == 0),
                 Entry::check(M_HIDE + 1, "Hide over maximized windows", c.cfg.hide == 1),
                 Entry::check(M_HIDE + 2, "Always hide the menu bar", c.cfg.hide == 2),
@@ -1146,6 +1157,8 @@ fn menu_for(c: &Ctx) -> Vec<crate::menu::Entry> {
                 v.push(Entry::check(M_EVERY_DISPLAY, "Show on every display", c.cfg.displays == 1));
             }
             v.extend([
+                Entry::Sep,
+                Entry::check(M_NOTCH, "Show the notch", c.notch),
                 Entry::Sep,
                 Entry::item(M_BAR_SETTINGS, "Menu bar settings…").icon(ic::SETTINGS),
                 Entry::item(M_PERCH_SETTINGS, format!("{} Settings…", crate::APP_NAME)),
