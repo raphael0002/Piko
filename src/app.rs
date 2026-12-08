@@ -2615,7 +2615,9 @@ impl App {
 
     fn check_fullscreen(&mut self) {
         crate::dock::check_fullscreen(self);
-        let fs = self.store.settings.hide_fullscreen && sys::fullscreen_on(self.mon, self.hwnd);
+        let full = self.store.settings.hide_fullscreen && sys::fullscreen_on(self.mon, self.hwnd);
+        // Turned off: hidden like over a full-screen app, for good.
+        let fs = full || !self.store.settings.notch;
         if fs != self.hidden {
             self.hidden = fs;
             unsafe {
@@ -2628,7 +2630,7 @@ impl App {
                 self.retarget();
                 self.next_queued();
             }
-            self.on_fullscreen(fs);
+            self.on_fullscreen(full);
             self.retarget();
         }
         // Not while a menu is open: the notch would jump above it (owned or another app's).
@@ -3008,9 +3010,60 @@ impl App {
         self.dirty = true;
     }
 
-    pub fn menu_state(&self) -> [bool; 8] {
+    pub fn menu_state(&self) -> [bool; 10] {
         let s = &self.store.settings;
-        [s.lyrics, s.clipboard_history, s.peeks, sys::autostart(), s.glass, s.live_waveform, s.companion, s.minimal]
+        [s.lyrics, s.clipboard_history, s.peeks, sys::autostart(), s.glass, s.live_waveform, s.companion, s.minimal, s.notch, self.store.menubar.on]
+    }
+
+    /// Shows or hides the notch (Settings, the tray icon's menu, the menu bar's menu).
+    pub fn set_notch(&mut self, on: bool) {
+        self.store.settings.notch = on;
+        self.store.save();
+        self.apply_settings();
+    }
+
+    /// Opens one of the notch's panels from the menu bar: 0 Control Center, 1 its Wi-Fi list,
+    /// 2 the app launcher with its search field ready, 3 the calendar. Again on the same panel
+    /// closes it. `false` while the notch is off or hidden (the caller uses Windows' own).
+    pub fn open_from_bar(&mut self, what: u8) -> bool {
+        if self.hidden {
+            return false;
+        }
+        let page = match what {
+            0 | 1 => Page::Panel,
+            2 => Page::Launcher,
+            _ => Page::Calendar,
+        };
+        let view = if what == 1 { 1 } else { 0 };
+        if self.expanded && self.page == page && (page != Page::Panel || self.panel_view == view) {
+            self.collapse();
+            return true;
+        }
+        self.pinned = true;
+        if self.expanded {
+            self.set_page(page);
+        } else {
+            self.expand_to = Some(page);
+            self.expand();
+        }
+        if page == Page::Panel && self.panel_view != view {
+            self.activate(Act::PanelView(view), 0.0);
+        }
+        if page == Page::Launcher {
+            self.set_field(Field::AppSearch);
+        }
+        unsafe {
+            let _ = SetForegroundWindow(self.hwnd);
+        }
+        self.dirty = true;
+        true
+    }
+
+    /// Mutes or unmutes the speakers.
+    pub fn toggle_mute(&mut self) {
+        if let Some(au) = &self.audio {
+            au.set_mute(!self.muted);
+        }
     }
 
     pub fn menu(&mut self, cmd: u32) {
@@ -3030,6 +3083,8 @@ impl App {
             7 => s.live_waveform = !s.live_waveform,
             12 => s.companion = !s.companion,
             13 => s.minimal = !s.minimal,
+            14 => s.notch = !s.notch,
+            15 => self.store.menubar.on = !self.store.menubar.on,
             5 => {
                 if let Some(dir) = crate::store::data_dir() {
                     let _ = std::fs::create_dir_all(&dir);
@@ -3042,6 +3097,9 @@ impl App {
             _ => return,
         }
         self.store.save();
+        if matches!(cmd, 14 | 15) {
+            self.apply_settings();
+        }
         self.update_tick();
         self.dirty = true;
     }

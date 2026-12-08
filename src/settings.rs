@@ -93,6 +93,10 @@ pub enum Key {
     PreviewLyrics,
     ShowClock,
     Minimal,
+    /// The notch is shown at all.
+    NotchOn,
+    /// The menu bar shows running apps' tray icons.
+    MbTray,
     TrayIcon,
     Floating,
     Ocr,
@@ -806,9 +810,14 @@ fn rows(a: &App, page: u8) -> Vec<Row> {
             Toggle(Key::HideFs, "Hide in full-screen apps", ""),
             Toggle(Key::Lyrics, "Synced lyrics", ""),
         ],
+        SEC_APPEARANCE if !a.store.settings.notch => vec![
+            Head("Notch"),
+            Toggle(Key::NotchOn, "Show the notch", "Off: Perch keeps running (dock, menu bar, title bars) without it"),
+        ],
         SEC_APPEARANCE => vec![
             Preview,
             Head("Notch"),
+            Toggle(Key::NotchOn, "Show the notch", "Off: Perch keeps running (dock, menu bar, title bars) without it"),
             Toggle(Key::Floating, "Floating style", ""),
             Toggle(Key::Glass, "Frosted glass when open", ""),
             Toggle(Key::ShowClock, "Clock when idle", ""),
@@ -1072,6 +1081,7 @@ fn rows(a: &App, page: u8) -> Vec<Row> {
                 }
             }
             v.push(Toggle(Key::MbLanguage, "Keyboard language", "When you have more than one"));
+            v.push(Toggle(Key::MbTray, "Running apps' icons", "The icons apps keep in the notification area"));
             v.push(Toggle(Key::MbSearch, "Search", ""));
             v.push(Info("A hidden bar comes back when you rest the pointer at the top of the screen. Scroll on the volume icon to change the volume; right-click the bar for these settings. Full-screen games and videos always have the screen to themselves.".into()));
             v
@@ -1290,7 +1300,8 @@ fn keywords(k: Key) -> &'static str {
         Key::DockEdge => "position left right bottom side vertical edge",
         Key::DockDisplaySize(_) => "dock size display monitor screen each bigger smaller",
         Key::MbOn | Key::MbHide | Key::MbDisplays | Key::MbLook => "menu bar top bar status mac macos auto hide appearance glass",
-        Key::MbClock | Key::MbControl | Key::MbBattery | Key::MbBatteryPct | Key::MbLanguage | Key::MbSearch => "menu bar clock date time battery percentage control center language keyboard search status",
+        Key::NotchOn => "notch show hide turn off on disable enable island",
+        Key::MbClock | Key::MbTray | Key::MbControl | Key::MbBattery | Key::MbBatteryPct | Key::MbLanguage | Key::MbSearch => "menu bar clock date time battery percentage control center language keyboard search status",
         Key::Corner(_) | Key::CornerDelay => "hot corners corner screen edge task view desktop lock start trigger",
         Key::TbOn | Key::TbPreset => "title bar caption traffic lights window buttons close minimize maximize mac macos ubuntu gnome",
         Key::TbSide | Key::TbShape | Key::TbSize | Key::TbGlyphs => "title bar buttons left right circle pill square symbols size",
@@ -1308,6 +1319,8 @@ fn flag(a: &mut App, k: Key) -> Option<&mut bool> {
         Key::HideFs => &mut s.settings.hide_fullscreen,
         Key::ShowClock => &mut s.settings.show_clock,
         Key::Minimal => &mut s.settings.minimal,
+        Key::NotchOn => &mut s.settings.notch,
+        Key::MbTray => &mut s.menubar.tray,
         Key::TrayIcon => &mut s.settings.tray_icon,
         Key::AutoUpdate => &mut s.settings.auto_update,
         Key::Ocr => &mut s.settings.ocr,

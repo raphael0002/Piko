@@ -60,6 +60,15 @@ fn exe_name(path: &str) -> String {
 }
 
 pub fn hidden_icons() -> Vec<TrayIcon> {
+    icons(false, 12)
+}
+
+/// Every running app's notification-area icon (shown on the taskbar or not), for the menu bar.
+pub fn running_icons() -> Vec<TrayIcon> {
+    icons(true, 16)
+}
+
+fn icons(promoted_too: bool, max: usize) -> Vec<TrayIcon> {
     let running = running_exes();
     let mut out: Vec<TrayIcon> = Vec::new();
     unsafe {
@@ -93,18 +102,22 @@ pub fn hidden_icons() -> Vec<TrayIcon> {
             let promoted = read("IsPromoted").is_some_and(|b| b.first().copied().unwrap_or(0) != 0);
             let Some(exe) = read("ExecutablePath").map(text) else { continue };
             let stem = exe_name(&exe);
-            if promoted || !running.contains_key(&stem) || stem == "explorer.exe" || out.iter().any(|t| exe_name(&t.exe) == stem) {
+            if (promoted && !promoted_too) || !running.contains_key(&stem) || stem == "explorer.exe" || out.iter().any(|t| exe_name(&t.exe) == stem) {
                 continue;
             }
             let tip = read("InitialTooltip").map(text).unwrap_or_default();
             let tip = tip.lines().next().unwrap_or("").trim().to_string();
             let fallback = stem.trim_end_matches(".exe").to_string();
             let img = read("IconSnapshot").and_then(|png| decode_png(&png));
-            out.push(TrayIcon { name: if tip.is_empty() { fallback } else { tip }, exe, img });
+            let name = if tip.is_empty() { fallback } else { tip };
+            if out.iter().any(|t| t.name == name) {
+                continue; // one program's helpers often share its tooltip
+            }
+            out.push(TrayIcon { name, exe, img });
         }
         let _ = RegCloseKey(root);
     }
-    out.truncate(12);
+    out.truncate(max);
     out
 }
 

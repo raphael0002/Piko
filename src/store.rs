@@ -100,6 +100,8 @@ pub struct Settings {
     pub show_clock: bool,
     /// A slim notch for screens with thick bezels: idle it's a thin bar, nothing written on it.
     pub minimal: bool,
+    /// The notch is shown at all (off: Perch works without it, the menu bar opens Windows' own panels).
+    pub notch: bool,
     /// Islet's icon in the notification area (left click: Settings, right click: menu).
     pub tray_icon: bool,
     /// Ctrl+Alt+T copies text from the screen (offline OCR).
@@ -192,6 +194,7 @@ impl Default for Settings {
             share_key: String::new(),
             show_clock: true,
             minimal: false,
+            notch: true,
             tray_icon: true,
             ocr: true,
             ask_hotkey: true,
@@ -602,11 +605,13 @@ pub struct MenuBarCfg {
     pub battery_pct: bool,
     pub language: bool,
     pub search: bool,
+    /// Running apps' notification-area icons.
+    pub tray: bool,
 }
 
 impl Default for MenuBarCfg {
     fn default() -> Self {
-        Self { on: false, hide: 0, displays: 0, look: 0, clock: 2, control: true, battery: true, battery_pct: true, language: true, search: true }
+        Self { on: true, hide: 0, displays: 0, look: 0, clock: 2, control: true, battery: true, battery_pct: true, language: true, search: true, tray: true }
     }
 }
 

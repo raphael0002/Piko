@@ -157,11 +157,14 @@ fn show_item_menu(hwnd: HWND, t: &app::Target) -> u32 {
     menu::show(hwnd, e)
 }
 
-fn show_menu(hwnd: HWND, s: [bool; 8]) -> u32 {
+fn show_menu(hwnd: HWND, s: [bool; 10]) -> u32 {
     use menu::Entry;
     menu::show(
         hwnd,
         vec![
+            Entry::check(14, "Show the notch", s[8]),
+            Entry::check(15, "Menu bar", s[9]),
+            Entry::Sep,
             Entry::check(1, "Synced lyrics", s[0]),
             Entry::check(2, "Clipboard history", s[1]),
             Entry::check(3, "Volume, battery & device peeks", s[2]),

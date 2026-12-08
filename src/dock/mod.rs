@@ -3454,7 +3454,7 @@ fn front_window() -> HWND {
 /// no simulated key press.
 /// Opens Start on display `mon`: through that display's taskbar if Windows shows one there, and
 /// `place_start` moves it there otherwise.
-fn open_start(mon: HMONITOR) {
+pub fn open_start(mon: HMONITOR) {
     START_MON.set(Some((mon.0 as isize, Instant::now())));
     unsafe {
         let mut tray = FindWindowW(w!("Shell_TrayWnd"), None).ok();
@@ -3546,7 +3546,7 @@ fn start_hook(on: bool) {
 /// Ends the processes behind `windows`, like Task Manager's End task: for an app that no longer
 /// answers. Never the shared hosts (a UWP app's frame host or Explorer, which run other windows too)
 /// and never Perch.
-fn end_task(windows: &[HWND]) {
+pub fn end_task(windows: &[HWND]) {
     let mut pids = HashSet::new();
     for h in windows {
         let mut pid = 0u32;

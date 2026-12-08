@@ -513,6 +513,14 @@ impl Audio {
         unsafe { (ep.GetMasterVolumeLevelScalar().unwrap_or(0.0), ep.GetMute().map(|m| m.as_bool()).unwrap_or(false)) }
     }
 
+    pub fn set_mute(&self, muted: bool) {
+        if let Some(ep) = &self.endpoint {
+            unsafe {
+                let _ = ep.SetMute(muted, std::ptr::null());
+            }
+        }
+    }
+
     pub fn set(&self, v: f32) {
         if let Some(ep) = &self.endpoint {
             unsafe {
