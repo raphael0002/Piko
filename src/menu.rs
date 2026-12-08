@@ -28,6 +28,8 @@ pub enum Entry {
     Item { id: u32, label: String, enabled: bool, checked: bool, icon: Option<char>, danger: bool, image: Option<crate::gfx::Image> },
     /// What the menu is about, on top: an image (an app's icon), a title, a line under it.
     Header { title: String, sub: String, image: Option<crate::gfx::Image> },
+    /// A search field (see `show_search`): what is typed, or `hint` while empty.
+    Search { hint: String },
     Sep,
 }
 
@@ -44,6 +46,9 @@ impl Entry {
     }
     pub fn header(title: impl Into<String>, sub: impl Into<String>, image: Option<crate::gfx::Image>) -> Self {
         Entry::Header { title: title.into(), sub: sub.into(), image }
+    }
+    pub fn search(hint: impl Into<String>) -> Self {
+        Entry::Search { hint: hint.into() }
     }
     pub fn icon(mut self, glyph: char) -> Self {
         if let Entry::Item { icon, .. } = &mut self {
@@ -77,6 +82,7 @@ impl Entry {
         match self {
             Entry::Sep => SEP,
             Entry::Header { .. } => HEADER,
+            Entry::Search { .. } => SEARCH,
             e if e.is_note() => NOTE,
             _ => ITEM,
         }
@@ -89,6 +95,15 @@ const NOTE: f32 = 24.0;
 const HEADER: f32 = 54.0;
 const SEP: f32 = 9.0;
 const PAD: f32 = 6.0;
+const SEARCH: f32 = 40.0;
+/// Longest search query.
+const QUERY_MAX: usize = 40;
+/// Rebuilds a search menu's list now and then for a moment after each keystroke: icons asked for
+/// while typing come in a little later.
+const T_REFRESH: usize = 1;
+
+/// Gives a search menu's entries for what is typed.
+type List = Box<dyn FnMut(&str) -> Vec<Entry>>;
 
 struct Menu {
     hwnd: HWND,
@@ -103,6 +118,13 @@ struct Menu {
     last: Instant,
     /// The corner at the cursor (DIPs): the menu grows out of it.
     origin: (f32, f32),
+    /// The menu's height (DIPs). A search menu keeps it while its list changes; entries that
+    /// don't fit aren't shown.
+    h: f32,
+    /// A search menu's list and what is typed in its field.
+    list: Option<List>,
+    query: String,
+    typed: Instant,
 }
 
 thread_local! {
@@ -115,6 +137,12 @@ thread_local! {
 /// The open menu's window, for the low-level hooks (they run on this same thread).
 static MENU_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 const WM_MENU_DISMISS: u32 = WM_APP + 90;
+/// A key typed into a search menu, from the keyboard hook (wParam: the virtual key). Not a
+/// WM_KEYDOWN: the menu's loop would translate that into a WM_CHAR too, typing it twice.
+const WM_MENU_TYPE: u32 = WM_APP + 91;
+
+/// A search menu is open: the keyboard hook passes it typing too.
+static SEARCHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The button-up still to swallow after a click outside closed the menu (0: none).
 static EAT_UP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -178,16 +206,25 @@ fn pump_and_app_frame() -> bool {
     .unwrap_or(false)
 }
 
-/// Esc, arrows and Enter drive the menu even when Windows didn't give it focus. Only these
-/// keys, only while it's open; everything else passes through untouched.
+/// A key that types into a search field (no Ctrl, Alt or Windows key held).
+fn types(vk: VIRTUAL_KEY) -> bool {
+    let held = |k: VIRTUAL_KEY| unsafe { GetAsyncKeyState(k.0 as i32) } < 0;
+    let text = matches!(vk.0, 0x30..=0x5A | 0x60..=0x69 | 0xBA..=0xE2) || vk == VK_SPACE || vk == VK_BACK;
+    text && ![VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN].into_iter().any(held)
+}
+
+/// Esc, arrows and Enter (and typing, in a search menu) drive the menu even when Windows didn't
+/// give it focus. Only these keys, only while it's open; everything else passes through untouched.
 unsafe extern "system" fn key_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if code >= 0 && wp.0 as u32 == WM_KEYDOWN {
         let k = unsafe { &*(lp.0 as *const KBDLLHOOKSTRUCT) };
         let vk = VIRTUAL_KEY(k.vkCode as u16);
-        if matches!(vk, VK_ESCAPE | VK_UP | VK_DOWN | VK_RETURN) {
+        let nav = matches!(vk, VK_ESCAPE | VK_UP | VK_DOWN | VK_RETURN);
+        if nav || (SEARCHING.load(std::sync::atomic::Ordering::Relaxed) && types(vk)) {
             let h = HWND(MENU_HWND.load(std::sync::atomic::Ordering::Relaxed) as _);
             if !h.is_invalid() && unsafe { GetForegroundWindow() } != h {
-                let _ = unsafe { PostMessageW(Some(h), WM_KEYDOWN, WPARAM(vk.0 as usize), LPARAM(0)) };
+                let msg = if nav { WM_KEYDOWN } else { WM_MENU_TYPE };
+                let _ = unsafe { PostMessageW(Some(h), msg, WPARAM(vk.0 as usize), LPARAM(0)) };
                 return LRESULT(1);
             }
         }
@@ -218,11 +255,26 @@ pub fn is_open() -> bool {
 
 /// Show the menu at a screen-space anchor.
 pub fn show_at(owner: HWND, entries: Vec<Entry>, pt: POINT) -> u32 {
+    open(owner, entries, pt, None, String::new()).0
+}
+
+/// A menu at the cursor whose entries follow what is typed into its search field
+/// (`Entry::Search`, given by `list`): typing goes to the field, Backspace and Esc clear it, and
+/// the first result is ready for Enter. Opens with `query` typed; returns the chosen id (0 =
+/// nothing) and what was typed. As tall as `list("")` (or `list(query)`, if taller).
+pub fn show_search(owner: HWND, query: String, mut list: impl FnMut(&str) -> Vec<Entry> + 'static) -> (u32, String) {
+    let mut pt = POINT::default();
+    let _ = unsafe { GetCursorPos(&mut pt) };
+    let entries = list(&query);
+    open(owner, entries, pt, Some(Box::new(list)), query)
+}
+
+fn open(owner: HWND, entries: Vec<Entry>, pt: POINT, mut list: Option<List>, query: String) -> (u32, String) {
     if entries.is_empty() || MENU.with(|m| m.borrow().is_some()) {
-        return 0;
+        return (0, query);
     }
     unsafe {
-        let Ok(inst) = GetModuleHandleW(None) else { return 0 };
+        let Ok(inst) = GetModuleHandleW(None) else { return (0, query) };
         let class = w!("IsletMenu");
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
@@ -237,7 +289,10 @@ pub fn show_at(owner: HWND, entries: Vec<Entry>, pt: POINT) -> u32 {
         let (mut dx, mut dy) = (96u32, 96u32);
         let _ = GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
         let scale = dx as f32 / 96.0;
-        let (_, h) = layout(&entries);
+        let mut h = layout(&entries).1;
+        if let Some(list) = list.as_mut().filter(|_| !query.is_empty()) {
+            h = h.max(layout(&list("")).1);
+        }
         let (pw, ph) = ((W * scale).ceil() as i32, (h * scale).ceil() as i32);
         // Keep it on screen: open up / left when the cursor is near an edge.
         let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
@@ -254,7 +309,7 @@ pub fn show_at(owner: HWND, entries: Vec<Entry>, pt: POINT) -> u32 {
                 let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, pw, ph, SWP_NOACTIVATE);
                 if gfx.resize(pw as u32, ph as u32).is_err() {
                     let _ = DestroyWindow(hwnd);
-                    return 0;
+                    return (0, query);
                 }
                 (hwnd, gfx)
             }
@@ -273,7 +328,7 @@ pub fn show_at(owner: HWND, entries: Vec<Entry>, pt: POINT) -> u32 {
                     Some(inst.into()),
                     None,
                 ) else {
-                    return 0;
+                    return (0, query);
                 };
                 // Real acrylic + Windows 11's rounded corners and soft shadow.
                 let dark = windows::core::BOOL(1);
@@ -285,7 +340,7 @@ pub fn show_at(owner: HWND, entries: Vec<Entry>, pt: POINT) -> u32 {
                 let _ = DwmExtendFrameIntoClientArea(hwnd, &MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 });
                 let Ok(gfx) = Gfx::new(hwnd, pw as u32, ph as u32) else {
                     let _ = DestroyWindow(hwnd);
-                    return 0;
+                    return (0, query);
                 };
                 (hwnd, gfx)
             }
@@ -293,9 +348,17 @@ pub fn show_at(owner: HWND, entries: Vec<Entry>, pt: POINT) -> u32 {
         let first = entries.iter().position(|e| matches!(e, Entry::Item { enabled: true, .. }));
         let mut appear = Spring::new(0.0, 0.002);
         appear.to(1.0, anim::spring(0.14, 0.1));
+        let searching = list.is_some();
+        let typed = !query.is_empty();
         MENU.with(|m| {
-            *m.borrow_mut() = Some(Menu { hwnd, gfx, scale, entries, hot: None, glow: Spring::new(first.unwrap_or(0) as f32, 0.002), appear, done: None, active: false, last: Instant::now(), origin })
+            let mut menu = Menu { hwnd, gfx, scale, entries, hot: None, glow: Spring::new(first.unwrap_or(0) as f32, 0.002), appear, done: None, active: false, last: Instant::now(), origin, h, list, query, typed: Instant::now() };
+            if typed {
+                let first = first_fit(&menu);
+                set_hot(&mut menu, first);
+            }
+            *m.borrow_mut() = Some(menu);
         });
+        SEARCHING.store(searching, std::sync::atomic::Ordering::Relaxed);
         // First frame drawn before the window shows: no empty acrylic flash.
         MENU.with(|m| {
             if let Some(m) = m.borrow_mut().as_mut() {
@@ -329,6 +392,8 @@ pub fn show_at(owner: HWND, entries: Vec<Entry>, pt: POINT) -> u32 {
                     crate::gfx::wait_vblank();
                 }
                 EAT_UP.store(0, std::sync::atomic::Ordering::Relaxed);
+                SEARCHING.store(false, std::sync::atomic::Ordering::Relaxed);
+                let _ = KillTimer(Some(hwnd), T_REFRESH);
                 if let Some(h) = mh {
                     let _ = UnhookWindowsHookEx(h);
                 }
@@ -357,10 +422,12 @@ pub fn show_at(owner: HWND, entries: Vec<Entry>, pt: POINT) -> u32 {
                 if (now == hwnd || now.is_invalid()) && !before.is_invalid() && before != hwnd && IsWindow(Some(before)).as_bool() {
                     let _ = SetForegroundWindow(before);
                 }
+                let mut query = String::new();
                 if let Some(m) = MENU.with(|m| m.borrow_mut().take()) {
+                    query = m.query;
                     SPARE.with(|s| *s.borrow_mut() = Some((hwnd, owner, m.gfx, m.scale)));
                 }
-                return id;
+                return (id, query);
             }
             // The menu's own frame and the app's (the dock under it keeps moving).
             let menu_moves = MENU.with(|m| m.borrow_mut().as_mut().is_some_and(frame));
@@ -405,7 +472,8 @@ fn draw(m: &Menu) {
     if !g.begin(m.scale) {
         return;
     }
-    let (ys, h) = layout(&m.entries);
+    let ys = layout(&m.entries).0;
+    let h = m.h;
     let a = m.appear.value.clamp(0.0, 1.0);
     g.alpha.set(a);
     // Grow out of the corner at the cursor, like iOS and macOS context menus.
@@ -436,11 +504,27 @@ fn draw(m: &Menu) {
         let fill = if hot_danger { hex(0xE5484D, 0.92) } else { [ACCENT[0], ACCENT[1], ACCENT[2], 0.88] };
         g.fill_rrect(PAD, y, W - PAD * 2.0, ITEM, 7.0, fill);
     }
-    for (i, e) in m.entries.iter().enumerate() {
+    for (i, e) in m.entries.iter().enumerate().take_while(|(i, _)| fits(m, *i)) {
         let y = ys[i];
         let hot = m.hot == Some(i);
         match e {
             Entry::Sep => g.fill_rect(PAD + 10.0, y + SEP / 2.0, W - PAD * 2.0 - 20.0, 1.0, hex(0xFFFFFF, 0.1)),
+            Entry::Search { hint } => {
+                let (fx, fy, fw, fh) = (PAD + 4.0, y + 4.0, W - PAD * 2.0 - 8.0, SEARCH - 8.0);
+                g.fill_rrect(fx, fy, fw, fh, 8.0, hex(0xFFFFFF, 0.07));
+                let rim = if m.query.is_empty() { hex(0xFFFFFF, 0.1) } else { [ACCENT[0], ACCENT[1], ACCENT[2], 0.75] };
+                g.stroke_rrect(fx + 0.5, fy + 0.5, fw - 1.0, fh - 1.0, 8.0, 1.0, rim);
+                g.icon(crate::theme::ic::SEARCH, fx + 16.0, fy + fh / 2.0, 13.0, hex(0xFFFFFF, 0.55));
+                let (tx, tw) = (fx + 32.0, fw - 40.0);
+                let shown = if m.query.is_empty() { 0.0 } else { g.measure(&m.query, 13.0, MEDIUM) };
+                if m.query.is_empty() {
+                    g.text(hint, tx, fy, tw, fh, 13.0, MEDIUM, Align::Left, hex(0xFFFFFF, 0.38));
+                } else {
+                    g.text(&m.query, tx, fy, tw, fh, 13.0, MEDIUM, Align::Left, hex(0xFFFFFF, 0.96));
+                }
+                // The caret, after the text: typing goes here.
+                g.fill_rect(tx + shown.min(tw) + 1.0, fy + 8.0, 1.5, fh - 16.0, ACCENT);
+            }
             Entry::Header { title, sub, image } => {
                 let (side, x) = (32.0, PAD + 8.0);
                 if let Some(img) = image {
@@ -485,9 +569,20 @@ fn draw(m: &Menu) {
     let _ = g.end();
 }
 
+/// Entry `i` is inside the menu's height (a search menu's long list is cut off).
+fn fits(m: &Menu, i: usize) -> bool {
+    let ys = layout(&m.entries[..=i.min(m.entries.len().saturating_sub(1))]).0;
+    m.entries.get(i).is_some_and(|e| ys[i] + e.height() <= m.h - PAD + 0.5)
+}
+
+/// The first choice shown.
+fn first_fit(m: &Menu) -> Option<usize> {
+    m.entries.iter().enumerate().position(|(i, e)| matches!(e, Entry::Item { enabled: true, .. }) && fits(m, i))
+}
+
 fn item_at(m: &Menu, y: f32) -> Option<usize> {
     let (ys, _) = layout(&m.entries);
-    m.entries.iter().enumerate().position(|(i, e)| matches!(e, Entry::Item { enabled: true, .. }) && y >= ys[i] && y < ys[i] + e.height())
+    m.entries.iter().enumerate().position(|(i, e)| matches!(e, Entry::Item { enabled: true, .. }) && y >= ys[i] && y < ys[i] + e.height() && fits(m, i))
 }
 
 fn move_hot(m: &mut Menu, dir: i32) {
@@ -495,7 +590,7 @@ fn move_hot(m: &mut Menu, dir: i32) {
     let mut i = m.hot.map(|h| h as i32).unwrap_or(if dir > 0 { -1 } else { n });
     for _ in 0..n {
         i = (i + dir).rem_euclid(n);
-        if matches!(m.entries[i as usize], Entry::Item { enabled: true, .. }) {
+        if matches!(m.entries[i as usize], Entry::Item { enabled: true, .. }) && fits(m, i as usize) {
             set_hot(m, Some(i as usize));
             return;
         }
@@ -513,6 +608,30 @@ fn set_hot(m: &mut Menu, h: Option<usize>) {
         }
         m.hot = h;
     }
+}
+
+/// The query changed: the list follows, its first result ready for Enter.
+fn requery(m: &mut Menu) {
+    let Some(list) = m.list.as_mut() else { return };
+    m.entries = list(&m.query);
+    m.typed = Instant::now();
+    m.hot = None;
+    let first = if m.query.is_empty() { None } else { first_fit(m) };
+    set_hot(m, first);
+    unsafe { SetTimer(Some(m.hwnd), T_REFRESH, 250, None) };
+}
+
+/// Types `c` (or Backspace / Ctrl+Backspace) into the search field.
+fn type_char(m: &mut Menu, c: char) {
+    match c {
+        '\u{8}' => {
+            m.query.pop();
+        }
+        '\u{7F}' => m.query.clear(),
+        c if !c.is_control() && m.query.chars().count() < QUERY_MAX => m.query.extend(c.to_lowercase()),
+        _ => return,
+    }
+    requery(m);
 }
 
 fn choose(m: &Menu) -> u32 {
@@ -547,20 +666,58 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 Some(LRESULT(0))
             }
             WM_KEYDOWN => {
+                let search = m.list.is_some();
                 match VIRTUAL_KEY(wp.0 as u16) {
                     VK_DOWN => move_hot(m, 1),
                     VK_UP => move_hot(m, -1),
-                    VK_RETURN | VK_SPACE => m.done = Some(choose(m)),
+                    VK_RETURN => m.done = Some(choose(m)),
+                    VK_SPACE if !search => m.done = Some(choose(m)),
+                    // Esc clears what was typed first, then closes.
+                    VK_ESCAPE if search && !m.query.is_empty() => {
+                        m.query.clear();
+                        requery(m);
+                    }
                     VK_ESCAPE => m.done = Some(0),
                     _ => {}
                 }
                 frame(m);
                 Some(LRESULT(0))
             }
+            // From the keyboard hook (the menu isn't in front, so no WM_CHAR comes): the key's
+            // character, typed here.
+            WM_MENU_TYPE if m.list.is_some() => {
+                let vk = VIRTUAL_KEY(wp.0 as u16);
+                let c = if vk == VK_BACK { 8 } else { (unsafe { MapVirtualKeyW(vk.0 as u32, MAPVK_VK_TO_CHAR) }) & 0xFFFF };
+                if let Some(c) = char::from_u32(c) {
+                    type_char(m, c);
+                    frame(m);
+                }
+                Some(LRESULT(0))
+            }
+            WM_CHAR if m.list.is_some() => {
+                if let Some(c) = char::from_u32(wp.0 as u32) {
+                    type_char(m, c);
+                    frame(m);
+                }
+                Some(LRESULT(0))
+            }
+            // Icons asked for while typing arrive: shown once in.
+            WM_TIMER if wp.0 == T_REFRESH => {
+                if m.typed.elapsed().as_secs() >= 2 {
+                    let _ = unsafe { KillTimer(Some(hwnd), T_REFRESH) };
+                } else if let Some(list) = m.list.as_mut() {
+                    m.entries = list(&m.query);
+                    if m.hot.is_some_and(|i| !matches!(m.entries.get(i), Some(Entry::Item { enabled: true, .. }))) {
+                        m.hot = None;
+                    }
+                    draw(m);
+                }
+                Some(LRESULT(0))
+            }
             // A click outside (the menu holds the mouse capture): dismiss, like a system menu.
             WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
                 let x = (lp.0 & 0xffff) as i16 as f32 / m.scale;
-                if x < 0.0 || x > W || y < 0.0 || y > layout(&m.entries).1 {
+                if x < 0.0 || x > W || y < 0.0 || y > m.h {
                     m.done.get_or_insert(0);
                 }
                 Some(LRESULT(0))
@@ -655,6 +812,44 @@ mod tests {
         });
         let owner = unsafe { CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!(""), WS_POPUP, 0, 0, 0, 0, None, None, None, None) }.unwrap();
         assert_eq!(show_at(owner, entries, POINT { x: 400, y: 200 }), 0);
+    }
+
+    /// A search menu on screen, typed into by messages to its window only: characters (as when it
+    /// has focus) and the keyboard hook's key presses (as when it hasn't) go into the field, the
+    /// list follows, Backspace and Esc clear, and Enter takes the first result.
+    #[test]
+    #[ignore = "shows a menu on screen"]
+    fn native_typing_filters_a_search_menu() {
+        use std::sync::{Arc, Mutex};
+        let names = ["Brave", "Calculator", "Camera", "Notepad"];
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let log = seen.clone();
+        let list = move |q: &str| {
+            log.lock().unwrap().push(q.to_string());
+            let mut e = vec![Entry::header("Add apps", "", None), Entry::search("Search apps"), Entry::Sep];
+            e.extend(names.iter().enumerate().filter(|(_, n)| n.to_lowercase().contains(q)).map(|(i, n)| Entry::item(10 + i as u32, *n)));
+            e
+        };
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            let h = unsafe { FindWindowW(w!("IsletMenu"), w!("Perch menu")) }.unwrap_or_default();
+            let post = |m: u32, wp: usize, lp: isize| {
+                let _ = unsafe { PostMessageW(Some(h), m, WPARAM(wp), LPARAM(lp)) };
+                std::thread::sleep(std::time::Duration::from_millis(60));
+            };
+            post(WM_CHAR, 'x' as usize, 1);
+            post(WM_KEYDOWN, VK_ESCAPE.0 as usize, 0); // clears, doesn't close
+            post(WM_CHAR, 'c' as usize, 1);
+            post(WM_MENU_TYPE, 'A' as usize, 0); // from the hook: typed as "a"
+            post(WM_MENU_TYPE, 'M' as usize, 0);
+            post(WM_MENU_TYPE, VK_BACK.0 as usize, 0);
+            post(WM_KEYDOWN, VK_RETURN.0 as usize, 0);
+        });
+        let owner = unsafe { CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!(""), WS_POPUP, 0, 0, 0, 0, None, None, None, None) }.unwrap();
+        let (id, query) = show_search(owner, String::new(), list);
+        assert_eq!(query, "ca");
+        assert_eq!(id, 11, "Enter takes the first match, Calculator");
+        assert_eq!(*seen.lock().unwrap(), ["", "x", "", "c", "ca", "cam", "ca"]);
     }
 
     /// The outside-click hook, fed synthetic low-level events (no real mouse): a press outside

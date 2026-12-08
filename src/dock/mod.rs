@@ -524,21 +524,15 @@ enum Job {
     Menu { win: usize, key: String, at: Option<POINT> },
     Stack { win: usize, key: String, at: POINT },
     Group { win: usize, key: String, at: POINT },
-    /// "Add apps": every installed app, a page of names at a time (`page` None: the pages).
-    Apps { at: usize, page: Option<usize> },
+    /// "Add apps": every installed app, a page of names at a time (`page` None: the pages, and
+    /// a search field with `query` typed in it).
+    Apps { at: usize, page: Option<usize>, query: String },
 }
 
 /// The icons of apps `ids` (Start's), for a menu: those not loaded yet are asked for, and waited
 /// for a moment (the menu can't add them once open).
 fn app_icons(ids: &[String]) -> Vec<Option<crate::gfx::Image>> {
-    let keys: Vec<(u64, String)> = ids.iter().map(|id| crate::launcher::shell_path(id)).map(|p| (icon_key(&p), p)).collect();
-    crate::with_app_pub(|a| {
-        let want: Vec<(u64, String)> = keys.iter().filter(|(k, _)| !a.thumbs.contains_key(k) && !a.icon_req.contains(k)).cloned().collect();
-        a.icon_req.extend(want.iter().map(|w| w.0));
-        if !want.is_empty() {
-            crate::sys::spawn_icons(want, icon_px() as i32);
-        }
-    });
+    let keys = ask_icons(ids);
     let t = Instant::now();
     loop {
         let have = crate::with_app_pub(|a| keys.iter().filter(|(k, _)| a.thumbs.contains_key(k)).count()).unwrap_or(0);
@@ -556,6 +550,74 @@ fn app_icons(ids: &[String]) -> Vec<Option<crate::gfx::Image>> {
     }
     crate::with_app_pub(|a| keys.iter().map(|(k, _)| a.thumbs.get(k).map(|i| crate::gfx::Image::new(i.w, i.h, i.px.clone()))).collect()).unwrap_or_else(|| keys.iter().map(|_| None).collect())
 }
+
+/// Asks for the icons of apps `ids` not loaded or asked for yet; their keys and paths.
+fn ask_icons(ids: &[String]) -> Vec<(u64, String)> {
+    let keys: Vec<(u64, String)> = ids.iter().map(|id| crate::launcher::shell_path(id)).map(|p| (icon_key(&p), p)).collect();
+    crate::with_app_pub(|a| {
+        let want: Vec<(u64, String)> = keys.iter().filter(|(k, _)| !a.thumbs.contains_key(k) && !a.icon_req.contains(k)).cloned().collect();
+        a.icon_req.extend(want.iter().map(|w| w.0));
+        if !want.is_empty() {
+            crate::sys::spawn_icons(want, icon_px() as i32);
+        }
+    });
+    keys
+}
+
+/// The icons of apps `ids` loaded so far, without waiting (the rest are asked for).
+fn app_icons_now(ids: &[String]) -> Vec<Option<crate::gfx::Image>> {
+    let keys = ask_icons(ids);
+    crate::with_app_pub(|a| keys.iter().map(|(k, _)| a.thumbs.get(k).map(|i| crate::gfx::Image::new(i.w, i.h, i.px.clone()))).collect()).unwrap_or_else(|| keys.iter().map(|_| None).collect())
+}
+
+/// The installed apps matching `query`, best first: names starting with it, then names with a
+/// word starting with it, then the rest that contain every word of it (alphabetical within each).
+fn search_apps(apps: &[crate::launcher::AppEntry], query: &str) -> Vec<usize> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let words: Vec<&str> = q.split_whitespace().collect();
+    let mut hits: Vec<(u8, usize)> = apps
+        .iter()
+        .enumerate()
+        .filter_map(|(i, app)| {
+            let name = app.name.to_lowercase();
+            if !words.iter().all(|w| name.contains(w)) {
+                return None;
+            }
+            let word_start = name.split(|c: char| !c.is_alphanumeric()).any(|w| w.starts_with(words[0]));
+            Some((if name.starts_with(&q) { 0 } else if word_start { 1 } else { 2 }, i))
+        })
+        .collect();
+    hits.sort();
+    hits.into_iter().map(|(_, i)| i).collect()
+}
+
+/// App `id` comes off the dock if it is on it, else goes on at `at`.
+fn toggle_app(at: usize, id: &str) {
+    crate::with_app_pub(|a| {
+        let c = &mut a.store.dock;
+        match c.items.iter().position(|i| matches!(&i.kind, DockKind::App { app } if app.eq_ignore_ascii_case(id))) {
+            Some(p) => {
+                c.items.remove(p);
+            }
+            None => {
+                c.add(at.min(c.items.len()), DockKind::App { app: id.to_string() });
+            }
+        }
+        a.store.save();
+        rebuild(a);
+    });
+}
+
+/// App `id` is on the dock.
+fn docked(id: &str) -> bool {
+    crate::with_app_pub(|a| a.store.dock.items.iter().any(|i| matches!(&i.kind, DockKind::App { app } if app.eq_ignore_ascii_case(id)))).unwrap_or(false)
+}
+
+/// Search results the Add apps menu lists at most (more than fit; it cuts them).
+const APPS_FOUND: usize = 40;
 
 /// Most apps one menu page lists (fits a 720 px screen).
 const APPS_PAGE: usize = 18;
@@ -2221,7 +2283,7 @@ fn run_job(hwnd: HWND) {
 
 fn run_one(hwnd: HWND, job: Job) {
     match job {
-        Job::Apps { at, page } => {
+        Job::Apps { at, page, query } => {
             let Some(apps) = crate::with_app_pub(|a| {
                 if a.apps.is_empty() {
                     a.apps = crate::launcher::list();
@@ -2233,16 +2295,45 @@ fn run_one(hwnd: HWND, job: Job) {
             let pages = app_pages(&apps);
             match page.and_then(|p| pages.get(p).cloned()) {
                 None => {
-                    // The pages, each with its first app's icon.
+                    // The pages, each with its first app's icon, under a search field; typing
+                    // lists the matching apps instead (checked ones are in the dock).
                     let firsts: Vec<String> = pages.iter().map(|(_, r)| apps[r.start].id.clone()).collect();
-                    let icons = app_icons(&firsts);
-                    let mut e = vec![Entry::header("Add apps", format!("{} apps installed", apps.len()), None), Entry::Sep];
-                    e.extend(pages.iter().zip(icons).enumerate().map(|(i, ((label, r), img))| Entry::item(100 + i as u32, format!("{label}\t{}", r.len())).icon(crate::theme::ic::APPS).image(img)));
-                    let cmd = crate::menu::show(hwnd, e);
-                    if let Some(p) = cmd.checked_sub(100).filter(|&p| (p as usize) < pages.len()) {
+                    let page_icons = app_icons(&firsts);
+                    let (all, labels) = (apps.clone(), pages.clone());
+                    let list = move |q: &str| {
+                        let found = search_apps(&all, q);
+                        let sub = match (q.trim().is_empty(), found.len()) {
+                            (true, _) => format!("{} apps installed", all.len()),
+                            (false, 0) => "No matches".to_string(),
+                            (false, 1) => "1 app found · checked apps are in the dock".to_string(),
+                            (false, n) => format!("{n} apps found · checked apps are in the dock"),
+                        };
+                        let mut e = vec![Entry::header("Add apps", sub, None), Entry::search("Search apps"), Entry::Sep];
+                        if q.trim().is_empty() {
+                            // The menu keeps its entries; the page icons are copied for each list.
+                            let icons = page_icons.iter().map(|i| i.as_ref().map(|i| crate::gfx::Image::new(i.w, i.h, i.px.clone())));
+                            e.extend(labels.iter().zip(icons).enumerate().map(|(i, ((label, r), img))| Entry::item(100 + i as u32, format!("{label}\t{}", r.len())).icon(crate::theme::ic::APPS).image(img)));
+                        } else if found.is_empty() {
+                            e.push(Entry::note("No apps match"));
+                        } else {
+                            let found = &found[..found.len().min(APPS_FOUND)];
+                            let icons = app_icons_now(&found.iter().map(|&i| all[i].id.clone()).collect::<Vec<_>>());
+                            e.extend(found.iter().zip(icons).map(|(&i, img)| Entry::check(1000 + i as u32, all[i].name.clone(), docked(&all[i].id)).image(img).icon(crate::theme::ic::APPS)));
+                        }
+                        e
+                    };
+                    let (cmd, query) = crate::menu::show_search(hwnd, query, list);
+                    let next = if let Some(p) = cmd.checked_sub(1000).and_then(|i| apps.get(i as usize)) {
+                        // On or off the dock; the search opens again for the next one.
+                        toggle_app(at, &p.id);
+                        Some(Job::Apps { at, page: None, query })
+                    } else {
+                        cmd.checked_sub(100).filter(|&p| (p as usize) < pages.len()).map(|p| Job::Apps { at, page: Some(p as usize), query: String::new() })
+                    };
+                    if let Some(job) = next {
                         crate::with_app_pub(|a| {
                             if let Some(ds) = a.dock.as_mut() {
-                                ds.job = Some(Job::Apps { at, page: Some(p as usize) });
+                                ds.job = Some(job);
                             }
                         });
                     }
@@ -2251,7 +2342,6 @@ fn run_one(hwnd: HWND, job: Job) {
                     let list = &apps[r];
                     let ids: Vec<String> = list.iter().map(|x| x.id.clone()).collect();
                     let icons = app_icons(&ids);
-                    let docked = |id: &str| crate::with_app_pub(|a| a.store.dock.items.iter().any(|i| matches!(&i.kind, DockKind::App { app } if app.eq_ignore_ascii_case(id)))).unwrap_or(false);
                     let mut e = vec![
                         Entry::header("Add apps", format!("{label} · checked apps are in the dock"), None),
                         Entry::Sep,
@@ -2265,25 +2355,13 @@ fn run_one(hwnd: HWND, job: Job) {
                     // opens again, for the next one.
                     let mut again = next;
                     if let Some(app) = cmd.checked_sub(100).and_then(|i| list.get(i as usize)) {
-                        crate::with_app_pub(|a| {
-                            let c = &mut a.store.dock;
-                            match c.items.iter().position(|i| matches!(&i.kind, DockKind::App { app: x } if x.eq_ignore_ascii_case(&app.id))) {
-                                Some(p) => {
-                                    c.items.remove(p);
-                                }
-                                None => {
-                                    c.add(at.min(c.items.len()), DockKind::App { app: app.id.clone() });
-                                }
-                            }
-                            a.store.save();
-                            rebuild(a);
-                        });
+                        toggle_app(at, &app.id);
                         again = Some(page);
                     }
                     if let Some(p) = again {
                         crate::with_app_pub(|a| {
                             if let Some(ds) = a.dock.as_mut() {
-                                ds.job = Some(Job::Apps { at, page: p });
+                                ds.job = Some(Job::Apps { at, page: p, query: String::new() });
                             }
                         });
                     }
@@ -3857,7 +3935,7 @@ fn menu_cmd(a: &mut App, wi: usize, key: &str, cmd: u32) -> bool {
         }
         M_ADD_APPS => {
             if let Some(ds) = a.dock.as_mut() {
-                ds.job = Some(Job::Apps { at, page: None });
+                ds.job = Some(Job::Apps { at, page: None, query: String::new() });
             }
             false
         }
@@ -4394,6 +4472,21 @@ otes.txt".into() }, DockKind::Separator, DockKind::RecycleBin]);
         add_mac_apps(&mut c, |id| have.contains(&id));
         assert_eq!(c.items.len(), kinds.len());
         assert!(other_browser("MSEdge") && other_browser(r"C:\Program Files\Google\Chrome\Application\chrome.exe") && !other_browser("Brave"));
+    }
+
+    #[test]
+    fn app_search_ranks_name_then_word_then_anywhere() {
+        let apps: Vec<crate::launcher::AppEntry> = ["Calculator", "Google Chrome", "Microsoft Teams", "Visual Studio Code", "Xbox", "Character Map", "Notepad"]
+            .iter()
+            .map(|n| crate::launcher::AppEntry { name: n.to_string(), id: n.to_string() })
+            .collect();
+        let names = |q: &str| search_apps(&apps, q).into_iter().map(|i| apps[i].name.as_str()).collect::<Vec<_>>();
+        // Starts with it, then a word starting with it, then anywhere (alphabetical inside each).
+        assert_eq!(names("c"), ["Calculator", "Character Map", "Google Chrome", "Visual Studio Code", "Microsoft Teams"]);
+        assert_eq!(names("CODE"), ["Visual Studio Code"], "case doesn't matter");
+        assert_eq!(names("studio vis"), ["Visual Studio Code"], "every word, any order");
+        assert_eq!(names("  "), Vec::<&str>::new(), "nothing typed: no results");
+        assert_eq!(names("zz"), Vec::<&str>::new());
     }
 
     #[test]
