@@ -94,8 +94,11 @@ enum Item {
 struct TrayIcon {
     name: String,
     exe: String,
-    img: Option<(u32, u32, Vec<u8>)>,
+    img: TrayImg,
 }
+
+/// A tray app's picture, shared (not copied) with the panel that draws it every frame.
+pub type TrayImg = Option<std::rc::Rc<(u32, u32, Vec<u8>)>>;
 
 /// What a menu is about: an item, or the bar itself.
 type Job = (HWND, Option<Item>, POINT);
@@ -1001,7 +1004,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 
 fn set_tray(a: &mut App, list: Vec<crate::tray::TrayIcon>) {
     let Some(bars) = a.menubar.as_mut() else { return };
-    bars.tray = list.into_iter().map(|t| TrayIcon { name: t.name, exe: t.exe, img: t.img }).collect();
+    bars.tray = list.into_iter().map(|t| TrayIcon { name: t.name, exe: t.exe, img: t.img.map(std::rc::Rc::new) }).collect();
     bars.sig = 0;
 }
 
@@ -1511,7 +1514,7 @@ fn run_job() {
 }
 
 /// The tray's apps: name, program, icon.
-pub fn tray_apps(a: &App) -> Vec<(String, String, Option<(u32, u32, Vec<u8>)>)> {
+pub fn tray_apps(a: &App) -> Vec<(String, String, TrayImg)> {
     a.menubar.as_ref().map(|m| m.tray.iter().map(|t| (t.name.clone(), t.exe.clone(), t.img.clone())).collect()).unwrap_or_default()
 }
 
@@ -1532,7 +1535,7 @@ pub fn rescan_tray(a: &mut App) {
 /// A tray app's actions, like the taskbar's plus End task, in a menu beside `panel` (screen
 /// pixels) level with its row at `row`. Runs the menu: call with the App free. `true` once one was
 /// chosen.
-pub fn tray_actions(owner: HWND, app: (String, String, Option<(u32, u32, Vec<u8>)>), panel: RECT, row: i32) -> bool {
+pub fn tray_actions(owner: HWND, app: (String, String, TrayImg), panel: RECT, row: i32) -> bool {
     use crate::menu::Entry;
     let (name, exe, img) = app;
     let path = crate::tray::resolve(&exe);
@@ -1544,7 +1547,7 @@ pub fn tray_actions(owner: HWND, app: (String, String, Option<(u32, u32, Vec<u8>
     }).collect();
     let stem = path.rsplit(['\\', '/']).next().unwrap_or(&path).to_string();
     let entries = vec![
-        Entry::header(name.clone(), if pids.is_empty() { "Not running".to_string() } else { stem }, img.map(|(w, h, px)| crate::gfx::Image::new(w, h, px))),
+        Entry::header(name.clone(), if pids.is_empty() { "Not running".to_string() } else { stem }, img.map(|i| crate::gfx::Image::new(i.0, i.1, i.2.clone()))),
         Entry::item(A_OPEN, "Open").icon(ic::OPEN),
         Entry::item(A_APP_MENU, format!("{name}'s menu…")).icon(ic::MORE),
         Entry::item(A_EXPLORER, "Show in File Explorer").icon(ic::FOLDER).enabled(std::path::Path::new(&path).is_absolute()),

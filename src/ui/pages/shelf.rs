@@ -131,17 +131,35 @@ impl Ui<'_> {
             return;
         };
         if let Some(qr) = &a.share_qr {
-            let pad = 12.0;
+            let pad = 14.0;
             let (qx, full) = draw_qr(g, a.scale, qr, x + pad, y + h / 2.0, h - pad * 2.0);
-            let tx = qx + full + 18.0;
-            let tw = x + w - tx - pad;
-            g.text("Scan with your phone", tx, y + pad, tw, 22.0, 14.0, SEMIBOLD, Align::Left, WHITE);
-            g.text("The shelf and clipboard open in its browser. Same Wi-Fi, no app.", tx, y + pad + 22.0, tw, 20.0, 12.0, MEDIUM, Align::Left, DIM);
+            let tx = qx + full + 24.0;
+            let tw = x + w - tx - pad - 6.0;
+            let mut ty = y + pad + 2.0;
+            // Live badge, then what it is.
+            g.fill_rrect(tx, ty, 62.0, 22.0, 11.0, with_alpha(GREEN, 0.16));
+            g.circle(tx + 12.0, ty + 11.0, 3.5, GREEN);
+            g.text("Live", tx + 21.0, ty, 40.0, 22.0, 11.5, SEMIBOLD, Align::Left, GREEN);
+            ty += 32.0;
+            g.text("Open Perch on your phone", tx, ty, tw, 26.0, 19.0, SEMIBOLD, Align::Left, WHITE);
+            ty += 30.0;
+            ty += g.text_wrapped("Scan it with the camera: it opens in the browser, no app.", tx, ty, tw, 12.5, MEDIUM, DIM, true) + 12.0;
+            // What the phone gets, one line each.
+            for (icon, line) in [(ic::CLIPBOARD, "Clipboard and shelf, live both ways"), (ic::HOME, "Add to Home Screen to open it like an app"), (ic::WIFI, "Works on this Wi-Fi only, nothing leaves it")] {
+                if ty + 20.0 > y + h - pad - 40.0 {
+                    break; // a short card keeps room for the buttons
+                }
+                g.fill_rrect(tx, ty, 20.0, 20.0, 6.0, hex(0xFFFFFF, 0.08));
+                g.icon(icon, tx + 10.0, ty + 10.0, 10.5, hex(0xFFFFFF, 0.8));
+                g.text(line, tx + 30.0, ty, tw - 30.0, 20.0, 12.0, MEDIUM, Align::Left, hex(0xFFFFFF, 0.72));
+                ty += 24.0;
+            }
             // Bottom row: Stop on the left, the address beside it.
-            let by = y + h - pad - 26.0;
+            let by = y + h - pad - 28.0;
             let bw = self.button(tx, by, "Stop sharing", None, Act::PhoneStop, Style::Danger);
             let host = url.trim_start_matches("http://").split('/').next().unwrap_or("");
-            g.text(host, tx + bw + 12.0, by, tw - bw - 12.0, 26.0, 11.5, MEDIUM, Align::Left, FAINT);
+            g.icon(ic::LINK, tx + bw + 20.0, by + 13.0, 11.0, FAINT);
+            g.text(host, tx + bw + 32.0, by, tw - bw - 32.0, 26.0, 12.0, MEDIUM, Align::Left, FAINT);
         }
     }
 

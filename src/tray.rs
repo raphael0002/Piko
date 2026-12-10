@@ -1,4 +1,4 @@
-//! Hidden tray icons in the quick panel. Windows 11 keeps every notification-area icon's
+//! Hdecode_read("IconSnapshot").and_then(|png| decode_png(&png, 32))(crate::share::APP_ICON_PNG, LOGO_PX as u32)dden tray icons in the quick panel. Windows 11 keeps every notification-area icon's
 //! program, tooltip, "shown on the taskbar" flag and a PNG snapshot under
 //! HKCU\Control Panel\NotifyIconSettings; Perch lists the hidden ones whose program is running.
 //! Clicks go to the real icon (UI Automation; right clicks via Explorer), and whatever popup
@@ -17,6 +17,9 @@ use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::Win32::System::Variant::VARIANT;
+
+/// Pixels an app's logo is loaded at: crisp at the panel's 24 px on a 250% display.
+const LOGO_PX: i32 = 64;
 
 /// One hidden tray icon.
 pub struct TrayIcon {
@@ -118,9 +121,14 @@ fn icons(promoted_too: bool, max: usize) -> Vec<TrayIcon> {
             let tip = read("InitialTooltip").map(text).unwrap_or_default();
             let tip = tip.lines().next().unwrap_or("").trim().to_string();
             let fallback = crate::sys::file_description(&resolve(&exe)).unwrap_or_else(|| stem.trim_end_matches(".exe").to_string());
-            // Perch's own entry: our icon, not Windows' snapshot of it (taken once, so it keeps
-            // whatever icon an earlier build had).
-            let img = if stem == own_exe() { crate::sys::app_icon().and_then(|i| crate::sys::icon_pixels(i, 32)) } else { read("IconSnapshot").and_then(|png| decode_png(&png)) };
+            // The app's own logo, sharp at any scale; Windows' snapshot of its tray icon (16-32 px,
+            // taken once, sometimes a status glyph) only when the program has no icon of its own.
+            // Perch's own: the brand icon (the shell may still cache an earlier build's).
+            let img = if stem == own_exe() {
+                decode_png(crate::share::APP_ICON_PNG, LOGO_PX as u32)
+            } else {
+                crate::sys::app_logo(&resolve(&exe), LOGO_PX).or_else(|| read("IconSnapshot").and_then(|png| decode_png(&png, 32)))
+            };
             let name = if tip.is_empty() { fallback } else { tip };
             if out.iter().any(|t| t.name == name) {
                 continue; // one program's helpers often share its tooltip
@@ -133,9 +141,9 @@ fn icons(promoted_too: bool, max: usize) -> Vec<TrayIcon> {
     out
 }
 
-fn decode_png(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+fn decode_png(bytes: &[u8], max: u32) -> Option<(u32, u32, Vec<u8>)> {
     let stream = unsafe { windows::Win32::UI::Shell::SHCreateMemStream(Some(bytes))? };
-    crate::sys::decode_stream(&stream, 32)
+    crate::sys::decode_stream(&stream, max)
 }
 
 static MENU_ACTIVE: AtomicBool = AtomicBool::new(false);

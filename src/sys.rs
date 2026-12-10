@@ -334,6 +334,12 @@ pub fn spawn_icons(items: Vec<(u64, String)>, size: i32) {
     });
 }
 
+/// A program's own icon (its logo), cropped to what shows like the dock's icons, at `size` px.
+/// Blocking.
+pub fn app_logo(path: &str, size: i32) -> Option<(u32, u32, Vec<u8>)> {
+    thumb_flags(path, size, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK).map(|(w, h, px)| crate::app::normalize_icon(w, h, &px))
+}
+
 /// An image (or any file's shell thumbnail) as BGRA pixels, at most `size` px. Blocking.
 pub fn image_pixels(path: &str, size: i32) -> Option<(u32, u32, Vec<u8>)> {
     thumb(path, size)

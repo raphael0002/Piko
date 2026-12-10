@@ -1215,6 +1215,8 @@ impl App {
             // One width for every page: tabs stay put under the cursor, pages morph in height only.
             Page::Media => (PAGE_W, 204.0),
             // One row of tiles when it fits, two rows that scroll sideways when it doesn't.
+            // The phone code gets room to be read from across a desk.
+            Page::Shelf if self.show_qr => (PAGE_W, 330.0),
             Page::Shelf => (PAGE_W, if self.store.shelf.len() > crate::ui::SHELF_ONE_ROW { 300.0 } else { 214.0 }),
             Page::Clipboard => (PAGE_W, if self.clip_view().is_empty() { 262.0 } else { (TOP + 68.0 + self.clip_view().len() as f32 * 44.0 + 8.0).clamp(220.0, 320.0) }),
             Page::Focus => (PAGE_W, 236.0),

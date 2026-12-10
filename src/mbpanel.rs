@@ -1158,16 +1158,16 @@ fn tray(a: &App, icons: &mut HashMap<String, Image>, dc: &mut Dc) -> f32 {
         let g = dc.g;
         dc.row_bg(Hit::App(i), ry, ROW);
         match img {
-            Some((w, h, px)) => {
-                let im = icons.entry(exe.clone()).or_insert_with(|| Image::new(*w, *h, px.clone()));
-                g.image(im, PAD + 6.0, ry + (ROW - 20.0) / 2.0, 20.0, 20.0, 4.0, 1.0);
+            Some(px) => {
+                let im = icons.entry(exe.clone()).or_insert_with(|| Image::new(px.0, px.1, px.2.clone()));
+                g.image(im, PAD + 4.0, ry + (ROW - 24.0) / 2.0, 24.0, 24.0, 5.0, 1.0);
             }
             None => {
-                g.fill_rrect(PAD + 6.0, ry + (ROW - 20.0) / 2.0, 20.0, 20.0, 5.0, fg(0.14));
-                g.icon(ic::APPS, PAD + 16.0, ry + ROW / 2.0, 10.0, fg(0.96));
+                g.fill_rrect(PAD + 4.0, ry + (ROW - 24.0) / 2.0, 24.0, 24.0, 6.0, fg(0.14));
+                g.icon(ic::APPS, PAD + 16.0, ry + ROW / 2.0, 12.0, fg(0.96));
             }
         }
-        g.text(name, PAD + 36.0, ry, W - PAD * 2.0 - 44.0, ROW, 13.0, MEDIUM, Align::Left, fg(0.96));
+        g.text(name, PAD + 38.0, ry, W - PAD * 2.0 - 46.0, ROW, 13.0, MEDIUM, Align::Left, fg(0.96));
         dc.hit(Hit::App(i), [PAD - 6.0, ry, W - (PAD - 6.0) * 2.0, ROW]);
     });
     y += 4.0;
