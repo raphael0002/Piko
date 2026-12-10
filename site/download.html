@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Download Piko for Windows</title>
+<meta name="description" content="Download Piko for Windows 10 and 11: one 3.8 MB app, installs per user with no administrator prompt. Plus the Android companion.">
+<meta name="theme-color" content="#ffffff">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="assets/favicon.ico" sizes="any">
+<link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+<link rel="preload" href="assets/fonts/inter-tight.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/style.css">
+<script src="assets/site.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="nav">
+  <div class="wrap">
+    <nav class="nav-links" aria-label="Main">
+      <a href="index.html#features">Features</a>
+      <a href="index.html#desktop">Dock &amp; menu bar</a>
+      <a href="index.html#made-for">Made for</a>
+      <a href="privacy.html">Privacy</a>
+    </nav>
+    <a class="nav-logo" href="index.html" aria-label="Piko home"><svg><use href="assets/icons.svg#logo"/></svg></a>
+    <div class="nav-right">
+      <a href="#android">Android app</a>
+      <a href="#faq">Help</a>
+      <a class="btn btn-primary btn-sm" href="https://github.com/raphael0002/Piko/releases/latest/download/piko.exe">Download</a>
+      <button class="menu-btn" aria-label="Menu" aria-expanded="false" aria-controls="sheet"><span></span><span></span></button>
+    </div>
+    <div class="sheet" id="sheet">
+      <a href="index.html#features">Features</a>
+      <a href="index.html#desktop">Dock &amp; menu bar</a>
+      <a href="index.html#made-for">Made for</a>
+      <a href="#android">Android app</a>
+      <a href="#faq">Help</a>
+      <a href="privacy.html">Privacy</a>
+    </div>
+  </div>
+</header>
+
+<main id="main">
+<div class="page-hero">
+  <div class="wrap">
+    <h1 class="display reveal">Download Piko.</h1>
+    <p class="lede reveal" style="--i:1">One small app for Windows 10 and 11. It installs for you alone, needs no administrator prompt and updates itself, signed.</p>
+
+    <div class="dl" id="windows">
+      <div class="dl-main reveal-scale">
+        <div class="paint" aria-hidden="true">
+          <i class="blob" style="left:-12%;top:-25%;width:70%;height:85%;background:#2f7d55"></i>
+          <i class="blob" style="left:40%;top:-30%;width:62%;height:75%;background:#7cc489"></i>
+          <i class="blob" style="left:58%;top:35%;width:55%;height:80%;background:#0f3b2c"></i>
+          <i class="blob" style="left:-8%;top:55%;width:50%;height:62%;background:#e8622a"></i>
+          <i class="streak" style="left:20%;top:40%;width:34%;height:9%;background:#ff7b3a"></i>
+        </div>
+        <img class="icon" src="assets/app-icon.svg" width="84" height="84" alt="">
+        <h2>Piko for Windows</h2>
+        <p>The notch, the dock and the menu bar in one 3.8 MB app. Run it and choose Install, or try it without installing.</p>
+        <div class="meta">
+          <span>Version <span data-rel="version">1.0.0</span></span>
+          <span data-rel="size">3.8 MB</span>
+          <span>Windows 10 &amp; 11, 64-bit</span>
+          <span data-rel="date"></span>
+        </div>
+        <div class="btn-row">
+          <a class="btn btn-primary" href="https://github.com/raphael0002/Piko/releases/latest/download/piko.exe"><svg><use href="assets/icons.svg#windows"/></svg>Download for Windows</a>
+          <a class="btn btn-soft" href="#android">Android companion</a>
+        </div>
+      </div>
+
+      <div class="dl-side">
+        <div class="box reveal" style="--i:1" id="requirements">
+          <h3>Requirements</h3>
+          <ul>
+            <li>Windows 10 or Windows 11, 64-bit</li>
+            <li>About 22 MB of memory at idle, 4 MB on disk</li>
+            <li>No administrator rights, no runtime to install</li>
+          </ul>
+        </div>
+        <div class="box reveal" style="--i:2" id="android">
+          <h3>Android companion</h3>
+          <p>Optional. Pairs by QR in one step for clipboard both ways, photos, files and your phone's notifications on the PC. <span data-rel="apk-size">2.8 MB</span>.</p>
+          <a class="btn btn-primary btn-sm" href="https://github.com/raphael0002/Piko/releases/latest/download/piko-companion.apk"><svg><use href="assets/icons.svg#android"/></svg>Download the APK</a>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<section style="padding-top:120px">
+  <div class="wrap">
+    <h2 class="h2 reveal">Up and running in a minute.</h2>
+    <div class="steps">
+      <div class="reveal"><h3 class="h3">Download</h3><p>Get <b>piko.exe</b>. It is the whole app: no installer to run first, nothing else to fetch.</p></div>
+      <div class="reveal" style="--i:1"><h3 class="h3">Run it and choose Install</h3><p>Piko copies itself to your user folder and adds a Start menu entry. Windows may show “Windows protected your PC” the first time: choose <b>More info</b>, then <b>Run anyway</b>.</p></div>
+      <div class="reveal" style="--i:2"><h3 class="h3">Make it yours</h3><p>The notch appears at the top of your screen. Open Settings from it to pick a theme, turn on the dock and menu bar and pair your phone.</p></div>
+    </div>
+
+    <div class="hash reveal" id="verify">
+      <b style="color:var(--ink)">Verify your download.</b> Every release lists its SHA-256 checksums and is built by GitHub Actions.
+      <span data-rel-sha hidden>This version's checksum: <code data-rel="sha"></code></span>
+      In PowerShell: <code>Get-FileHash .\piko.exe -Algorithm SHA256</code>
+    </div>
+  </div>
+</section>
+
+<section id="faq" style="padding-top:120px">
+  <div class="wrap">
+    <h2 class="h2 reveal" style="text-align:center">Questions, answered.</h2>
+    <div class="faq reveal">
+      <details><summary>Is Piko free?</summary><p>Yes. Piko is free and open source under the MIT License. There is no account, no subscription and no ads.</p></details>
+      <details><summary>Why does Windows say it protected my PC?</summary><p>SmartScreen warns about apps that are new or not yet signed with a paid code-signing certificate. Piko is built in the open and each release lists its checksums, so you can verify the file before choosing More info, then Run anyway.</p></details>
+      <details><summary>What happens to the Windows taskbar?</summary><p>Nothing unless you want it to. The dock can stand in for the taskbar, and turning the dock off gives the taskbar back. A small watchdog also restores it if Piko ever stops.</p></details>
+      <details><summary>Does Piko send my data anywhere?</summary><p>No. There is no telemetry. Piko only goes online for things you turn on, like the update check, lyrics or your calendar link. Read the <a href="privacy.html">privacy page</a> for the full list.</p></details>
+      <details><summary>How do updates work?</summary><p>Piko checks once a day and asks before installing. It only installs a file whose checksum and Ed25519 signature both match the release.</p></details>
+      <details><summary>Do I need the Android app?</summary><p>No. Quick Share works with any Android phone without an app, and iPhone works through Shortcuts or the browser. The companion app adds clipboard sync and phone notifications.</p></details>
+      <details><summary>How do I uninstall it?</summary><p>Open Windows Settings, then Apps, find Piko and choose Uninstall. Your taskbar and settings go back to how they were.</p></details>
+    </div>
+  </div>
+</section>
+
+<div class="cta">
+  <div class="wrap">
+    <h2 class="display reveal">Give your desktop a notch.</h2>
+    <div class="btn-row reveal" style="--i:1">
+      <a class="btn btn-primary" href="https://github.com/raphael0002/Piko/releases/latest/download/piko.exe">Download free</a>
+      <a class="btn btn-soft" href="index.html">Take the tour</a>
+    </div>
+  </div>
+</div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <div class="foot">
+      <div>
+        <a class="brand" href="index.html"><svg><use href="assets/icons.svg#logo"/></svg>Piko</a>
+        <blockquote class="quote">“Less, but better.”<cite>Dieter Rams</cite></blockquote>
+      </div>
+      <nav aria-label="Product"><h2>Product</h2><ul>
+        <li><a href="index.html#features">The notch</a></li><li><a href="index.html#desktop">Dock &amp; menu bar</a></li><li><a href="index.html#made-for">Made for</a></li><li><a href="download.html">Download</a></li></ul>
+        <a class="explore" href="download.html#faq">Questions<svg><use href="assets/icons.svg#arrow-right"/></svg></a></nav>
+      <nav aria-label="Download"><h2>Download</h2><ul>
+        <li><a href="download.html#windows">Windows</a></li><li><a href="download.html#android">Android companion</a></li><li><a href="download.html#requirements">Requirements</a></li><li><a href="download.html#verify">Verify a download</a></li></ul></nav>
+      <nav aria-label="Trust"><h2>Trust</h2><ul>
+        <li><a href="privacy.html">Privacy</a></li><li><a href="privacy.html#security">Security</a></li><li><a href="privacy.html#updates">Signed updates</a></li><li><a href="privacy.html#licences">Licences</a></li></ul></nav>
+      <nav aria-label="Piko for"><h2>Piko for</h2><ul>
+        <li><a href="index.html#made-for">Music</a></li><li><a href="index.html#made-for">Meetings</a></li><li><a href="index.html#made-for">Your phone</a></li><li><a href="index.html#made-for">Focus</a></li></ul></nav>
+    </div>
+    <div class="legal">
+      <div><span>© 2026 Piko. MIT License.</span><a href="privacy.html">Privacy</a><a href="privacy.html#licences">Licences</a><span>No cookies, no tracking</span></div>
+      <span class="ver"><i></i><span>Version <span data-rel="version">1.0.0</span> · Windows 10 &amp; 11</span></span>
+    </div>
+  </div>
+</footer>
+</body>
+</html>
