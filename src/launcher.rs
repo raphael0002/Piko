@@ -127,7 +127,7 @@ fn initials(name: &str) -> String {
 
 // ---------------- workspaces ----------------
 
-/// Programs behind the visible app windows right now (deduplicated, Islet itself excluded):
+/// Programs behind the visible app windows right now (deduplicated, Perch itself excluded):
 /// what "Save open apps" stores.
 pub fn open_apps() -> Vec<String> {
     use windows::core::BOOL;
@@ -143,7 +143,7 @@ pub fn open_apps() -> Vec<String> {
             if visible && !tool && !owned {
                 if let Some(p) = sys::window_exe(h) {
                     let l = p.to_lowercase();
-                    let shell = ["\\explorer.exe", "\\perch.exe", "\\islet.exe", "applicationframehost.exe", "\\textinputhost.exe", "\\shellexperiencehost.exe", "\\searchhost.exe", "\\startmenuexperiencehost.exe"].iter().any(|s| l.ends_with(s));
+                    let shell = ["\\explorer.exe", "\\perch.exe", "\\perch.exe", "applicationframehost.exe", "\\textinputhost.exe", "\\shellexperiencehost.exe", "\\searchhost.exe", "\\startmenuexperiencehost.exe"].iter().any(|s| l.ends_with(s));
                     if !shell && !out.iter().any(|x| x.eq_ignore_ascii_case(&p)) {
                         out.push(p);
                     }

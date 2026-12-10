@@ -252,6 +252,54 @@ pub fn image_surface(w: u32, h: u32, px: &[u8]) -> Result<CompositionDrawingSurf
     }
 }
 
+/// A composition path from a Direct2D path that `build` draws (pixels).
+pub fn path(build: impl FnOnce(&ID2D1GeometrySink)) -> Result<CompositionPath> {
+    let s = shared()?;
+    unsafe {
+        let g = s.factory.CreatePathGeometry()?;
+        let sink = g.Open()?;
+        build(&sink);
+        sink.Close()?;
+        let src: IGeometrySource2D = GeometrySource(g.cast()?).into();
+        CompositionPath::Create(&src)
+    }
+}
+
+/// `text` (`px` pixels high, semibold) in `ink` on a pill of `pill`, drawn once into a surface:
+/// (surface, width, height) in pixels.
+pub fn label_surface(text: &str, px: f32, ink: Rgba, pill: Rgba) -> Result<(CompositionDrawingSurface, f32, f32)> {
+    let s = shared()?;
+    let d2d = |c: Rgba| D2D1_COLOR_F { r: c[0], g: c[1], b: c[2], a: c[3] };
+    unsafe {
+        let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+        let family = pick_font(&dw, &["Segoe UI Variable Text", "Segoe UI"]);
+        let f = dw.CreateTextFormat(&family, None, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, px, windows::core::w!("en-us"))?;
+        f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        let l = dw.CreateTextLayout(&wide, &f, 10_000.0, px * 2.0)?;
+        let mut m = DWRITE_TEXT_METRICS::default();
+        l.GetMetrics(&mut m)?;
+        let (pad_x, pad_y) = ((px * 0.85).round(), (px * 0.45).round());
+        let (w, h) = ((m.width + pad_x * 2.0).ceil(), (m.height + pad_y * 2.0).ceil());
+        let surface = s.gdev.CreateDrawingSurface(windows::Foundation::Size { Width: w, Height: h }, DirectXPixelFormat::B8G8R8A8UIntNormalized, DirectXAlphaMode::Premultiplied)?;
+        let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
+        let mut off = POINT::default();
+        let dc: ID2D1DeviceContext = interop.BeginDraw(None, &mut off)?;
+        dc.SetDpi(96.0, 96.0);
+        // The surface may sit inside an atlas at `off`.
+        dc.SetTransform(&Matrix3x2::translation(off.x as f32, off.y as f32));
+        dc.Clear(Some(&D2D1_COLOR_F::default()));
+        if let Ok(b) = dc.CreateSolidColorBrush(&d2d(pill), None) {
+            dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: rect(0.0, 0.0, w, h), radiusX: h / 2.0, radiusY: h / 2.0 }, &b);
+            b.SetColor(&d2d(ink));
+            dc.DrawTextLayout(Vector2 { X: pad_x, Y: pad_y }, &l, &b, D2D1_DRAW_TEXT_OPTIONS_NONE);
+        }
+        dc.SetTransform(&Matrix3x2::identity());
+        interop.EndDraw()?;
+        Ok((surface, w, h))
+    }
+}
+
 impl Gfx {
     pub fn new(hwnd: HWND, px_w: u32, px_h: u32) -> Result<Self> {
         unsafe {

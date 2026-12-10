@@ -3,7 +3,7 @@
 //! Field numbers are transcribed by hand from the .proto files Google publishes
 //! in Chromium / google/nearby (Apache License 2.0), as collected by NearDrop:
 //! offline_wire_formats.proto, ukey.proto, securemessage.proto, securegcm.proto,
-//! device_to_device_messages.proto and wire_format.proto. Only the fields Islet
+//! device_to_device_messages.proto and wire_format.proto. Only the fields Perch
 //! reads or writes are declared; prost skips the rest. Enums are plain `i32`s
 //! with the constants below (same varint encoding, no derive boilerplate).
 

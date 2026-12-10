@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Perch mark's small-size cut (brand/perch-logo/03-windows-icons/perch-tray-white.svg), for
+     the status bar and in-app badges. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <group android:scaleX="0.09794" android:scaleY="0.09794"
+        android:translateX="-0.5357" android:translateY="-0.5357">
+        <path android:fillColor="#FFFFFFFF"
+            android:pathData="M97,24H149A37,37 0,0 1,185.99 60.36A18,18 0,0 0,204.74 78.03A30,30 0,1 1,178.89 120.86A40,40 0,0 0,142.75 98H97A37,37 0,0 1,97 24ZM159,232H107A37,37 0,0 1,70.01 195.64A18,18 0,0 0,51.26 177.97A30,30 0,1 1,77.11 135.14A40,40 0,0 0,113.25 158H159A37,37 0,0 1,159 232Z" />
+    </group>
+</vector>

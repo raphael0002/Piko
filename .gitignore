@@ -36,19 +36,10 @@ CLAUDE.md
 /companion/android/app/src/test/
 /companion/android/app/src/androidTest/
 
-# Brand working files. Keep the assets loaded by the desktop and sharing apps.
+# Brand working files. Only the logo kit is published.
 /brand/*
-!/brand/islet-logo/
-/brand/islet-logo/*
-!/brand/islet-logo/digital/
-!/brand/islet-logo/masters/
-/brand/islet-logo/digital/*
-!/brand/islet-logo/digital/islet-app-icon.ico
-!/brand/islet-logo/digital/islet-app-icon.svg
-!/brand/islet-logo/digital/islet-app-icon-512.png
-/brand/islet-logo/masters/*
-!/brand/islet-logo/masters/islet-symbol-ink.svg
-!/brand/islet-logo/masters/islet-symbol-white.svg
+!/brand/perch-logo/
+/brand/*.zip
 
 # Serena agent workspace
 .serena/

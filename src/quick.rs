@@ -132,6 +132,11 @@ fn reg_dword(name: PCWSTR) -> Option<u32> {
     Some(v)
 }
 
+/// Is the taskbar light (Windows mode, separate from apps)? Picks the tray icon's colour.
+pub fn taskbar_light() -> bool {
+    reg_dword(windows::core::w!("SystemUsesLightTheme")) == Some(1)
+}
+
 /// Is Windows in dark mode (apps)?
 pub fn dark_mode() -> bool {
     reg_dword(windows::core::w!("AppsUseLightTheme")) == Some(0)

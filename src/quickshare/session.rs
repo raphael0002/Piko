@@ -727,14 +727,14 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     fn temp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("islet-qs-{name}-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("perch-qs-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
     }
 
     fn me() -> Me {
-        Me { id: *b"TEST", info: super::super::mdns::endpoint_info("Islet test", 3), name: "Islet test".into() }
+        Me { id: *b"TEST", info: super::super::mdns::endpoint_info("Perch test", 3), name: "Perch test".into() }
     }
 
     #[derive(Default)]
@@ -789,7 +789,7 @@ mod tests {
         assert_eq!((sent, got), (Ok(()), Ok(())));
         assert_eq!(seen.texts, vec!["hello from the PC".to_string()]);
         let offer = seen.offer.unwrap();
-        assert_eq!(offer.from, "Islet test");
+        assert_eq!(offer.from, "Perch test");
         assert_eq!(offer.texts, vec!["hello from the PC".to_string()]);
         assert_eq!(seen.pin, pin);
         assert_eq!(pin.unwrap().len(), 4);

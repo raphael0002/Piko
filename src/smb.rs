@@ -1,28 +1,28 @@
 //! iPhone (and any SMB client) file sharing with no app: a Windows network share the
 //! iPhone's Files app connects to (Browse → ⋯ → Connect to Server → smb://this-PC).
 //!
-//! `%USERPROFILE%\Islet Share` holds Inbox (iPhone → PC; new files land on the shelf) and
+//! `%USERPROFILE%\Perch Share` holds Inbox (iPhone → PC; new files land on the shelf) and
 //! Outbox (PC → iPhone). Setup needs administrator rights once (one UAC prompt):
-//! - a local account `IsletShare` with a random password, in no group (so it can't sign in
+//! - a local account `PerchShare` with a random password, in no group (so it can't sign in
 //!   at the console, only reach this share), hidden from the sign-in screen;
-//! - the share `Islet` for that account only, with SMB encryption required;
+//! - the share `Perch` for that account only, with SMB encryption required;
 //! - Windows' File and Printer Sharing firewall rules on Private networks only.
 //!
 //! Remove undoes the account, the share and the sign-in-screen entry (files stay).
 
 use std::path::PathBuf;
 
-pub const USER: &str = "IsletShare";
-pub const SHARE: &str = "Islet";
+pub const USER: &str = "PerchShare";
+pub const SHARE: &str = "Perch";
 
 #[cfg(not(test))]
 pub fn root() -> PathBuf {
-    PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join("Islet Share")
+    PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join("Perch Share")
 }
 
 #[cfg(test)]
 pub fn root() -> PathBuf {
-    std::env::temp_dir().join("islet-smb-test")
+    std::env::temp_dir().join("perch-smb-test")
 }
 
 pub fn inbox() -> PathBuf {
@@ -46,27 +46,52 @@ fn lit(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
 }
 
+/// Removes the share and account from before the app was renamed (same feature, old names).
+fn legacy_cleanup() -> String {
+    let user = format!("{}Share", crate::LEGACY_NAME);
+    format!(
+        r#"if (Get-SmbShare -Name {share} -ErrorAction SilentlyContinue) {{ Remove-SmbShare -Name {share} -Force }}
+if (Get-LocalUser -Name {user} -ErrorAction SilentlyContinue) {{ Remove-LocalUser -Name {user} }}
+Remove-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList' -Name {user} -ErrorAction SilentlyContinue"#,
+        share = lit(crate::LEGACY_NAME),
+        user = lit(&user),
+    )
+}
+
+/// Set up under the old name and not yet moved: the iPhone would be told a name that doesn't
+/// exist, so the setup must run once more (it moves the old folder and removes the old share).
+pub fn legacy_setup() -> bool {
+    let r = root();
+    !r.exists() && r.with_file_name(format!("{} Share", crate::LEGACY_NAME)).is_dir()
+}
+
 fn setup_script(password: &str, root: &str) -> String {
     format!(
         r#"$ErrorActionPreference = 'Stop'
+{legacy}
+$root = {root}
+# Files from before the rename move with the folder (same Inbox and Outbox).
+$old = Join-Path (Split-Path $root) {legacy_dir}
+if ((Test-Path $old) -and -not (Test-Path $root)) {{ Rename-Item -Path $old -NewName (Split-Path $root -Leaf) }}
 $pw = ConvertTo-SecureString {pw} -AsPlainText -Force
 if (Get-LocalUser -Name {user} -ErrorAction SilentlyContinue) {{
   Set-LocalUser -Name {user} -Password $pw -PasswordNeverExpires $true
 }} else {{
-  New-LocalUser -Name {user} -Password $pw -PasswordNeverExpires -UserMayNotChangePassword -AccountNeverExpires -Description 'Islet: iPhone file sharing (network only)' | Out-Null
+  New-LocalUser -Name {user} -Password $pw -PasswordNeverExpires -UserMayNotChangePassword -AccountNeverExpires -Description 'Perch: iPhone file sharing (network only)' | Out-Null
 }}
 $k = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList'
 New-Item -Path $k -Force | Out-Null
 New-ItemProperty -Path $k -Name {user} -Value 0 -PropertyType DWord -Force | Out-Null
-$root = {root}
 New-Item -ItemType Directory -Force -Path (Join-Path $root 'Inbox'), (Join-Path $root 'Outbox') | Out-Null
 icacls $root /grant "$env:COMPUTERNAME\{plain_user}:(OI)(CI)M" | Out-Null
 if (Get-SmbShare -Name {share} -ErrorAction SilentlyContinue) {{ Remove-SmbShare -Name {share} -Force }}
-New-SmbShare -Name {share} -Path $root -FullAccess "$env:COMPUTERNAME\{plain_user}" -EncryptData $true -Description 'Islet: iPhone inbox and outbox' | Out-Null
+New-SmbShare -Name {share} -Path $root -FullAccess "$env:COMPUTERNAME\{plain_user}" -EncryptData $true -Description 'Perch: iPhone inbox and outbox' | Out-Null
 Set-Service -Name LanmanServer -StartupType Automatic
 Start-Service -Name LanmanServer
 Get-NetFirewallRule -Group '@FirewallAPI.dll,-28502' | Where-Object {{ $_.Profile -match 'Private' -and $_.Profile -notmatch 'Public' }} | Enable-NetFirewallRule
 "#,
+        legacy = legacy_cleanup(),
+        legacy_dir = lit(&format!("{} Share", crate::LEGACY_NAME)),
         pw = lit(password),
         user = lit(USER),
         plain_user = USER,
@@ -78,12 +103,14 @@ Get-NetFirewallRule -Group '@FirewallAPI.dll,-28502' | Where-Object {{ $_.Profil
 fn remove_script(root: &str) -> String {
     format!(
         r#"$ErrorActionPreference = 'Continue'
+{legacy}
 if (Get-SmbShare -Name {share} -ErrorAction SilentlyContinue) {{ Remove-SmbShare -Name {share} -Force }}
 if (Get-LocalUser -Name {user} -ErrorAction SilentlyContinue) {{ Remove-LocalUser -Name {user} }}
 Remove-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList' -Name {user} -ErrorAction SilentlyContinue
 icacls {root} /remove "$env:COMPUTERNAME\{plain_user}" | Out-Null
 exit 0
 "#,
+        legacy = legacy_cleanup(),
         share = lit(SHARE),
         user = lit(USER),
         plain_user = USER,
@@ -180,12 +207,15 @@ mod tests {
 
     #[test]
     fn scripts_quote_safely() {
-        let s = setup_script("ab'c", r"C:\Users\O'Brien\Islet Share");
+        let s = setup_script("ab'c", r"C:\Users\O'Brien\Perch Share");
         assert!(s.contains("ConvertTo-SecureString 'ab''c'"));
-        assert!(s.contains(r"$root = 'C:\Users\O''Brien\Islet Share'"));
+        assert!(s.contains(r"$root = 'C:\Users\O''Brien\Perch Share'"));
         assert!(s.contains("-EncryptData $true"));
         assert!(s.contains("$_.Profile -match 'Private'"));
-        assert!(remove_script("x").contains("Remove-LocalUser -Name 'IsletShare'"));
+        assert!(remove_script("x").contains("Remove-LocalUser -Name 'PerchShare'"));
+        for s in [setup_script("p", "x"), remove_script("x")] {
+            assert!(s.contains("Remove-SmbShare -Name 'Islet'") && s.contains("Remove-LocalUser -Name 'IsletShare'"), "the share from before the rename goes too");
+        }
     }
 
     /// PowerShell's own parser accepts both scripts (nothing runs: parse only).
@@ -195,8 +225,8 @@ mod tests {
     #[test]
     #[ignore]
     fn scripts_parse_in_powershell() {
-        for (name, script) in [("setup", setup_script("p'w", r"C:\Users\x\Islet Share")), ("remove", remove_script(r"C:\Users\x\Islet Share"))] {
-            let f = std::env::temp_dir().join(format!("islet-smb-{name}.ps1"));
+        for (name, script) in [("setup", setup_script("p'w", r"C:\Users\x\Perch Share")), ("remove", remove_script(r"C:\Users\x\Perch Share"))] {
+            let f = std::env::temp_dir().join(format!("perch-smb-{name}.ps1"));
             std::fs::write(&f, script).unwrap();
             let check = format!("$e=$null; [void][System.Management.Automation.Language.Parser]::ParseFile('{}', [ref]$null, [ref]$e); $e.Count", f.display());
             let out = std::process::Command::new("powershell").args(["-NoProfile", "-Command", &check]).output().unwrap();
@@ -224,7 +254,7 @@ mod tests {
 
     #[test]
     fn outbox_links_or_copies() {
-        let src = std::env::temp_dir().join("islet-smb-src.txt");
+        let src = std::env::temp_dir().join("perch-smb-src.txt");
         std::fs::write(&src, b"to the iphone").unwrap();
         let d = to_outbox(&src.to_string_lossy()).unwrap();
         assert_eq!(std::fs::read(&d).unwrap(), b"to the iphone");

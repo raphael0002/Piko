@@ -122,7 +122,7 @@ mod tests {
 
     #[test]
     fn partials_are_in_progress_and_placeholders_wait() {
-        let dir = std::env::temp_dir().join(format!("islet-dl-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("perch-dl-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("movie.mp4.part"), vec![0u8; 1000]).unwrap();

@@ -54,7 +54,7 @@ pub const WM_APP_KDE: u32 = WM_APP + 28; // Box<kdeconnect::Event>
 pub const WM_APP_SHOT: u32 = WM_APP + 29; // Box<String>: a new screenshot file
 pub const WM_APP_QUICK: u32 = WM_APP + 30; // Box<quick::Radios>
 pub const WM_APP_TRAY: u32 = WM_APP + 31; // Box<Vec<tray::TrayIcon>>
-pub const WM_APP_TRAYICON: u32 = WM_APP + 32; // Islet's own notification-area icon callbacks
+pub const WM_APP_TRAYICON: u32 = WM_APP + 32; // Perch's own notification-area icon callbacks
 pub const WM_APP_CONN: u32 = WM_APP + 33; // Box<conn::ConnEvent>
 pub const WM_APP_TRAY_MENU_END: u32 = WM_APP + 34;
 pub const WM_APP_QS: u32 = WM_APP + 35; // Box<quickshare::Event>
@@ -751,7 +751,8 @@ pub fn app_icon() -> Option<HICON> {
     }
 }
 
-/// Islet's notification-area icon uses the same approved mark as the executable.
+/// Perch's notification-area icon: the one-colour mark, black on a light taskbar and white on a
+/// dark one (resources 2 and 3), at the small-icon size for the current DPI.
 pub fn set_tray_icon(hwnd: HWND, on: bool) {
     use windows::Win32::UI::Shell::*;
     unsafe {
@@ -760,7 +761,9 @@ pub fn set_tray_icon(hwnd: HWND, on: bool) {
             let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
             return;
         }
-        let Some(icon) = app_icon() else { return };
+        let id = if crate::quick::taskbar_light() { 2 } else { 3 };
+        let Ok(inst) = GetModuleHandleW(None) else { return };
+        let Ok(icon) = windows::Win32::UI::Controls::LoadIconMetric(Some(inst.into()), PCWSTR::from_raw(id as *const u16), windows::Win32::UI::Controls::LIM_SMALL) else { return };
         nid.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE;
         nid.uCallbackMessage = WM_APP_TRAYICON;
         nid.hIcon = icon;
@@ -770,6 +773,8 @@ pub fn set_tray_icon(hwnd: HWND, on: bool) {
         if !Shell_NotifyIconW(NIM_MODIFY, &nid).as_bool() {
             let _ = Shell_NotifyIconW(NIM_ADD, &nid);
         }
+        // The shell keeps its own copy.
+        let _ = DestroyIcon(icon);
     }
 }
 
@@ -811,11 +816,18 @@ unsafe extern "system" fn kb_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT 
 }
 
 /// Low-level hook only forwards Caps Lock and language-switch chords; no key data is kept.
+///
+/// It lives on a thread of its own that does nothing else: Windows holds every keystroke of
+/// every app until the hook's thread has run it, so on the UI thread (busy drawing the dock, a
+/// panel, a fade) typing anywhere would lag behind Perch.
 pub fn hook_keyboard() {
-    unsafe {
+    let _ = std::thread::Builder::new().name("perch-keys".into()).spawn(|| unsafe {
         let module = GetModuleHandleW(None).ok().map(|m| HINSTANCE(m.0));
-        let _ = SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb_proc), module, 0);
-    }
+        let Ok(hook) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb_proc), module, 0) else { return };
+        let mut m = MSG::default();
+        while GetMessageW(&mut m, None, 0, 0).as_bool() {}
+        let _ = UnhookWindowsHookEx(hook);
+    });
 }
 
 pub fn caps_on() -> bool {
@@ -873,7 +885,7 @@ pub fn hook_foreground() {
 }
 
 /// Is the foreground window an app (not the desktop or taskbar) on `mon`? Only then can it go
-/// full-screen in place (browser video, F11), so only then does Islet keep checking.
+/// full-screen in place (browser video, F11), so only then does Perch keep checking.
 pub fn app_in_front_on(mon: HMONITOR, me: HWND) -> bool {
     unsafe {
         let fg = GetForegroundWindow();
@@ -1342,10 +1354,27 @@ const RUN_KEY: PCWSTR = windows::core::w!("Software\\Microsoft\\Windows\\Current
 const RUN_VALUE: PCWSTR = windows::core::w!("Perch");
 const SEND_TO_LNK: &str = "Quick Share (Perch).lnk";
 
-/// One-time move from the app's former name (Islet): the start-with-Windows entry and the
+/// The main window of a build from before the rename, if one is running (it has its own window
+/// class and single-instance mutex, so it would otherwise run side by side with this one).
+pub fn legacy_window() -> Option<HWND> {
+    let class = windows::core::HSTRING::from(format!("{}Notch", crate::LEGACY_NAME));
+    unsafe { FindWindowW(PCWSTR(class.as_ptr()), None) }.ok().filter(|h| !h.is_invalid())
+}
+
+fn close_legacy_build() {
+    if let Some(h) = legacy_window() {
+        unsafe {
+            let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// One-time move from the app's former name ([`crate::LEGACY_NAME`]): the start-with-Windows entry and the
 /// Send to shortcut are recreated for this exe; the data folder moves in `store::data_dir`.
-pub fn migrate_from_islet() {
-    let old_run = windows::core::w!("Islet");
+pub fn migrate_legacy_name() {
+    close_legacy_build();
+    let old_name = windows::core::HSTRING::from(crate::LEGACY_NAME);
+    let old_run = windows::core::PCWSTR(old_name.as_ptr());
     unsafe {
         if RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, old_run, RRF_RT_REG_SZ, None, None, None) == ERROR_SUCCESS {
             let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, old_run);
@@ -1357,7 +1386,7 @@ pub fn migrate_from_islet() {
         SHGetKnownFolderPath(&FOLDERID_SendTo, KNOWN_FOLDER_FLAG(0), None).ok().map(|p| {
             let d = p.to_string().unwrap_or_default();
             windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as _));
-            std::path::PathBuf::from(d).join("Quick Share (Islet).lnk")
+            std::path::PathBuf::from(d).join(format!("Quick Share ({}).lnk", crate::LEGACY_NAME))
         })
     };
     if let Some(old) = old_lnk.filter(|p| p.exists()) {
@@ -1944,7 +1973,8 @@ pub fn protect(s: &str) -> String {
 
 pub fn unprotect(hex: &str) -> Option<String> {
     use windows::Win32::Security::Cryptography::*;
-    if hex.is_empty() || hex.len() % 2 != 0 {
+    // ASCII only: byte-pair slicing below would split a multibyte char of a corrupt config and panic.
+    if hex.is_empty() || hex.len() % 2 != 0 || !hex.is_ascii() {
         return None;
     }
     let bytes: Vec<u8> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16)).collect::<std::result::Result<_, _>>().ok()?;
@@ -1986,6 +2016,19 @@ pub fn set_hotkey(hwnd: HWND, on: bool) {
 
 #[cfg(test)]
 mod tests {
+    /// build.rs embeds the logo kit's app icon (1) and both tray marks (2: light taskbar, 3: dark).
+    #[test]
+    fn the_app_and_tray_icons_are_embedded() {
+        use windows::Win32::UI::Controls::{LoadIconMetric, LIM_SMALL};
+        assert!(super::app_icon().is_some());
+        let inst = unsafe { super::GetModuleHandleW(None) }.unwrap();
+        for id in [2u16, 3] {
+            let icon = unsafe { LoadIconMetric(Some(inst.into()), super::PCWSTR::from_raw(id as usize as *const u16), LIM_SMALL) };
+            let icon = icon.unwrap_or_else(|e| panic!("tray icon {id}: {e}"));
+            let _ = unsafe { super::DestroyIcon(icon) };
+        }
+    }
+
     #[test]
     fn the_dock_takes_drops_the_way_their_source_allows() {
         use windows::Win32::System::Ole::*;
@@ -2074,7 +2117,7 @@ mod tests {
     fn shell_thumbnails_for_images_and_apps() {
         super::com_mta();
         // A real PNG (made from a tiny BMP so the test needs no image files).
-        let dir = std::env::temp_dir().join(format!("islet-thumb-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("perch-thumb-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let src = dir.join("t.bmp");
         // 2x2 24-bit BMP.
@@ -2116,10 +2159,10 @@ mod tests {
         unsafe {
             let _ = windows::Win32::System::Ole::OleInitialize(None);
         }
-        let text = "héllo — Islet ✓";
+        let text = "héllo — Perch ✓";
         assert_eq!(read_text(&super::text_data(text).expect("text data object")), text);
 
-        let path = std::env::temp_dir().join("islet-drag-test.txt");
+        let path = std::env::temp_dir().join("perch-drag-test.txt");
         std::fs::write(&path, "x").unwrap();
         let p = path.to_string_lossy().to_string();
         let files = super::read_files(&super::file_data(&p).expect("file data object"));
@@ -2153,7 +2196,7 @@ mod tests {
         unsafe {
             let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
         }
-        let dir = std::env::temp_dir().join("islet-convert-test");
+        let dir = std::env::temp_dir().join("perch-convert-test");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         // 3x2 24-bit BMP, rows padded to 4 bytes, bottom-up.
@@ -2197,6 +2240,7 @@ mod tests {
         assert!(!stored.is_empty() && !stored.contains("AIza"), "never stored in plain text");
         assert_eq!(super::unprotect(&stored).as_deref(), Some(key));
         assert_eq!(super::unprotect("zz"), None);
+        assert_eq!(super::unprotect("éé"), None, "non-ASCII never panics");
         assert_eq!(super::protect(""), "");
     }
 

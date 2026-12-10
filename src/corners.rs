@@ -24,9 +24,10 @@ use crate::store::CornersCfg;
 
 /// What a corner can do, in the order Settings lists them.
 pub const ACTIONS: [&str; 8] = ["Nothing", "Task View", "Desktop", "Start", "Notifications", "Quick settings", "Lock", "Turn off the screen"];
-/// How close to the corner pixel counts as in it, and how far the pointer must go before the
-/// corner works again (pixels).
+/// How close to the corner pixel counts as in it, how far the pointer may drift while the corner
+/// charges, and how far it must go after firing before the corner works again (pixels).
 const NEAR: i32 = 2;
+const STAY: i32 = 16;
 const AWAY: i32 = 32;
 /// Displays are looked at again at most this often (they rarely change; moves are many).
 const DISPLAYS_TTL: Duration = Duration::from_secs(2);
@@ -129,17 +130,34 @@ struct Arm {
     fired: bool,
 }
 
-/// What a pointer move means. `Some(corner)`: it just entered one, start waiting there.
-fn moved(arm: &mut Arm, p: POINT, corners: &[Corner]) -> Option<Corner> {
+/// What a pointer move did to a corner.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Step {
+    /// It just entered one: start waiting (and showing it) there.
+    Enter(Corner),
+    /// It left before the corner fired: cancel, and the corner works again at once.
+    Leave,
+}
+
+/// What a pointer move means.
+fn moved(arm: &mut Arm, p: POINT, corners: &[Corner]) -> Option<Step> {
     if let Some(c) = arm.inside {
-        if (p.x - c.at.x).abs() > AWAY || (p.y - c.at.y).abs() > AWAY {
-            *arm = Arm::default(); // well away: it works again
+        let off = (p.x - c.at.x).abs().max((p.y - c.at.y).abs());
+        if arm.fired {
+            if off > AWAY {
+                *arm = Arm::default(); // well away: it works again
+            }
+            return None;
+        }
+        if off > STAY {
+            *arm = Arm::default();
+            return Some(Step::Leave);
         }
         return None;
     }
     let c = hit(p, corners, NEAR)?;
     *arm = Arm { inside: Some(c), fired: false };
-    Some(c)
+    Some(Step::Enter(c))
 }
 
 thread_local! {
@@ -231,13 +249,20 @@ fn edge_rested(timer: usize) -> bool {
         }
         let mut p = POINT::default();
         let _ = unsafe { GetCursorPos(&mut p) };
-        if *fired || on_edge(p, std::slice::from_ref(e)).is_none() || caption_button(p) {
+        if *fired || on_edge(p, std::slice::from_ref(e)).is_none() {
             return true;
         }
         *fired = true;
-        unsafe {
-            let _ = PostMessageW(Some(HWND(e.hwnd as *mut _)), e.msg, WPARAM(0), LPARAM(0));
-        }
+        // Asking the window under the pointer may wait on a busy app: never on this thread, which
+        // every pointer move in the system waits on.
+        let (hwnd, msg) = (e.hwnd, e.msg);
+        let _ = std::thread::Builder::new().name("perch-edge".into()).spawn(move || {
+            if !caption_button(p) {
+                unsafe {
+                    let _ = PostMessageW(Some(HWND(hwnd as *mut _)), msg, WPARAM(0), LPARAM(0));
+                }
+            }
+        });
         true
     })
 }
@@ -266,15 +291,25 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         let mut arm = ARM.get();
         let corners_on = CFG.with(|c| c.borrow().actions.iter().any(|a| *a != 0));
         if corners_on && (arm.inside.is_some() || near_edge(p)) {
-            if let Some(c) = moved(&mut arm, p, &cached_corners()) {
-                let delay = CFG.with(|c| c.borrow().delay_ms) as u32;
-                unsafe {
-                    if delay == 0 {
-                        let _ = PostThreadMessageW(THREAD.get(), WM_FIRE, WPARAM(c.which), LPARAM(0));
-                    } else {
-                        CORNER_TIMER.set(SetTimer(None, 0, delay, None));
+            match moved(&mut arm, p, &cached_corners()) {
+                Some(Step::Enter(c)) if CFG.with(|f| f.borrow().actions.get(c.which).is_some_and(|a| *a != 0)) => {
+                    let delay = CFG.with(|c| c.borrow().delay_ms) as u32;
+                    unsafe {
+                        if delay == 0 {
+                            let _ = PostThreadMessageW(THREAD.get(), WM_FIRE, WPARAM(c.which), LPARAM(0));
+                        } else {
+                            CORNER_TIMER.set(SetTimer(None, 0, delay, None));
+                            crate::cornerhint::post(crate::cornerhint::State::Enter, c.which, c.at, delay as i32);
+                        }
                     }
                 }
+                Some(Step::Leave) => {
+                    unsafe {
+                        let _ = KillTimer(None, CORNER_TIMER.replace(0));
+                    }
+                    crate::cornerhint::post(crate::cornerhint::State::Leave, 0, POINT::default(), 0);
+                }
+                _ => {}
             }
             ARM.set(arm);
         }
@@ -303,11 +338,15 @@ fn run(cfg: CornersCfg, ready: std::sync::mpsc::Sender<u32>) {
                     let mut p = POINT::default();
                     let _ = GetCursorPos(&mut p);
                     let arm = ARM.get();
-                    if let Some(c) = arm.inside.filter(|c| !arm.fired && hit(p, &[*c], NEAR).is_some()) {
-                        fire(c.which);
+                    if let Some(c) = arm.inside.filter(|c| !arm.fired && hit(p, &[*c], STAY).is_some()) {
+                        fire(c);
                     }
                 }
-                WM_FIRE => fire(m.wParam.0),
+                WM_FIRE => {
+                    if let Some(c) = ARM.get().inside.filter(|c| c.which == m.wParam.0) {
+                        fire(c);
+                    }
+                }
                 _ => {
                     let _ = DispatchMessageW(&m);
                 }
@@ -317,22 +356,31 @@ fn run(cfg: CornersCfg, ready: std::sync::mpsc::Sender<u32>) {
     }
 }
 
-fn fire(which: usize) {
+fn fire(c: Corner) {
     let mut arm = ARM.get();
     if arm.fired {
         return;
     }
     arm.fired = true;
     ARM.set(arm);
-    let action = CFG.with(|c| c.borrow().actions.get(which).copied().unwrap_or(0));
-    // Not while dragging something into the corner, nor over a full-screen game or video.
+    let action = CFG.with(|f| f.borrow().actions.get(c.which).copied().unwrap_or(0));
+    // Not while dragging something into the corner.
     let held = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 || GetAsyncKeyState(VK_RBUTTON.0 as i32) < 0 };
-    let mut p = POINT::default();
-    let _ = unsafe { GetCursorPos(&mut p) };
-    if action == 0 || held || crate::sys::fullscreen_on(unsafe { MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST) }, HWND::default()) {
+    if action == 0 || held {
+        crate::cornerhint::post(crate::cornerhint::State::Leave, 0, POINT::default(), 0);
         return;
     }
-    run_action(action);
+    // The checks and the action run elsewhere: this thread must stay free for the hook, which
+    // every pointer move in the system waits on.
+    let _ = std::thread::Builder::new().name("perch-corner".into()).spawn(move || {
+        // Never over a full-screen game or video.
+        if crate::sys::fullscreen_on(unsafe { MonitorFromPoint(c.at, MONITOR_DEFAULTTONEAREST) }, HWND::default()) {
+            crate::cornerhint::post(crate::cornerhint::State::Leave, 0, POINT::default(), 0);
+            return;
+        }
+        crate::cornerhint::post(crate::cornerhint::State::Fire, c.which, c.at, action as i32);
+        run_action(action);
+    });
 }
 
 fn run_action(action: u8) {
@@ -396,15 +444,30 @@ mod tests {
     fn a_corner_fires_once_until_the_pointer_goes_well_away() {
         let cs = corners(&[r(0, 0, 1920, 1080)]);
         let mut arm = Arm::default();
+        let entered = |s: Option<Step>| match s {
+            Some(Step::Enter(c)) => Some(c.which),
+            _ => None,
+        };
         assert_eq!(moved(&mut arm, POINT { x: 500, y: 0 }, &cs), None, "the top edge is not a corner");
-        assert_eq!(moved(&mut arm, POINT { x: 1, y: 2 }, &cs).map(|c| c.which), Some(0));
+        assert_eq!(entered(moved(&mut arm, POINT { x: 1, y: 2 }, &cs)), Some(0));
         arm.fired = true;
         assert_eq!(moved(&mut arm, POINT { x: 0, y: 0 }, &cs), None, "jiggling in it does nothing");
         assert_eq!(moved(&mut arm, POINT { x: 20, y: 20 }, &cs), None);
         assert!(arm.fired, "still near");
         assert_eq!(moved(&mut arm, POINT { x: 200, y: 200 }, &cs), None);
         assert_eq!(arm, Arm::default(), "well away: armed again");
-        assert_eq!(moved(&mut arm, POINT { x: 1919, y: 1079 }, &cs).map(|c| c.which), Some(3));
+        assert_eq!(entered(moved(&mut arm, POINT { x: 1919, y: 1079 }, &cs)), Some(3));
+    }
+
+    #[test]
+    fn a_corner_left_before_it_fires_cancels_and_works_again_at_once() {
+        let cs = corners(&[r(0, 0, 1920, 1080)]);
+        let mut arm = Arm::default();
+        assert!(matches!(moved(&mut arm, POINT { x: 0, y: 0 }, &cs), Some(Step::Enter(_))));
+        assert_eq!(moved(&mut arm, POINT { x: 10, y: 12 }, &cs), None, "a small drift keeps it charging");
+        assert_eq!(moved(&mut arm, POINT { x: 40, y: 5 }, &cs), Some(Step::Leave), "gone: cancelled");
+        assert_eq!(arm, Arm::default());
+        assert!(matches!(moved(&mut arm, POINT { x: 1, y: 0 }, &cs), Some(Step::Enter(_))), "back in: charging again, no need to go far first");
     }
 
     /// The hook thread starts only with some action, installs its hook, and stops on request.

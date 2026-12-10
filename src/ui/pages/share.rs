@@ -70,7 +70,7 @@ impl Ui<'_> {
             format!("Found {}", a.ls_devices.iter().map(|d| d.alias.as_str()).collect::<Vec<_>>().join(", "))
         };
         self.share_row(x, y0 + 54.0, cw, ic::TRANSFER, "LocalSend", &ls_state, a.ls_on, &[("Settings", None, Act::SettingsAt(SEC_PHONE), Style::Plain)]);
-        // Android link (Islet Companion / KDE Connect).
+        // Android link (Perch Companion / KDE Connect).
         let paired = &s.kde_paired;
         let kde_state = if !a.kde_on {
             "Off · clipboard, notifications and files with Perch Companion".to_string()
@@ -264,7 +264,7 @@ impl Ui<'_> {
         }
     }
 
-    /// Islet Companion pairing: the QR (Play Store link with the pairing secret) and how-to.
+    /// Perch Companion pairing: the QR (Play Store link with the pairing secret) and how-to.
     pub(in crate::ui) fn pair(&mut self, l: f32, w: f32, h: f32) {
         let (a, g) = (self.a, self.g);
         let (x, cw) = (l + PAD, w - PAD * 2.0);

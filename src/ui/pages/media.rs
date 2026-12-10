@@ -59,7 +59,7 @@ impl Ui<'_> {
         let hv = if a.scrub.is_some() { 1.0 } else { a.hov(Act::Seek) };
         let accent = if a.art.is_some() { mix(a.accent, WHITE, 0.10) } else { hex(0xEA41C9, 1.0) };
         let time = if a.anim_ok && !a.saver { clock() } else { 0.0 };
-        media_progress(g, tx, py, tw, f, hv, (time, a.play_morph.value.clamp(0.0, 1.0)), accent, m.can_seek || f > 0.0);
+        media_progress(g, tx, py, tw, f, hv, (time, a.play_morph.value.clamp(0.0, 1.0)), accent, m.can_seek || f > 0.0, [1.0; 3]);
         if m.can_seek {
             self.hit([tx - 8.0, py - 12.0, tw + 16.0, 24.0], Act::Seek);
         }

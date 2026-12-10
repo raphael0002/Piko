@@ -9,7 +9,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
@@ -38,14 +38,19 @@ static LIVE_PORT: AtomicU16 = AtomicU16::new(0);
 
 /// A fresh 128-bit pairing key (OS-seeded hasher keys, so no RNG dependency).
 pub fn new_key() -> String {
-    use std::hash::{BuildHasher, Hasher};
-    let mut out = String::new();
-    for _ in 0..2 {
-        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-        h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
-        out.push_str(&format!("{:016x}", h.finish()));
+    // 128 bits from the OS CSPRNG: this key is the only thing guarding the phone link.
+    use ring::rand::SecureRandom;
+    let mut b = [0u8; 16];
+    if ring::rand::SystemRandom::new().fill(&mut b).is_err() {
+        // ponytail: fallback only if the OS RNG fails (never seen on Windows); still unguessable per-process.
+        use std::hash::{BuildHasher, Hasher};
+        for (i, c) in b.chunks_mut(8).enumerate() {
+            let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+            h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()) ^ i as u128);
+            c.copy_from_slice(&h.finish().to_le_bytes());
+        }
     }
-    out
+    b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
 /// This PC's best address on the local network (see `lan_ips`).
@@ -94,8 +99,8 @@ fn route_ip() -> Option<IpAddr> {
 
 /// Start serving. Returns the phone URL (the key rides in the fragment).
 pub fn start(key: &str) -> Option<String> {
-    // ponytail: dev-only knob; ISLET_SHARE_HOST=127.0.0.1 tests without a firewall prompt.
-    let host = std::env::var("ISLET_SHARE_HOST").unwrap_or_else(|_| "0.0.0.0".into());
+    // ponytail: dev-only knob; PERCH_SHARE_HOST=127.0.0.1 tests without a firewall prompt.
+    let host = std::env::var("PERCH_SHARE_HOST").unwrap_or_else(|_| "0.0.0.0".into());
     let port = start_at(&host, key)?;
     let ip = lan_ip().map_or_else(|| "localhost".to_string(), |ip| ip.to_string());
     Some(format!("http://{ip}:{port}/#{key}"))
@@ -123,13 +128,29 @@ fn start_at(host: &str, key: &str) -> Option<u16> {
                 break; // stopped or restarted: drop the listener
             }
             if let Ok(c) = conn {
-                std::thread::spawn(move || {
+                static LIVE: AtomicUsize = AtomicUsize::new(0);
+                serve_capped(&LIVE, move || {
                     let _ = serve(c);
                 });
             }
         }
     });
     Some(port)
+}
+
+/// Run a connection handler on its own thread, at most 32 at once per server: a LAN host
+/// opening idle sockets would otherwise pin a thread each until the read timeout. Over the
+/// cap the connection is dropped (closed) right away.
+pub(crate) fn serve_capped(live: &'static AtomicUsize, f: impl FnOnce() + Send + 'static) {
+    const MAX: usize = 32;
+    if live.fetch_add(1, Ordering::SeqCst) >= MAX {
+        live.fetch_sub(1, Ordering::SeqCst);
+        return;
+    }
+    std::thread::spawn(move || {
+        f();
+        live.fetch_sub(1, Ordering::SeqCst);
+    });
 }
 
 /// Stop serving. Never blocks the caller (the UI thread).
@@ -272,13 +293,12 @@ fn answer(stream: TcpStream) -> std::io::Result<()> {
     let mut w = stream.try_clone()?;
     let mut r = BufReader::with_capacity(64 * 1024, stream);
     let Some(req) = read_req(&mut r) else { return Ok(()) };
+    if let Some((_, ctype, body)) = ICONS.iter().find(|a| req.method == "GET" && a.0 == req.path) {
+        return respond(&mut w, "200 OK", ctype, body);
+    }
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/") => respond(&mut w, "200 OK", "text/html; charset=utf-8", PAGE.as_bytes()),
         ("GET", "/manifest.webmanifest") => respond(&mut w, "200 OK", "application/manifest+json", MANIFEST.as_bytes()),
-        ("GET", "/icon.svg") => respond(&mut w, "200 OK", "image/svg+xml", ICON.as_bytes()),
-        ("GET", "/icon.png") => respond(&mut w, "200 OK", "image/png", include_bytes!("../brand/islet-logo/digital/islet-app-icon-512.png")),
-        ("GET", "/mark.svg") => respond(&mut w, "200 OK", "image/svg+xml", include_str!("../brand/islet-logo/masters/islet-symbol-ink.svg").as_bytes()),
-        ("GET", "/mark-white.svg") => respond(&mut w, "200 OK", "image/svg+xml", include_str!("../brand/islet-logo/masters/islet-symbol-white.svg").as_bytes()),
         _ if !authorized(&req.key) => respond(&mut w, "401 Unauthorized", "text/plain", b"pair again"),
         ("GET", "/api/state") => {
             let since: u64 = param(&req.query, "since").and_then(|v| v.parse().ok()).unwrap_or(0);
@@ -374,7 +394,7 @@ fn send_file(w: &mut TcpStream, req: &Req) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Stream an upload to Downloads\Islet through a .part file, so a dropped connection leaves nothing half-written.
+/// Stream an upload to Downloads\Perch through a .part file, so a dropped connection leaves nothing half-written.
 fn receive(r: &mut BufReader<TcpStream>, len: u64, name: &str) -> std::io::Result<PathBuf> {
     let dir = inbox();
     std::fs::create_dir_all(&dir)?;
@@ -382,9 +402,7 @@ fn receive(r: &mut BufReader<TcpStream>, len: u64, name: &str) -> std::io::Resul
     if crate::sys::free_space(&dir).is_some_and(|free| len.saturating_add(512 << 20) > free) {
         return Err(std::io::ErrorKind::StorageFull.into()); // never fill the disk
     }
-    let dest = unique(&dir, name);
-    let part = PathBuf::from(format!("{}.part", dest.to_string_lossy()));
-    let mut f = std::fs::File::create(&part)?;
+    let (dest, part, mut f) = reserve(&dir, name)?;
     let copied = std::io::copy(&mut r.take(len), &mut f)?;
     drop(f);
     if copied != len {
@@ -394,6 +412,28 @@ fn receive(r: &mut BufReader<TcpStream>, len: u64, name: &str) -> std::io::Resul
     std::fs::rename(&part, &dest)?;
     mark_downloaded(&dest);
     Ok(dest)
+}
+
+/// A free name for an incoming file plus its freshly created `.part` (`create_new`: an existing
+/// file is never truncated, and two uploads of the same name never share one `.part`).
+pub(crate) fn reserve(dir: &Path, name: &str) -> std::io::Result<(PathBuf, PathBuf, std::fs::File)> {
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => (s.to_string(), format!(".{e}")),
+        _ => (name.to_string(), String::new()),
+    };
+    for n in 1..1000 {
+        let dest = dir.join(if n == 1 { name.to_string() } else { format!("{stem} ({n}){ext}") });
+        if dest.exists() {
+            continue;
+        }
+        let part = PathBuf::from(format!("{}.part", dest.to_string_lossy()));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&part) {
+            Ok(f) => return Ok((dest, part, f)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::ErrorKind::AlreadyExists.into())
 }
 
 pub(crate) fn unique(dir: &Path, name: &str) -> PathBuf {
@@ -410,7 +450,12 @@ pub(crate) fn unique(dir: &Path, name: &str) -> PathBuf {
 
 /// A file a phone sent that would run code if opened: a click shows it in its folder instead.
 pub(crate) fn is_risky_download(p: &str) -> bool {
-    const RISKY: [&str; 22] = ["exe", "msi", "msix", "appx", "bat", "cmd", "com", "scr", "pif", "ps1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "hta", "lnk", "url", "reg", "cpl", "jar"];
+    // Anything Windows runs, installs, mounts or hands to a script/shell handler on double-click.
+    const RISKY: &[&str] = &[
+        "exe", "msi", "msix", "msixbundle", "appx", "appxbundle", "appinstaller", "msp", "mst", "bat", "cmd", "com", "scr", "pif", "ps1", "psm1", "psd1", "ps1xml", "vbs", "vbe", "js", "jse", "wsf", "wsh", "hta", "lnk",
+        "url", "reg", "cpl", "jar", "msc", "scf", "chm", "gadget", "application", "appref-ms", "library-ms", "search-ms", "searchconnector-ms", "settingcontent-ms", "diagcab", "dll", "sys", "inf", "xll", "docm",
+        "dotm", "xlsm", "xltm", "xlam", "pptm", "potm", "ppam", "iso", "img", "vhd", "vhdx", "website", "xbap", "ws", "wsc",
+    ];
     let path = Path::new(p);
     path.starts_with(inbox()) && RISKY.contains(&ext(p).as_str()) && path.is_file()
 }
@@ -438,7 +483,7 @@ pub(crate) fn inbox() -> PathBuf {
 
 #[cfg(test)]
 pub(crate) fn inbox() -> PathBuf {
-    std::env::temp_dir().join("islet-share-test")
+    std::env::temp_dir().join("perch-share-test")
 }
 
 #[cfg(not(test))]
@@ -496,11 +541,45 @@ fn pc_name() -> String {
     std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".into())
 }
 
-const MANIFEST: &str = r##"{"name":"Perch","short_name":"Perch","start_url":"/","display":"standalone","background_color":"#313E86","theme_color":"#313E86","icons":[{"src":"/icon.svg","sizes":"any","type":"image/svg+xml"},{"src":"/icon.png","sizes":"512x512","type":"image/png"}]}"##;
-const ICON: &str = include_str!("../brand/islet-logo/digital/islet-app-icon.svg");
+const MANIFEST: &str = r##"{"name":"Perch","short_name":"Perch","start_url":"/","display":"standalone","background_color":"#0B0B14","theme_color":"#0B0B14","icons":[{"src":"/icon-192.png","sizes":"192x192","type":"image/png"},{"src":"/icon-512.png","sizes":"512x512","type":"image/png"},{"src":"/maskable-512.png","sizes":"512x512","type":"image/png","purpose":"maskable"}]}"##;
+/// The logo kit's web icons (brand/perch-logo/04-web-favicon) and the header mark. Served
+/// without the key: they're the same for everyone.
+const ICONS: [(&str, &str, &[u8]); 6] = [
+    ("/icon.svg", "image/svg+xml", include_bytes!("../brand/perch-logo/04-web-favicon/favicon.svg")),
+    ("/apple-touch-icon.png", "image/png", include_bytes!("../brand/perch-logo/04-web-favicon/apple-touch-icon.png")),
+    ("/icon-192.png", "image/png", include_bytes!("../brand/perch-logo/04-web-favicon/icon-192.png")),
+    ("/icon-512.png", "image/png", include_bytes!("../brand/perch-logo/04-web-favicon/icon-512.png")),
+    ("/maskable-512.png", "image/png", include_bytes!("../brand/perch-logo/04-web-favicon/maskable-512.png")),
+    ("/mark.svg", "image/svg+xml", include_bytes!("../brand/perch-logo/01-logo/svg/perch-small-black.svg")),
+];
+/// The 512 px app icon: the setup window's mark.
+pub(crate) const APP_ICON_PNG: &[u8] = include_bytes!("../brand/perch-logo/02-app-icon/png/perch-app-icon-gradient-512.png");
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn incoming_files_never_reuse_a_part_or_clobber() {
+        let dir = std::env::temp_dir().join(format!("perch-reserve-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt.part"), b"someone else's upload").unwrap();
+        let (dest, part, _f) = super::reserve(&dir, "a.txt").unwrap();
+        assert_eq!(dest, dir.join("a (2).txt"), "a live .part is skipped, never truncated");
+        assert_eq!(std::fs::read(dir.join("a.txt.part")).unwrap(), b"someone else's upload");
+        let (dest2, _, _) = super::reserve(&dir, "a.txt").unwrap();
+        assert_ne!(dest2, dest, "two uploads of one name get two names");
+        drop(_f);
+        let _ = std::fs::remove_file(part);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn share_keys_are_random_128_bit_hex() {
+        let (a, b) = (super::new_key(), super::new_key());
+        assert_eq!(a.len(), 32);
+        assert!(a.bytes().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(a, b);
+    }
+
     #[test]
     fn programs_from_phones_are_flagged() {
         let dir = super::inbox();
@@ -512,7 +591,7 @@ mod tests {
             let _ = std::fs::remove_file(&p);
         }
         // the same program elsewhere (the user's own file) opens normally
-        let own = std::env::temp_dir().join("islet-own-tool.exe");
+        let own = std::env::temp_dir().join("perch-own-tool.exe");
         std::fs::write(&own, b"x").unwrap();
         assert!(!super::is_risky_download(&own.to_string_lossy()));
         let _ = std::fs::remove_file(&own);
@@ -573,7 +652,7 @@ mod tests {
     fn phone_round_trip() {
         let key = new_key();
         let port = start_at("127.0.0.1", &key).expect("bind");
-        let dir = std::env::temp_dir().join("islet-share-src");
+        let dir = std::env::temp_dir().join("perch-share-src");
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("hello world.txt");
         std::fs::write(&file, b"shelf bytes").unwrap();
@@ -584,13 +663,16 @@ mod tests {
         assert!(String::from_utf8_lossy(&page).contains("<title>Perch</title>"));
         let (st, icon) = http(port, "GET /icon.svg HTTP/1.1\r\n\r\n", b"");
         assert_eq!(st, 200);
-        assert_eq!(icon, ICON.as_bytes());
-        let (st, touch_icon) = http(port, "GET /icon.png HTTP/1.1\r\n\r\n", b"");
+        assert_eq!(icon, ICONS[0].2);
+        let (st, touch_icon) = http(port, "GET /apple-touch-icon.png HTTP/1.1\r\n\r\n", b"");
         assert_eq!(st, 200);
-        assert_eq!(touch_icon, include_bytes!("../brand/islet-logo/digital/islet-app-icon-512.png"));
+        assert_eq!(touch_icon, include_bytes!("../brand/perch-logo/04-web-favicon/apple-touch-icon.png"));
         let (st, manifest) = http(port, "GET /manifest.webmanifest HTTP/1.1\r\n\r\n", b"");
         assert_eq!(st, 200);
-        assert_eq!(serde_json::from_slice::<serde_json::Value>(&manifest).unwrap()["theme_color"], "#313E86");
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&manifest).unwrap()["theme_color"], "#0B0B14");
+        for (path, _, body) in &ICONS {
+            assert_eq!(&http(port, &format!("GET {path} HTTP/1.1\r\n\r\n"), b"").1, body, "{path}");
+        }
 
         assert_eq!(http(port, "GET /api/state?since=0 HTTP/1.1\r\n\r\n", b"").0, 401);
         assert_eq!(http(port, "GET /api/state?since=0 HTTP/1.1\r\nX-Key: wrong\r\n\r\n", b"").0, 401);

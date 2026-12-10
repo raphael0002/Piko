@@ -19,7 +19,10 @@ use crate::theme::{BLUE, ORANGE, RED, WHITE};
 
 #[derive(Clone, Copy)]
 pub struct Style {
+    /// Glass allowed: Windows' transparency effects on, Reduce transparency off.
     pub transparency: bool,
+    /// The app's appearance is dark (`App::theme_dark`).
+    pub dark: bool,
     pub high_contrast: bool,
     /// Windows' animation effects are on (off: no poof, auto-hide fades instead of sliding).
     pub anim_ok: bool,
@@ -35,19 +38,14 @@ struct Look {
     pair: usize,
 }
 
-fn look(cfg: &DockCfg, tk: &Tokens, st: Style) -> Look {
+fn look(tk: &Tokens, st: Style) -> Look {
     if st.high_contrast {
         return Look { tint: [0.0, 0.0, 0.0, 1.0], glass: 0.0, dark_ink: false, pair: 1 };
     }
-    let pair = (cfg.glass != 0) as usize; // Light, else Dark / Solid
-    let mut tint = tk.tint[pair];
-    if tk.wallpaper {
-        // Glass tinted with the wallpaper's average colour.
-        let c = theme::wallpaper_color().unwrap_or([0.35, 0.35, 0.38]);
-        tint = [c[0], c[1], c[2], 0.42];
-    }
-    // Solid (also when Windows' transparency effects are off): the tint, opaque.
-    let solid = cfg.glass == 2 || !st.transparency;
+    let pair = st.dark as usize;
+    let mut tint = theme::tint(tk, pair);
+    // Solid (Reduce transparency, or Windows' transparency effects off): the tint, opaque.
+    let solid = !st.transparency;
     if solid {
         let c = theme::over(tint, if pair == 0 { [0.93; 3] } else { [0.12; 3] });
         tint = [c[0], c[1], c[2], 0.97];
@@ -68,7 +66,7 @@ pub fn draw(d: &Dock, cfg: &DockCfg, tk: &Tokens, thumbs: &HashMap<u64, Image>, 
         return false;
     }
     let shown = d.reveal.value.clamp(0.0, 1.0);
-    let lk = look(cfg, tk, st);
+    let lk = look(tk, st);
     let ink = |a: f32| if lk.dark_ink { hex(0x000000, a) } else { hex(0xFFFFFF, a) };
     let sr = d.rect(l.shelf_m, l.gap + l.off, l.shelf_w, l.shelf_h);
     let radius = (l.shelf_h * tk.radius).min(l.shelf_h / 2.0);

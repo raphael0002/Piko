@@ -52,7 +52,7 @@ fn smooth(t: f32) -> f32 {
 }
 
 /// Multiply the current alpha for the duration of `f`.
-fn faded<R>(g: &Gfx, a: f32, f: impl FnOnce() -> R) -> R {
+pub(crate) fn faded<R>(g: &Gfx, a: f32, f: impl FnOnce() -> R) -> R {
     let old = g.alpha.get();
     g.alpha.set(old * a);
     let r = f();
@@ -61,7 +61,7 @@ fn faded<R>(g: &Gfx, a: f32, f: impl FnOnce() -> R) -> R {
 }
 
 /// Scale around a point for the duration of `f`.
-fn scaled<R>(g: &Gfx, s: f32, cx: f32, cy: f32, f: impl FnOnce() -> R) -> R {
+pub(crate) fn scaled<R>(g: &Gfx, s: f32, cx: f32, cy: f32, f: impl FnOnce() -> R) -> R {
     let old = g.push_xf(s, cx, cy, 0.0, 0.0);
     let r = f();
     g.set_xf(old);
@@ -120,11 +120,12 @@ fn draw_qr(g: &Gfx, s: f32, (n, mods): &(usize, Vec<bool>), x: f32, cy: f32, sid
 
 /// Smooth, isolated crests leave the track itself straight. Each layer drifts at its own rate.
 #[allow(clippy::too_many_arguments)]
-fn media_progress(g: &Gfx, x: f32, y: f32, width: f32, fraction: f32, hover: f32, motion: (f32, f32), accent: Rgba, show_thumb: bool) {
+/// `ink`: the track and the played line (white on the notch; the theme's ink in a menu bar panel).
+pub(crate) fn media_progress(g: &Gfx, x: f32, y: f32, width: f32, fraction: f32, hover: f32, motion: (f32, f32), accent: Rgba, show_thumb: bool, ink: [f32; 3]) {
     let (time, play) = motion;
     let played = width * fraction.clamp(0.0, 1.0);
     let head = x + played;
-    g.fill_rrect(x, y - 1.25, width, 2.5, 1.25, hex(0xF6F5FF, 0.28));
+    g.fill_rrect(x, y - 1.25, width, 2.5, 1.25, [ink[0], ink[1], ink[2], 0.28]);
     if played > 0.0 {
         let peak = (played * 0.12).min(14.0) * play;
         let contrast = if accent[2] > accent[0] { hex(0xEC38B8, 1.0) } else { hex(0x7151FF, 1.0) };
@@ -159,7 +160,7 @@ fn media_progress(g: &Gfx, x: f32, y: f32, width: f32, fraction: f32, hover: f32
                 }
             }
         }
-        g.fill_rrect(x, y - 1.4, played, 2.8, (played * 0.5).min(1.4), hex(0xFFF8FF, 0.96));
+        g.fill_rrect(x, y - 1.4, played, 2.8, (played * 0.5).min(1.4), [ink[0], ink[1], ink[2], 0.96]);
     }
     if show_thumb {
         let radius = 6.25 + hover;
@@ -497,18 +498,18 @@ fn fill_poly(g: &Gfx, pts: &[(f32, f32)], round: f32, c: Rgba) {
     }
 }
 
-fn play_glyph(g: &Gfx, cx: f32, cy: f32, s: f32, c: Rgba) {
+pub(crate) fn play_glyph(g: &Gfx, cx: f32, cy: f32, s: f32, c: Rgba) {
     let (hw, hh) = (s * 0.44, s * 0.5);
     fill_poly(g, &[(cx - hw * 0.75, cy - hh), (cx + hw * 1.1, cy), (cx - hw * 0.75, cy + hh)], s * 0.16, c);
 }
 
-fn pause_glyph(g: &Gfx, cx: f32, cy: f32, s: f32, c: Rgba) {
+pub(crate) fn pause_glyph(g: &Gfx, cx: f32, cy: f32, s: f32, c: Rgba) {
     let (bw, gap) = (s * 0.3, s * 0.2);
     g.fill_rrect(cx - gap / 2.0 - bw, cy - s / 2.0, bw, s, bw * 0.35, c);
     g.fill_rrect(cx + gap / 2.0, cy - s / 2.0, bw, s, bw * 0.35, c);
 }
 
-fn skip_glyph(g: &Gfx, cx: f32, cy: f32, s: f32, dir: f32, c: Rgba) {
+pub(crate) fn skip_glyph(g: &Gfx, cx: f32, cy: f32, s: f32, dir: f32, c: Rgba) {
     let (w, h) = (s * 0.5, s * 0.36);
     for i in [-1.0, 0.0] {
         let bx = cx + dir * (i * w + w * 0.5) - dir * w * 0.5;

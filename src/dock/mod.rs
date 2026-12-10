@@ -23,7 +23,6 @@ pub mod import;
 pub mod preview;
 pub mod theme;
 pub mod uia;
-mod zoom;
 
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
@@ -96,7 +95,7 @@ const T_FACE: usize = 11;
 /// While the pointer is on a dock that magnifies only with a key held: a look at the key.
 const T_MAGKEY: usize = 12;
 const MAGKEY_MS: u32 = 40;
-const FACE_EVERY_MS: u32 = 2500;
+const FACE_EVERY_MS: u32 = 4000;
 /// Hold this long on an open app for its window previews.
 const PREVIEW_MS: u32 = 600;
 
@@ -682,9 +681,6 @@ pub struct Docks {
     flights: Vec<flight::Flight>,
     /// Windows' close animations Perch plays for calmed windows (`flight::closed`).
     closings: Vec<flight::Closing>,
-    /// Launches from the dock waiting for their window, and open zooms playing (`zoom`).
-    opening: Vec<zoom::Pending>,
-    zooms: Vec<zoom::Zoom>,
     /// Alt+Tab is open: a hidden dock is up to show the open apps until it closes.
     switching: bool,
     /// The selection Alt+Tab is on, worked out from the keys (see `Follow`).
@@ -798,7 +794,7 @@ impl Dock {
 
 impl Docks {
     fn new() -> Self {
-        Self { wins: Vec::new(), running: Vec::new(), ids: HashMap::new(), order: Vec::new(), expanded: HashMap::new(), attention: HashSet::new(), bin_full: None, user_hidden: false, focus: None, shellhook: unsafe { RegisterWindowMessageW(windows::core::w!("SHELLHOOK")) }, job: None, tk: theme::APPLE, pack: None, preview: None, jump: Vec::new(), flights: Vec::new(), closings: Vec::new(), opening: Vec::new(), zooms: Vec::new(), switching: false, follow: None, last_front: HWND::default() }
+        Self { wins: Vec::new(), running: Vec::new(), ids: HashMap::new(), order: Vec::new(), expanded: HashMap::new(), attention: HashSet::new(), bin_full: None, user_hidden: false, focus: None, shellhook: unsafe { RegisterWindowMessageW(windows::core::w!("SHELLHOOK")) }, job: None, tk: theme::APPLE, pack: None, preview: None, jump: Vec::new(), flights: Vec::new(), closings: Vec::new(), switching: false, follow: None, last_front: HWND::default() }
     }
 
     fn win_of(&self, hwnd: HWND) -> Option<usize> {
@@ -1535,6 +1531,7 @@ fn refresh_without(a: &mut App, gone: Option<HWND>) {
     // The genie: the dock's windows lose Windows' own minimize animation (it would play first),
     // and where each one is gets noted (a minimizing window no longer says).
     let hwnds: Vec<HWND> = ds.running.iter().map(|w| w.hwnd).collect();
+    taskband::prune();
     if genie {
         let later = flight::calm(&hwnds);
         if let Some(d) = ds.wins.first() {
@@ -2041,7 +2038,7 @@ fn request_icons(a: &mut App) {
 // ---------------- frame ----------------
 
 pub fn needs_frame(a: &App) -> bool {
-    a.dock.as_ref().is_some_and(|ds| !ds.flights.is_empty() || !ds.closings.is_empty() || !ds.zooms.is_empty() || ds.wins.iter().any(|d| d.needs_frame()))
+    a.dock.as_ref().is_some_and(|ds| !ds.flights.is_empty() || !ds.closings.is_empty() || ds.wins.iter().any(|d| d.needs_frame()))
 }
 
 pub fn frame(a: &mut App) {
@@ -2050,7 +2047,7 @@ pub fn frame(a: &mut App) {
         return;
     }
     let cfg = &a.store.dock;
-    let style = crate::ui::dock::Style { transparency: a.transparency, high_contrast: a.high_contrast, anim_ok: a.anim_ok };
+    let style = crate::ui::dock::Style { transparency: a.transparency && !a.store.settings.solid, dark: a.theme_dark(), high_contrast: a.high_contrast, anim_ok: a.anim_ok };
     let Some(ds) = a.dock.as_mut() else { return };
     let focus = ds.focus.clone();
     let user_hidden = ds.user_hidden;
@@ -2849,7 +2846,7 @@ fn live_kind(s: &Slot) -> u8 {
 
 /// Show the window previews for slot `key` of window `wi` (nothing if it has no windows).
 fn show_preview(a: &mut App, wi: usize, key: &str) {
-    let dark = a.store.dock.glass != 0 || a.high_contrast;
+    let dark = a.theme_dark() || a.high_contrast;
     let Some(d) = a.dock.as_ref().and_then(|ds| ds.wins.get(wi)) else { return };
     let Some(i) = d.slots.iter().position(|s| s.key == key) else { return };
     let r = d.slot_screen(i);
@@ -2881,13 +2878,11 @@ fn on_shell(a: &mut App, code: usize, h: HWND) {
         }
         HSHELL_WINDOWCREATED | HSHELL_WINDOWREPLACED => {
             refresh(a);
-            opened(a);
             rescan_soon(a);
         }
         HSHELL_GETMINRECT => refresh(a),
         HSHELL_WINDOWACTIVATED | HSHELL_RUDEAPPACTIVATED => {
             refresh(a);
-            opened(a);
             // The app came to the front: it no longer needs attention.
             if let Some(ds) = a.dock.as_mut() {
                 if let Some(s) = ds.wins.first().and_then(|d| d.slots.iter().find(|s| s.windows.contains(&h))) {
@@ -2928,50 +2923,6 @@ fn mag_key_held(cfg: &DockCfg) -> bool {
         _ => return true,
     };
     unsafe { GetAsyncKeyState(vk.0 as i32) < 0 }
-}
-
-fn zoom_on(a: &App) -> bool {
-    let c = &a.store.dock;
-    c.on && c.open_zoom && c.motion != 4 && a.anim_ok && !safe()
-}
-
-/// Slot `i` of dock `wi` on screen (pixels).
-fn d_slot(ds: &Docks, wi: usize, i: usize) -> [f32; 4] {
-    ds.wins.get(wi).map_or([0.0; 4], |d| d.slot_screen(i))
-}
-
-/// A window appeared or came to the front: an app opened from the dock that now shows its first
-/// new window gets its open zoom, from the icon as it was clicked.
-fn opened(a: &mut App) {
-    let on = zoom_on(a);
-    let c = &a.store.dock;
-    let seconds = motion_timing(c.motion, c.motion_speed, zoom::SECONDS, 0.0).0.clamp(0.12, 0.8);
-    let dark = crate::quick::dark_mode();
-    let Some(ds) = a.dock.as_mut() else { return };
-    if ds.opening.is_empty() {
-        return;
-    }
-    let now = Instant::now();
-    ds.opening.retain(|p| on && !p.expired(now));
-    let mut i = 0;
-    while i < ds.opening.len() {
-        let p = &ds.opening[i];
-        let found = ds.wins.iter().find_map(|d| d.slots.iter().find(|s| s.key == p.key).and_then(|s| p.new_window(&s.windows)).map(|h| (d, h)));
-        let Some((d, h)) = found else {
-            i += 1;
-            continue;
-        };
-        let p = ds.opening.remove(i);
-        // Over the dock's display and the window's, under the dock.
-        let mon = unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) };
-        let screen = match (flight::monitor_rect(d.mon), flight::monitor_rect(mon)) {
-            (Some(x), Some(y)) => flight::union(x, y),
-            _ => continue,
-        };
-        if let Some(z) = zoom::open(p.from, h, p.icon.as_ref(), screen, d.hwnd, seconds, d.scale, dark) {
-            ds.zooms.push(z);
-        }
-    }
 }
 
 /// The window in front changed: in "follow" mode the dock moves to its display.
@@ -3334,8 +3285,6 @@ fn on_key(a: &mut App, wi: usize, vk: u16) -> bool {
 /// (Ctrl). `others`: minimize every other app (Alt).
 pub fn click(a: &mut App, wi: usize, key: &str, new: bool, locate: bool, others: bool) {
     let (bounce, anim_ok, front_click) = (Bounce::launch(&a.store.dock), a.anim_ok, a.store.dock.front_click);
-    let zoom_on = zoom_on(a);
-    let thumbs = &a.thumbs;
     let Some(ds) = a.dock.as_mut() else { return };
     let Some(d) = ds.wins.get_mut(wi) else { return };
     let Some(i) = d.slots.iter().position(|s| s.key == key) else { return };
@@ -3391,11 +3340,6 @@ pub fn click(a: &mut App, wi: usize, key: &str, new: bool, locate: bool, others:
     if s.windows.is_empty() || new {
         // A running app that isn't pinned is known by its program or AUMID; either launches it.
         let launched = apps::launch(&app);
-        if launched && zoom_on {
-            let icon = thumbs.get(&icon_key(s.icon_src())).map(|img| (img.w, img.h, img.px.clone()));
-            ds.opening.retain(|p| p.key != s.key);
-            ds.opening.push(zoom::Pending { key: s.key.clone(), since: Instant::now(), from: d_slot(ds, wi, i), known: s.windows.iter().map(|h| h.0 as isize).collect(), icon });
-        }
         if let (true, Some(b), true) = (launched, bounce, anim_ok) {
             for d in &mut ds.wins {
                 if let Some(f) = d.fx.get_mut(key) {
@@ -3748,7 +3692,6 @@ fn step_flights(a: &mut App) {
     let Some(ds) = a.dock.as_mut() else { return };
     let now = Instant::now();
     ds.closings.retain(|c| c.step(now));
-    ds.zooms.retain(|z| z.step(now));
     if ds.flights.is_empty() {
         return;
     }
@@ -4334,6 +4277,21 @@ fn auto_hides(cfg: &DockCfg, user_hidden: bool, d: &Dock) -> bool {
     cfg.autohide || user_hidden || d.dodge
 }
 
+/// The pointer is in the top band of `h` (caption, tab strip), where close buttons are.
+fn press_in_caption(h: HWND) -> bool {
+    let mut p = POINT::default();
+    // What shows of it: a maximized window's own top lies a few pixels off its display.
+    let Some(r) = flight::frame_bounds(h) else { return false };
+    if unsafe { GetCursorPos(&mut p) }.is_err() {
+        return false;
+    }
+    let band = (CAPTION_BAND_DIPS * unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(h) }.max(96) as f32 / 96.0) as i32;
+    p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.top + band
+}
+
+/// Height of the band at a window's top where a press copies it (DIPs): captions, tab strips.
+const CAPTION_BAND_DIPS: f32 = 56.0;
+
 /// Coalesced: the app in front moved, resized, maximized or minimized (see `dodge_hooks`).
 pub const WM_DOCK_DODGE: u32 = WM_APP + 93;
 static DODGE_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -4341,9 +4299,22 @@ static DODGE_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 unsafe extern "system" fn dodge_event(_: HWINEVENTHOOK, event: u32, hwnd: HWND, id_object: i32, id_child: i32, _: u32, _: u32) {
     // The foreground app's own (see `dodge_hooks`): copies for the close animation, and closes.
     match event {
-        // A mouse press may be on the close button; a move ends somewhere new.
-        EVENT_SYSTEM_CAPTURESTART | EVENT_SYSTEM_MOVESIZEEND => {
-            flight::face(unsafe { GetForegroundWindow() }, true);
+        // A press in the caption may be on the close button (or a tab's): the copy is made fresh.
+        // Presses in the content don't copy (that cost a screen copy per click).
+        EVENT_SYSTEM_CAPTURESTART => {
+            let fg = unsafe { GetForegroundWindow() };
+            if press_in_caption(fg) {
+                flight::face(fg, true);
+            }
+            return;
+        }
+        // A drag or resize: the copy behind goes at once, and is made again where it ends.
+        EVENT_SYSTEM_MOVESIZESTART => {
+            flight::face_moving(hwnd, true);
+            return;
+        }
+        EVENT_SYSTEM_MOVESIZEEND => {
+            flight::face_moving(hwnd, false);
             return;
         }
         EVENT_OBJECT_SHOW if id_object == OBJID_WINDOW.0 && id_child == 0 => {
@@ -4354,7 +4325,7 @@ unsafe extern "system" fn dodge_event(_: HWINEVENTHOOK, event: u32, hwnd: HWND, 
             }
             return;
         }
-        EVENT_SYSTEM_CAPTUREEND | EVENT_SYSTEM_MOVESIZESTART | EVENT_OBJECT_SHOW | EVENT_OBJECT_DESTROY => return,
+        EVENT_SYSTEM_CAPTUREEND | EVENT_OBJECT_SHOW | EVENT_OBJECT_DESTROY => return,
         EVENT_OBJECT_HIDE => {
             if id_object == OBJID_WINDOW.0 && id_child == 0 && crate::with_app_pub(|a| window_hidden(a, hwnd)).is_none() {
                 flight::uncalm(hwnd);
@@ -4441,7 +4412,7 @@ pub fn dodge(a: &mut App) {
         thread_local! {
             static FRONT: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
         }
-        flight::face_check();
+        flight::face_check(fg);
         if FRONT.replace(fg.0 as isize) != fg.0 as isize && genie_on(a) {
             if let Some(d) = a.dock.as_ref().and_then(|ds| ds.wins.first()) {
                 unsafe { SetTimer(Some(d.hwnd), T_FACE, 150, None) };
@@ -4859,9 +4830,9 @@ otes.txt".into() }, DockKind::Separator, DockKind::RecycleBin]);
                     DispatchMessageW(&m);
                 }
             };
-            for (name, glass) in [("Muelle", 1u8), ("Muelle", 0), ("Muelle Frosted", 1), ("Muelle Frosted", 0), ("Muelle Clear", 1), ("Liquid Glass", 1), ("Liquid Glass", 0)] {
+            for (name, appearance) in [("Glass", 2u8), ("Glass", 1), ("Black", 2), ("Accent", 2), ("Clear Glass", 2), ("Graphite", 1)] {
                 a.store.dock.set_theme(name);
-                a.store.dock.glass = glass;
+                a.store.settings.appearance = appearance;
                 sync(&mut a);
                 for _ in 0..40 {
                     frame(&mut a);
@@ -4887,7 +4858,7 @@ otes.txt".into() }, DockKind::Separator, DockKind::RecycleBin]);
                 let mut px = px;
                 px.chunks_exact_mut(4).for_each(|p| p[3] = 255);
                 let png = crate::sys::png_bytes(gw as u32, gh as u32, &px).expect("png");
-                let file = std::path::PathBuf::from(&dir).join(format!("{}-{}.png", name.replace(' ', "_"), if glass == 0 { "light" } else { "dark" }));
+                let file = std::path::PathBuf::from(&dir).join(format!("{}-{}.png", name.replace(' ', "_"), if appearance == 1 { "light" } else { "dark" }));
                 std::fs::write(file, png).expect("write");
                 let _ = ShowWindow(h, SW_HIDE);
             }

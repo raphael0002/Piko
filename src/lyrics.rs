@@ -1,4 +1,4 @@
-//! Synced lyrics from LRCLIB (free, no key). The only network request Islet
+//! Synced lyrics from LRCLIB (free, no key). The only network request Perch
 //! makes; sends artist, title and duration only. Toggle: settings.lyrics.
 
 use crate::sys::{self, WM_APP_LYRICS};
@@ -48,6 +48,11 @@ fn enc(s: &str) -> String {
             _ => format!("%{b:02X}"),
         })
         .collect()
+}
+
+/// Browsers report a page's channel as the "artist" (titles carry the real one).
+pub fn from_browser(app: &str) -> bool {
+    matches!(app, "Chrome" | "Edge" | "Firefox" | "Brave" | "Opera")
 }
 
 /// Strip video noise: "Song (Official Video)" → "Song". For browser sources the

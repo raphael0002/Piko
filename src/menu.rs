@@ -1,5 +1,5 @@
-//! Islet's own right-click menu (instead of the plain Win32 one): Windows 11 acrylic with
-//! rounded corners as the backdrop, items drawn by Islet, a quick spring-in, hover and
+//! Perch's own right-click menu (instead of the plain Win32 one): Windows 11 acrylic with
+//! rounded corners as the backdrop, items drawn by Perch, a quick spring-in, hover and
 //! keyboard (↑ ↓ Enter Esc). `show` is modal like `TrackPopupMenu`: it returns the chosen id,
 //! or 0 when dismissed (Esc, click outside, focus lost).
 
@@ -22,20 +22,21 @@ use crate::gfx::{hex, Align, Gfx, Rgba, MEDIUM, SEMIBOLD};
 /// macOS's blue: the hovered item.
 const ACCENT: Rgba = hex(0x0A84FF, 1.0);
 
-/// A dropdown's material and ink: the dark acrylic by default; the menu bar's own look for its
-/// menus and panels.
+/// A menu's or panel's material and ink, from the app's theme (`dock::theme::menu_look`).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Look {
-    /// Laid over the acrylic (alpha 1: solid).
+    /// Laid over the glass (alpha 1: solid).
     pub tint: Rgba,
+    /// How much frosted glass shows under the tint (0: none).
+    pub glass: f32,
     /// Text and glyphs; washes for hover and wells are this at low alpha.
     pub ink: [f32; 3],
-    /// A light material: Windows' light acrylic under it, dark ink on it.
+    /// A light material: dark ink on it, and Windows' light mode for the window.
     pub light: bool,
 }
 
 impl Look {
-    pub const DARK: Look = Look { tint: [0.10, 0.10, 0.11, 0.42], ink: [1.0, 1.0, 1.0], light: false };
+    pub const DARK: Look = Look { tint: [0.10, 0.10, 0.11, 0.42], glass: 1.0, ink: [1.0, 1.0, 1.0], light: false };
 
     pub fn fg(&self, a: f32) -> Rgba {
         [self.ink[0], self.ink[1], self.ink[2], a]
@@ -54,12 +55,9 @@ thread_local! {
     static LOOK: std::cell::Cell<Look> = const { std::cell::Cell::new(Look::DARK) };
 }
 
-/// Runs `f` (which opens menus) with menus in `look`.
-pub fn with_look<R>(look: Look, f: impl FnOnce() -> R) -> R {
-    let was = LOOK.with(|l| l.replace(look));
-    let r = f();
-    LOOK.with(|l| l.set(was));
-    r
+/// Menus opened from now on are in `look` (the app's theme; `App::frame` keeps it current).
+pub fn set_look(look: Look) {
+    LOOK.with(|l| l.set(look));
 }
 
 pub enum Entry {
@@ -372,7 +370,7 @@ fn open(owner: HWND, entries: Vec<Entry>, pt: POINT, mut list: Option<List>, que
     }
     unsafe {
         let Ok(inst) = GetModuleHandleW(None) else { return (0, query) };
-        let class = w!("IsletMenu");
+        let class = w!("PerchMenu");
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(wndproc),
@@ -432,10 +430,13 @@ fn open(owner: HWND, entries: Vec<Entry>, pt: POINT, mut list: Option<List>, que
                 ) else {
                     return (0, query);
                 };
-                // Real acrylic + Windows 11's rounded corners and soft shadow.
+                // Windows 11's rounded corners and soft shadow.
                 let dark = windows::core::BOOL(1);
                 let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);
-                let backdrop = DWMSBT_TRANSIENTWINDOW;
+                // No system backdrop: its acrylic turns flat grey whenever the window isn't the
+                // active one (panels never are). The theme's glass is drawn by `Gfx` instead, the
+                // host backdrop the bar and dock use, which doesn't depend on activation.
+                let backdrop = DWMSBT_NONE;
                 let _ = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop as *const _ as _, 4);
                 let round = DWMWCP_ROUND;
                 let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as _, 4);
@@ -596,7 +597,7 @@ fn draw(m: &Menu) {
         })
         .and_then(|p| windows::core::Interface::cast::<windows::Win32::Graphics::Direct2D::ID2D1Geometry>(&p).ok())
     {
-        let _ = g.set_shape(&geo, m.look.tint, 0.0);
+        let _ = g.set_shape(&geo, m.look.tint, m.look.glass);
     }
     let fg = |a: f32| m.look.fg(a);
     // A light rim, as on frosted glass.
@@ -905,7 +906,7 @@ mod tests {
         ];
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(500));
-            let h = unsafe { FindWindowW(w!("IsletMenu"), w!("Perch menu")) }.unwrap_or_default();
+            let h = unsafe { FindWindowW(w!("PerchMenu"), w!("Perch menu")) }.unwrap_or_default();
             let mut r = RECT::default();
             let _ = unsafe { GetWindowRect(h, &mut r) };
             // The third item hovered, to show the highlight.
@@ -942,7 +943,7 @@ mod tests {
         };
         std::thread::spawn(|| {
             std::thread::sleep(std::time::Duration::from_millis(400));
-            let h = unsafe { FindWindowW(w!("IsletMenu"), w!("Perch menu")) }.unwrap_or_default();
+            let h = unsafe { FindWindowW(w!("PerchMenu"), w!("Perch menu")) }.unwrap_or_default();
             let post = |m: u32, wp: usize, lp: isize| {
                 let _ = unsafe { PostMessageW(Some(h), m, WPARAM(wp), LPARAM(lp)) };
                 std::thread::sleep(std::time::Duration::from_millis(60));

@@ -94,6 +94,14 @@ thread_local! {
     static OVERLAYS: RefCell<HashMap<isize, Rc<crate::gfx::Image>>> = RefCell::new(HashMap::new());
 }
 
+/// Forget bars and overlays of windows that are gone. An app that exits mid-progress never
+/// clears them: its busy bar would keep the docks animating (drawing every frame) forever.
+pub fn prune() {
+    let alive = |h: &isize| unsafe { IsWindow(Some(HWND(*h as *mut _))) }.as_bool();
+    BARS.with(|b| b.borrow_mut().retain(|h, _| alive(h)));
+    OVERLAYS.with(|o| o.borrow_mut().retain(|h, _| alive(h)));
+}
+
 /// The overlay icon of the first of `windows` that has one.
 pub fn overlay_of(windows: &[HWND]) -> Option<Rc<crate::gfx::Image>> {
     OVERLAYS.with(|o| {

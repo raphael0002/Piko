@@ -92,10 +92,6 @@ fn fg(a: f32) -> Rgba {
 const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 /// Redraws the music panel's progress while it plays.
 const T_TICK: usize = 1;
-const PREV: char = '\u{E892}';
-const PLAY: char = '\u{E768}';
-const PAUSE: char = '\u{E769}';
-const NEXT: char = '\u{E893}';
 /// Draw the closing fade (wParam 1: close first, from the outside-click hook).
 const WM_PANEL_CLOSE: u32 = WM_APP + 95;
 
@@ -267,10 +263,13 @@ fn open(kind: Kind, anchor: RECT) {
                 ) else {
                     return;
                 };
-                // The menus' material: acrylic, Windows 11's rounded corners and soft shadow.
+                // Windows 11's rounded corners and soft shadow.
                 let dark = windows::core::BOOL(1);
                 let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);
-                let backdrop = DWMSBT_TRANSIENTWINDOW;
+                // No system backdrop: its acrylic turns flat grey whenever the window isn't the
+                // active one (panels never are). The theme's glass is drawn by `Gfx` instead, the
+                // host backdrop the bar and dock use, which doesn't depend on activation.
+                let backdrop = DWMSBT_NONE;
                 let _ = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop as *const _ as _, 4);
                 let round = DWMWCP_ROUND;
                 let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as _, 4);
@@ -637,8 +636,8 @@ fn draw(a: &App, p: &mut Panel) -> f32 {
     if !p.gfx.begin(p.scale) {
         return p.h;
     }
-    // The menu bar's look: its material and ink.
-    let look = crate::menubar::dropdown_look(a);
+    // The app's theme: its material and ink.
+    let look = crate::dock::theme::menu_look(a);
     INK.with(|i| i.set(look.ink));
     if p.look != Some(look) {
         look.apply(p.hwnd);
@@ -662,7 +661,7 @@ fn draw(a: &App, p: &mut Panel) -> f32 {
         })
         .and_then(|g| windows::core::Interface::cast::<windows::Win32::Graphics::Direct2D::ID2D1Geometry>(&g).ok())
     {
-        let _ = p.gfx.set_shape(&geo, look.tint, 0.0);
+        let _ = p.gfx.set_shape(&geo, look.tint, look.glass);
     }
     p.gfx.stroke_rrect(0.5, 0.5, W - 1.0, ph - 1.0, 8.0, 1.0, fg(0.09));
     let mut icons = std::mem::take(&mut p.icons);
@@ -1085,48 +1084,55 @@ fn music(a: &App, dc: &mut Dc) -> f32 {
         g.text("Nothing playing", PAD, y + 44.0, W - PAD * 2.0, 22.0, 12.5, MEDIUM, Align::Center, fg(0.4));
         return y + 78.0;
     };
-    // ---- artwork, title, artist, app ----
-    let side = 64.0;
+    // The notch's Media page in small: large rounded artwork, title over "artist · app", the
+    // accent waveform scrubber, and drawn transport glyphs that lift on hover and sink on press.
+    let (x0, x1) = (PAD + 4.0, W - PAD - 4.0);
+    let side = 76.0;
     match &a.art {
-        Some(img) => g.image(img, PAD + 2.0, y, side, side, 10.0, 1.0),
+        Some(img) => g.image(img, x0, y, side, side, 12.0, 1.0),
         None => {
-            g.fill_rrect(PAD + 2.0, y, side, side, 10.0, fg(0.1));
-            g.icon(ic::MUSIC, PAD + 2.0 + side / 2.0, y + side / 2.0, 22.0, fg(0.4));
+            g.fill_rrect(x0, y, side, side, 12.0, fg(0.1));
+            g.icon(ic::MUSIC, x0 + side / 2.0, y + side / 2.0, 24.0, fg(0.45));
         }
     }
-    let tx = PAD + side + 16.0;
-    let tw = W - PAD - tx;
-    g.text(&m.title, tx, y + 4.0, tw, 20.0, 14.0, SEMIBOLD, Align::Left, fg(0.96));
-    g.text(&m.artist, tx, y + 24.0, tw, 18.0, 12.5, MEDIUM, Align::Left, fg(0.62));
-    g.text(&m.app, tx, y + 44.0, tw, 16.0, 11.0, MEDIUM, Align::Left, fg(0.4));
-    y += side + 14.0;
-    // ---- progress ----
-    if m.dur_ms > 0 {
-        let pos = m.position();
-        let (bx, bw) = (PAD + 2.0, W - PAD * 2.0 - 4.0);
-        let l = dc.lit(Hit::Seek);
-        let th = 4.0 + 2.0 * l;
-        g.fill_rrect(bx, y + 6.0 - th / 2.0, bw, th, th / 2.0, fg(0.18));
-        let f = (pos as f32 / m.dur_ms as f32).clamp(0.0, 1.0);
-        g.fill_rrect(bx, y + 6.0 - th / 2.0, (bw * f).max(th), th, th / 2.0, fg(0.9));
-        if m.can_seek {
-            dc.hit(Hit::Seek, [bx, y - 4.0, bw, 20.0]);
+    let (tx, tw) = (x0 + side + 14.0, x1 - x0 - side - 14.0);
+    let sub = [m.artist.as_str(), m.app.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+    g.text(&m.title, tx, y + 14.0, tw, 22.0, 15.0, SEMIBOLD, Align::Left, fg(0.96));
+    g.text(&sub, tx, y + 38.0, tw, 18.0, 12.5, MEDIUM, Align::Left, fg(0.6));
+    y += side + 22.0;
+    // ---- scrubber ----
+    let pos = m.position();
+    let f = if m.dur_ms > 0 { (pos as f32 / m.dur_ms as f32).clamp(0.0, 1.0) } else { 0.0 };
+    let accent = if a.art.is_some() { crate::theme::mix(a.accent, hex(0xFFFFFF, 1.0), 0.10) } else { hex(0xEA41C9, 1.0) };
+    let ink = INK.with(|i| i.get());
+    // ponytail: the wave holds still (time 0): the panel redraws twice a second, not every frame.
+    crate::ui::media_progress(g, x0, y, x1 - x0, f, dc.lit(Hit::Seek), (0.0, m.playing as u8 as f32), accent, m.can_seek || f > 0.0, ink);
+    if m.can_seek && m.dur_ms > 0 {
+        dc.hit(Hit::Seek, [x0, y - 12.0, x1 - x0, 24.0]);
+    }
+    let (left, right) = if m.dur_ms > 0 { (mmss(pos), mmss(m.dur_ms)) } else { ("Live".into(), String::new()) };
+    g.text(&left, x0, y + 8.0, 80.0, 16.0, 11.0, MEDIUM, Align::Left, fg(0.5));
+    g.text(&right, x1 - 80.0, y + 8.0, 80.0, 16.0, 11.0, MEDIUM, Align::Right, fg(0.5));
+    y += 30.0;
+    // ---- transport ----
+    let cy = y + 26.0;
+    let c = fg(0.96);
+    for (i, (dx, r)) in [(-64.0, 20.0), (0.0, 25.0), (64.0, 20.0)].into_iter().enumerate() {
+        let (cx, h) = (W / 2.0 + dx, Hit::Media(i as u8));
+        let l = dc.lit(h);
+        if l > 0.01 {
+            g.circle(cx, cy, r, fg(0.1 * l));
         }
-        g.text(&mmss(pos), bx, y + 12.0, 80.0, 16.0, 10.5, MEDIUM, Align::Left, fg(0.4));
-        g.text(&format!("-{}", mmss(m.dur_ms - pos)), bx + bw - 80.0, y + 12.0, 80.0, 16.0, 10.5, MEDIUM, Align::Right, fg(0.4));
-        y += 32.0;
+        let s = if dc.press == Some(h) { 0.86 } else { 1.0 + 0.04 * l };
+        crate::ui::scaled(g, s, cx, cy, || match i {
+            0 => crate::ui::skip_glyph(g, cx, cy, 20.0, -1.0, c),
+            2 => crate::ui::skip_glyph(g, cx, cy, 20.0, 1.0, c),
+            _ if m.playing => crate::ui::pause_glyph(g, cx, cy, 20.0, c),
+            _ => crate::ui::play_glyph(g, cx, cy, 22.0, c),
+        });
+        dc.hit(h, [cx - r, cy - r, r * 2.0, r * 2.0]);
     }
-    // ---- controls ----
-    let cy = y + 20.0;
-    for (i, (glyph, size, dx)) in [(PREV, 16.0, -64.0), (if m.playing { PAUSE } else { PLAY }, 20.0, 0.0), (NEXT, 16.0, 64.0)].into_iter().enumerate() {
-        let cx = W / 2.0 + dx;
-        let l = dc.lit(Hit::Media(i as u8));
-        let r = if i == 1 { 22.0 } else { 18.0 };
-        g.circle(cx, cy, r, fg(if i == 1 { 0.14 + 0.1 * l } else { 0.1 * l }));
-        g.icon(glyph, cx, cy, size, fg(0.96));
-        dc.hit(Hit::Media(i as u8), [cx - r, cy - r, r * 2.0, r * 2.0]);
-    }
-    y + 40.0 + PAD
+    cy + 25.0 + PAD
 }
 
 fn tray(a: &App, icons: &mut HashMap<String, Image>, dc: &mut Dc) -> f32 {
@@ -1459,10 +1465,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 /// A click back on the panel goes on to it; a choice closes both.
 fn run_pending(hwnd: HWND) {
     let Some((i, row)) = PANEL.with(|p| p.try_borrow_mut().ok()?.as_mut()?.pending.take()) else { return };
-    let Some((Some(app), look)) = crate::with_app_pub(|a| (crate::menubar::tray_apps(a).into_iter().nth(i), crate::menubar::dropdown_look(a))) else { return };
+    let Some(Some(app)) = crate::with_app_pub(|a| crate::menubar::tray_apps(a).into_iter().nth(i)) else { return };
     let mut wr = RECT::default();
     let _ = unsafe { GetWindowRect(hwnd, &mut wr) };
-    let chosen = crate::menu::with_look(look, || crate::menubar::tray_actions(hwnd, app, wr, row));
+    let chosen = crate::menubar::tray_actions(hwnd, app, wr, row);
     with_panel(|p| p.press = None);
     if chosen {
         close();
@@ -1528,6 +1534,13 @@ fn on_input(a: &mut App, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option
                 unsafe { SetCapture(hwnd) };
             }
         }
+        // Capture taken mid-drag (Alt+Tab, a dialog, the lock screen): no button-up will come,
+        // so stop the slider here instead of letting it follow a released mouse.
+        WM_CAPTURECHANGED | WM_CANCELMODE => with_panel(|p| {
+            if p.drag.take().is_some() || p.press.take().is_some() {
+                p.dirty = true;
+            }
+        }),
         WM_LBUTTONUP => {
             let (down, up, dragged) = PANEL.with(|p| {
                 let mut p = p.borrow_mut();
@@ -1599,6 +1612,92 @@ mod tests {
         assert_eq!(ago(now - 5 * 60_000, now), "5m ago");
         assert_eq!(ago(now - 3 * 3_600_000, now), "3h ago");
         assert_eq!(ago(now - 2 * DAY_MS, now), "2d ago");
+    }
+
+    /// The Control Center over a window half red, half blue, and never activated (panels don't
+    /// take focus): the theme's glass must let both colours through. Windows' acrylic, which
+    /// panels used before, turns flat grey on inactive windows, so both halves came out the same.
+    /// Saves `panel.png` in `PERCH_SHOTS` when set.
+    #[test]
+    #[ignore = "shows a backdrop and a panel for a second"]
+    fn native_panel_glass_shows_through_while_inactive() {
+        unsafe extern "system" fn paint(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+            if m == WM_PAINT {
+                let mut ps = PAINTSTRUCT::default();
+                let dc = unsafe { BeginPaint(h, &mut ps) };
+                let mut r = RECT::default();
+                let _ = unsafe { GetClientRect(h, &mut r) };
+                let mid = (r.left + r.right) / 2;
+                // COLORREF is 0x00BBGGRR: red on the left, blue on the right.
+                for (part, c) in [(RECT { right: mid, ..r }, 0x0000E0u32), (RECT { left: mid, ..r }, 0xE00000)] {
+                    let b = unsafe { CreateSolidBrush(COLORREF(c)) };
+                    unsafe {
+                        FillRect(dc, &part, b);
+                        let _ = DeleteObject(b.into());
+                    }
+                }
+                let _ = unsafe { EndPaint(h, &ps) };
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(h, m, w, l) }
+        }
+        unsafe {
+            let _ = windows::Win32::System::Ole::OleInitialize(None);
+            let inst = GetModuleHandleW(None).expect("module");
+            let class = w!("PerchPanelBackdrop");
+            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(paint), hInstance: inst.into(), lpszClassName: class, ..Default::default() });
+            let bg = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST, class, w!(""), WS_POPUP, 100, 100, 1200, 900, None, None, Some(inst.into()), None).expect("backdrop");
+            let _ = ShowWindow(bg, SW_SHOWNOACTIVATE);
+            let mut a = App::new(crate::create_window().expect("window")).expect("app");
+            assert!(a.transparency, "needs Windows' transparency effects on");
+            a.store.settings.appearance = 2;
+            a.store.settings.solid = false;
+            let pump = || {
+                let mut m = MSG::default();
+                while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                    let _ = TranslateMessage(&m);
+                    DispatchMessageW(&m);
+                }
+            };
+            // As in real use, where Windows often refuses Perch the foreground: the panel opens
+            // inactive.
+            let _ = LockSetForegroundWindow(LSFW_LOCK);
+            toggle(&mut a, Kind::Control, RECT { left: 680, top: 100, right: 720, bottom: 130 });
+            let p = FindWindowW(w!("PerchBarPanel"), None).expect("panel");
+            let mut r = RECT::default();
+            for _ in 0..60 {
+                frame(&mut a);
+                pump();
+                let _ = GetWindowRect(p, &mut r);
+                // The backdrop's red/blue split under the panel's middle (it stays below the panel).
+                let _ = SetWindowPos(bg, None, (r.left + r.right) / 2 - 600, r.top - 60, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+            assert!(IsWindowVisible(p).as_bool());
+            assert_ne!(GetForegroundWindow(), p, "the panel must not be the active window");
+            let (w, h) = (r.right - r.left, r.bottom - r.top);
+            let px = crate::ocr::grab(r.left, r.top, w, h).expect("screen pixels");
+            if let Some(dir) = std::env::var_os("PERCH_SHOTS") {
+                let mut png = px.clone();
+                png.chunks_exact_mut(4).for_each(|p| p[3] = 255);
+                let _ = std::fs::write(std::path::PathBuf::from(dir).join("panel.png"), crate::sys::png_bytes(w as u32, h as u32, &png).unwrap());
+            }
+            // Empty padding along the bottom, a quarter in from each side (BGRA).
+            let at = |x: i32| {
+                let i = (((h - 5) * w + x) * 4) as usize;
+                (px[i + 2] as i32, px[i] as i32)
+            };
+            let ((lr, lb), (rr, rb)) = (at(w / 4), at(w * 3 / 4));
+            let _ = LockSetForegroundWindow(LSFW_UNLOCK);
+            close();
+            for _ in 0..20 {
+                frame(&mut a);
+                pump();
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+            let _ = DestroyWindow(bg);
+            assert!(lr > rr + 20 && rb > lb + 20, "glass shows the backdrop: left (r {lr}, b {lb}), right (r {rr}, b {rb})");
+        }
     }
 }
 

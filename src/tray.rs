@@ -1,6 +1,6 @@
 //! Hidden tray icons in the quick panel. Windows 11 keeps every notification-area icon's
 //! program, tooltip, "shown on the taskbar" flag and a PNG snapshot under
-//! HKCU\Control Panel\NotifyIconSettings; Islet lists the hidden ones whose program is running.
+//! HKCU\Control Panel\NotifyIconSettings; Perch lists the hidden ones whose program is running.
 //! Clicks go to the real icon (UI Automation; right clicks via Explorer), and whatever popup
 //! the app opens (classic menu or its own flyout) is moved just below the notch.
 
@@ -390,7 +390,7 @@ fn place_menu(menu: HWND, anchor: POINT) -> windows::core::Result<()> {
     }
 }
 
-/// For the dry-run test: open the flyout, list the icon names Islet would match, close it.
+/// For the dry-run test: open the flyout, list the icon names Perch would match, close it.
 #[cfg(test)]
 fn flyout_names() -> Option<(String, Vec<String>)> {
     unsafe {

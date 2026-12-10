@@ -59,7 +59,7 @@ const T_LYRIC_DEMO: usize = 16;
 const T_CAL: usize = 18;
 const T_LS: usize = 19;
 /// While an app is in front on this monitor: a cheap full-screen check every second (replaces
-/// a location-change hook that woke Islet for every move of a video player's windows).
+/// a location-change hook that woke Perch for every move of a video player's windows).
 const T_FS: usize = 21;
 /// Notes: save a moment after the last keystroke.
 const T_NOTE_SAVE: usize = 22;
@@ -112,7 +112,7 @@ pub enum Page {
     More,
     /// A phone wants to send something: Accept / Decline.
     Incoming,
-    /// QR to pair Islet Companion (Android).
+    /// QR to pair Perch Companion (Android).
     Pair,
     /// Quick Share: pick the Android phone to send to.
     SendTo,
@@ -772,7 +772,7 @@ pub struct App {
     pub xfer_log: Vec<XferLog>,
     /// Share page tab: 0 Nearby, 1 Transfers, 2 iPhone.
     pub share_tab: u8,
-    /// The Islet Companion pairing QR (modules) while its page is open.
+    /// The Perch Companion pairing QR (modules) while its page is open.
     pub pair_qr: Option<(usize, Vec<bool>)>,
     /// Quick panel state (read when it opens).
     pub radios: crate::quick::Radios,
@@ -782,6 +782,7 @@ pub struct App {
     /// Notifications dismissed this session.
     pub dismissed: std::collections::HashSet<u32>,
     pub mic_muted: Option<bool>,
+    /// Windows' apps are dark (the app itself follows `theme_dark`).
     pub dark: bool,
     /// Hidden tray icons for the quick panel: (name, program, icon).
     pub tray: Vec<(String, String, Option<Image>)>,
@@ -926,6 +927,15 @@ fn primary_monitor() -> HMONITOR {
 }
 
 impl App {
+    /// The app's surfaces are dark: Settings ▸ Appearance, or Windows' own mode.
+    pub fn theme_dark(&self) -> bool {
+        match self.store.settings.appearance {
+            1 => false,
+            2 => true,
+            _ => self.dark,
+        }
+    }
+
     pub fn new(hwnd: HWND) -> windows::core::Result<Self> {
         let mon = primary_monitor();
         let scale = monitor_scale(mon);
@@ -1127,7 +1137,6 @@ impl App {
 
     pub fn start(&mut self) {
         self.place();
-        crate::titlebar::configure(&self.store.titlebar);
         crate::corners::configure(&self.store.corners);
         crate::menubar::sync(self);
         self.check_updates();
@@ -1524,7 +1533,10 @@ impl App {
         }
         // A peek only hides the face for a moment; real activity (opening, hovering,
         // music, focus) wakes it up.
-        let calm = !self.expanded && !self.focus.active() && !self.playing() && !self.inside && self.store.settings.companion;
+        // Only while the notch is on screen: with it turned off the face is never seen, and its
+        // blinks and glances would wake the UI thread for frames that draw nothing.
+        let shown = self.store.settings.notch || self.summoned;
+        let calm = shown && !self.expanded && !self.focus.active() && !self.playing() && !self.inside && self.store.settings.companion;
         unsafe {
             if !calm {
                 if self.rest != 0 || self.rest_armed {
@@ -1755,7 +1767,7 @@ impl App {
         (r.from.clone(), r.to.clone(), 1.0 - (1.0 - t).powi(3))
     }
 
-    /// Why a frame is being drawn (ISLET_TRACE histogram, message 0xFFFE): a bit per reason.
+    /// Why a frame is being drawn (PERCH_TRACE histogram, message 0xFFFE): a bit per reason.
     fn frame_reasons(&mut self) -> usize {
         let mut m = 0;
         m |= self.dirty as usize;
@@ -1770,6 +1782,8 @@ impl App {
     }
 
     pub fn frame(&mut self) {
+        // Menus open in the app's theme (cheap: a few numbers).
+        crate::menu::set_look(crate::dock::theme::menu_look(self));
         if self.hold_shell.is_some_and(|t| Instant::now() >= t) {
             self.hold_shell = None;
             self.retarget();
@@ -2408,7 +2422,7 @@ impl App {
             }
             Act::NotesClear => {
                 crate::notify::clear(); // works when Windows allows it...
-                self.store.notes_cleared_at = now; // ...and Islet hides them either way
+                self.store.notes_cleared_at = now; // ...and Perch hides them either way
                 self.store.save();
             }
             Act::OpenSettings => crate::defer(crate::Deferred::OpenSettings),
@@ -2468,7 +2482,7 @@ impl App {
             VK_C | VK_X if ctrl => {
                 if let Some(s) = e.selected() {
                     let cut = vk == VK_X;
-                    self.ignore_clip = sys::write_clipboard(self.hwnd, &s) && false; // a copy from Islet is still a copy
+                    self.ignore_clip = sys::write_clipboard(self.hwnd, &s) && false; // a copy from Perch is still a copy
                     if cut {
                         self.edit.delete();
                     }
@@ -2583,7 +2597,7 @@ impl App {
         self.lyrics_key = m.key;
         self.lyrics = None;
         self.lscroll.snap(0.0);
-        let browser = matches!(m.app.as_str(), "Chrome" | "Edge" | "Firefox" | "Brave" | "Opera");
+        let browser = lyrics::from_browser(&m.app);
         lyrics::fetch(m.key, m.artist.clone(), m.title.clone(), m.dur_ms, browser);
     }
 
@@ -2842,7 +2856,7 @@ impl App {
         self.dirty = true;
     }
 
-    /// Show the QR that pairs Islet Companion (turns the Android link on if needed).
+    /// Show the QR that pairs Perch Companion (turns the Android link on if needed).
     pub fn open_pair(&mut self) {
         if !self.store.settings.kde_enabled {
             self.store.settings.kde_enabled = true;
@@ -3326,6 +3340,10 @@ impl App {
 
     /// Re-derive everything that depends on settings (called by the settings window).
     pub fn apply_settings(&mut self) {
+        crate::dock::theme::forget();
+        if crate::dock::theme::current(&self.store.dock.theme).wallpaper {
+            crate::dock::theme::refresh_wallpaper(); // the menu bar and menus are tinted with it too
+        }
         sys::set_hotkey(self.hwnd, self.store.settings.hotkey);
         sys::set_ocr_hotkey(self.hwnd, self.store.settings.ocr);
         sys::set_ask_hotkey(self.hwnd, self.store.settings.ask_hotkey);
@@ -3347,7 +3365,6 @@ impl App {
         self.place();
         self.check_fullscreen();
         crate::dock::sync(self);
-        crate::titlebar::configure(&self.store.titlebar);
         crate::corners::configure(&self.store.corners);
         crate::menubar::sync(self);
         self.maybe_fetch_lyrics();
@@ -3413,6 +3430,13 @@ impl App {
                         SetCapture(self.hwnd);
                     }
                 }
+                self.dirty = true;
+            }
+            // Capture taken mid-press (Alt+Tab, a dialog, the lock screen): the button-up never
+            // comes, so drop the press and scrub instead of dragging with a released mouse.
+            WM_CAPTURECHANGED | WM_CANCELMODE if self.press.is_some() || self.scrub.is_some() => {
+                self.press = None;
+                self.scrub = None;
                 self.dirty = true;
             }
             WM_LBUTTONUP => {
@@ -3897,6 +3921,10 @@ impl App {
                 self.transparency = sys::transparency_enabled();
                 // Light or dark switched in Settings: the bar and its panels follow.
                 self.dark = crate::quick::dark_mode();
+                // The taskbar switched light or dark: the tray mark follows.
+                if lp.0 != 0 && unsafe { windows::core::PCWSTR(lp.0 as *const u16).to_string() }.is_ok_and(|t| t == "ImmersiveColorSet") {
+                    sys::set_tray_icon(self.hwnd, self.store.settings.tray_icon);
+                }
                 self.update_tick();
                 self.dirty = true;
             }
@@ -4017,6 +4045,7 @@ impl App {
             }
             crate::dock::WM_DOCK_REFRESH => crate::dock::refresh_now(self),
             crate::dock::WM_DOCK_DODGE => crate::dock::dodge(self),
+            crate::cornerhint::WM_CORNER => crate::cornerhint::on(wp.0, lp.0, self.anim_ok),
             crate::dock::taskband::WM_DOCK_PROGRESS => crate::dock::progress_changed(self),
             crate::dock::WM_DOCK_MIN => crate::dock::minimize_start(self, HWND(wp.0 as *mut _)),
             crate::dock::flight::WM_DOCK_FACE => crate::dock::flight::face_ready(),
@@ -4955,17 +4984,17 @@ mod tests {
     }
 }
 
-/// `ISLET_TRACE=1`: log frame interval / draw cost / height to %TEMP%\islet-trace.txt,
+/// `PERCH_TRACE=1`: log frame interval / draw cost / height to %TEMP%\perch-trace.txt,
 /// flushed whenever an animation settles. Off (one env lookup) otherwise.
 fn tracing() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("ISLET_TRACE").is_some())
+    *ON.get_or_init(|| std::env::var_os("PERCH_TRACE").is_some())
 }
 
 /// Message handlers that block the UI thread long enough to drop a frame.
 pub fn trace_slow(msg: u32, wp: usize, secs: f32) {
     if tracing() {
-        // Histogram of handled messages (timers by id), written every 10 s to islet-msgs.txt:
+        // Histogram of handled messages (timers by id), written every 10 s to perch-msgs.txt:
         // shows what keeps the UI thread busy when nothing is drawn.
         thread_local!(static H: std::cell::RefCell<(Instant, HashMap<(u32, usize), (u32, f32)>)> = std::cell::RefCell::new((Instant::now(), HashMap::new())));
         H.with(|h| {
@@ -4977,14 +5006,14 @@ pub fn trace_slow(msg: u32, wp: usize, secs: f32) {
                 let mut rows: Vec<_> = h.1.drain().collect();
                 rows.sort_by(|a, b| b.1 .1.total_cmp(&a.1 .1));
                 let text: String = rows.iter().take(12).map(|((m, w), (n, s))| format!("0x{m:04X} wp {w}: {n} msgs, {:.1} ms\n", s * 1000.0)).collect();
-                let _ = std::fs::write(std::env::temp_dir().join("islet-msgs.txt"), text);
+                let _ = std::fs::write(std::env::temp_dir().join("perch-msgs.txt"), text);
                 h.0 = Instant::now();
             }
         });
     }
     if secs > 0.004 && tracing() {
         use std::io::Write;
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(std::env::temp_dir().join("islet-slow.txt")) {
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(std::env::temp_dir().join("perch-slow.txt")) {
             let _ = writeln!(f, "msg 0x{msg:04X} wp {wp} took {:.1} ms", secs * 1000.0);
         }
     }
@@ -5001,7 +5030,7 @@ fn trace_frame(dt: f32, cost: f32, h: f32, moving: bool) {
 ", dt * 1000.0, cost * 1000.0, h));
         if !moving && !b.is_empty() {
             use std::io::Write;
-            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(std::env::temp_dir().join("islet-trace.txt")) {
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(std::env::temp_dir().join("perch-trace.txt")) {
                 let _ = writeln!(f, "{b}--");
             }
             b.clear();

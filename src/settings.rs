@@ -35,6 +35,9 @@ const MIN_W: f32 = 820.0;
 const MIN_H: f32 = 520.0;
 /// Sidebar width, its row height, and where its list starts (below the search box).
 const SIDE: f32 = 272.0;
+/// About's header: its height and the app icon's size (DIPs).
+const BRAND_H: f32 = 96.0;
+const BRAND_ICON: f32 = 64.0;
 const SROW: f32 = 32.0;
 const LIST_TOP: f32 = 60.0;
 /// Page header (title) height; content scrolls and fades under it.
@@ -129,7 +132,7 @@ pub enum Key {
     AiProvider,
     TranslateTo,
     /// Settings window theme (Dark / Light) and backdrop (Mica / Acrylic / Mica Alt).
-    Theme,
+    Solid,
     Backdrop,
     /// The dock (`crate::dock`).
     DockOn,
@@ -140,7 +143,7 @@ pub enum Key {
     DockTile,
     DockMagnify,
     DockMax,
-    DockGlass,
+    Appearance,
     DockDots,
     DockLabels,
     DockBadges,
@@ -158,7 +161,6 @@ pub enum Key {
     DockBounceAttn,
     DockHideStyle,
     DockGenie,
-    DockOpenZoom,
     DockMagKey,
     DockMinEffect,
     DockGenieSpeed,
@@ -194,25 +196,12 @@ pub enum Key {
     DockGap,
     DockSpacing,
     DockIcon,
-    /// Custom title bars (`crate::titlebar`).
-    TbOn,
-    TbPreset,
-    TbSide,
-    TbShape,
-    TbSize,
-    TbGlyphs,
-    TbTitle,
-    TbBar,
-    TbTint,
-    TbSnap,
-    TbExcluded,
     /// Hot corner #n's action (`CornersCfg.actions`), and the wait in a corner.
     Corner(u8),
     /// The menu bar (`MenuBarCfg`).
     MbOn,
     MbHide,
     MbDisplays,
-    MbLook,
     MbClock,
     MbControl,
     MbBattery,
@@ -277,14 +266,14 @@ enum Row {
     Looks(u8, u16),
     /// One imported image to check or give to an app.
     ReviewItem(u16),
-    /// Live title bar samples in the chosen style (their own card).
-    Bars,
+    /// About's header: the app icon, name, version and what Perch is.
+    Brand,
 }
 
 impl Row {
     /// In a card (vs. headings, footers and the preview, which sit outside one).
     fn carded(&self) -> bool {
-        !matches!(self, Row::Head(_) | Row::Info(_) | Row::Preview | Row::Looks(..) | Row::Bars)
+        !matches!(self, Row::Head(_) | Row::Info(_) | Row::Preview | Row::Looks(..) | Row::Brand)
     }
 
     fn key(&self) -> Option<Key> {
@@ -317,7 +306,7 @@ struct PageDef {
     icon: char,
 }
 
-const PAGES: [PageDef; 23] = [
+const PAGES: [PageDef; 22] = [
     PageDef { name: "Home", icon: ic::HOME },
     PageDef { name: "Appearance", icon: ic::BRUSH },
     PageDef { name: "Motion", icon: ic::BOLT },
@@ -338,7 +327,6 @@ const PAGES: [PageDef; 23] = [
     PageDef { name: "Dock", icon: ic::DOCK },
     PageDef { name: "Dock motion", icon: ic::GAUGE },
     PageDef { name: "Dock icons & items", icon: ic::IMAGE },
-    PageDef { name: "Title bars", icon: ic::WINDOWS },
     PageDef { name: "Hot corners", icon: ic::MONITOR },
     PageDef { name: "Menu bar", icon: ic::MENU_BAR },
 ];
@@ -363,14 +351,13 @@ pub const SEC_ABOUT: u8 = 16;
 pub const SEC_DOCK: u8 = 17;
 pub const SEC_DOCK_MOTION: u8 = 18;
 pub const SEC_DOCK_ICONS: u8 = 19;
-pub const SEC_TITLEBARS: u8 = 20;
-pub const SEC_CORNERS: u8 = 21;
-pub const SEC_MENUBAR: u8 = 22;
+pub const SEC_CORNERS: u8 = 20;
+pub const SEC_MENUBAR: u8 = 21;
 
 /// Sidebar groups, ordered by how often people visit them.
 const GROUPS: [(&str, &[u8]); 5] = [
     ("Your notch", &[SEC_APPEARANCE, SEC_MOTION, SEC_BEHAVIOUR, SEC_DISPLAYS]),
-    ("Desktop", &[SEC_DOCK, SEC_DOCK_MOTION, SEC_DOCK_ICONS, SEC_MENUBAR, SEC_TITLEBARS, SEC_CORNERS]),
+    ("Desktop", &[SEC_DOCK, SEC_DOCK_MOTION, SEC_DOCK_ICONS, SEC_MENUBAR, SEC_CORNERS]),
     ("Live activities", &[SEC_MUSIC, SEC_NOTIFY, SEC_INDICATORS, SEC_FOCUS, SEC_CALENDAR]),
     ("Tools", &[SEC_MODULES, SEC_PHONE, SEC_CLIPBOARD, SEC_ASK, SEC_WIDGETS]),
     ("System", &[SEC_STARTUP]),
@@ -408,26 +395,26 @@ fn side_y(page: u8) -> f32 {
 // ---------------- palette ----------------
 
 #[derive(Clone, Copy)]
-struct Pal {
-    light: bool,
+pub(crate) struct Pal {
+    pub(crate) light: bool,
     /// Window fill behind everything (transparent over Mica / Acrylic).
-    base: Rgba,
-    pane: Rgba,
-    text: Rgba,
-    sub: Rgba,
-    faint: Rgba,
-    card: Rgba,
-    card_line: Rgba,
-    hover: Rgba,
-    sel: Rgba,
-    line: Rgba,
-    accent: Rgba,
-    ctl: Rgba,
-    ctl_sel: Rgba,
-    pop: Rgba,
+    pub(crate) base: Rgba,
+    pub(crate) pane: Rgba,
+    pub(crate) text: Rgba,
+    pub(crate) sub: Rgba,
+    pub(crate) faint: Rgba,
+    pub(crate) card: Rgba,
+    pub(crate) card_line: Rgba,
+    pub(crate) hover: Rgba,
+    pub(crate) sel: Rgba,
+    pub(crate) line: Rgba,
+    pub(crate) accent: Rgba,
+    pub(crate) ctl: Rgba,
+    pub(crate) ctl_sel: Rgba,
+    pub(crate) pop: Rgba,
 }
 
-fn pal(light: bool, backdrop: bool) -> Pal {
+pub(crate) fn pal(light: bool, backdrop: bool) -> Pal {
     if light {
         Pal {
             light,
@@ -467,11 +454,11 @@ fn pal(light: bool, backdrop: bool) -> Pal {
     }
 }
 
-fn alpha(c: Rgba, k: f32) -> Rgba {
+pub(crate) fn alpha(c: Rgba, k: f32) -> Rgba {
     [c[0], c[1], c[2], c[3] * k]
 }
 
-fn mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
+pub(crate) fn mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
     let t = t.clamp(0.0, 1.0);
     [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, a[3] + (b[3] - a[3]) * t]
 }
@@ -494,6 +481,8 @@ pub struct SettingsWin {
     pub hwnd: HWND,
     gfx: Gfx,
     scale: f32,
+    /// The app mark for About (pixel size it was decoded at), loaded the first time About shows.
+    logo: Option<(u32, Image)>,
     /// Client size (DIPs).
     w: f32,
     h: f32,
@@ -579,10 +568,10 @@ pub fn open() {
         }
         return;
     }
-    let (light, backdrop) = crate::with_app_pub(|a| (a.store.settings.settings_light, a.store.settings.settings_backdrop)).unwrap_or((false, 0));
+    let (light, backdrop) = crate::with_app_pub(|a| (!a.theme_dark(), a.store.settings.settings_backdrop)).unwrap_or((false, 0));
     unsafe {
         let Ok(inst) = GetModuleHandleW(None) else { return };
-        let class = w!("IsletSettings");
+        let class = w!("PerchSettings");
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(wndproc),
@@ -624,6 +613,7 @@ pub fn open() {
             hwnd,
             gfx,
             scale,
+            logo: None,
             w,
             h,
             dirty: true,
@@ -726,16 +716,10 @@ fn run_popup(hwnd: HWND) {
 /// Per-display dock size rows (the main display first).
 const DISPLAY_SIZE_LABELS: [&str; 4] = ["Size on the main display", "Size on display 2", "Size on display 3", "Size on display 4"];
 
-/// Title bar button shapes (`TitlebarCfg.shape`).
-const TB_SHAPES: [&str; 5] = ["Auto", "Circle", "Rounded square", "Pill", "Square"];
-
 /// A pop-up's choices and the current one.
-/// The menu bar's looks in the order offered, as `MenuBarCfg.look` values.
-const MB_LOOKS: [(u8, &str); 6] = [(0, "Frosted glass (follows Windows)"), (3, "Dark glass"), (4, "Light glass"), (5, "Accent glass"), (1, "Black"), (2, "Clear")];
 
 fn popup_opts(a: &App, k: Key) -> (Vec<String>, usize) {
     match k {
-        Key::MbLook => (MB_LOOKS.iter().map(|l| l.1.to_string()).collect(), MB_LOOKS.iter().position(|l| l.0 == a.store.menubar.look).unwrap_or(0)),
         Key::Display => {
             let n = sys::monitors().len().max(1);
             ((0..n).map(|i| if i == 0 { "Main display".to_string() } else { format!("Display {}", i + 1) }).collect(), (a.store.settings.display as usize).min(n - 1))
@@ -762,10 +746,6 @@ fn popup_opts(a: &App, k: Key) -> (Vec<String>, usize) {
             (v, cur)
         }
         Key::Corner(i) => (crate::corners::ACTIONS.iter().map(|n| n.to_string()).collect(), a.store.corners.actions[(i as usize).min(3)] as usize),
-        Key::TbPreset => (crate::titlebar::look::PRESETS.iter().map(|n| n.to_string()).collect(), a.store.titlebar.preset as usize),
-        Key::TbShape => (TB_SHAPES.iter().map(|n| n.to_string()).collect(), a.store.titlebar.shape as usize),
-        Key::TbSize => (crate::titlebar::SIZES.iter().enumerate().map(|(i, s)| if i == 0 { "Auto".to_string() } else { s.0.to_string() }).collect(), a.store.titlebar.size as usize),
-        Key::TbBar => (crate::titlebar::BARS.iter().enumerate().map(|(i, b)| if i == 0 { "Auto".to_string() } else { b.0.to_string() }).collect(), a.store.titlebar.bar as usize),
         Key::Slot0 | Key::Slot1 => {
             let cur = a.store.widgets.slots[(k == Key::Slot1) as usize];
             (WIDGETS.iter().map(|w| w.label().to_string()).collect(), WIDGETS.iter().position(|w| *w == cur).unwrap_or(0))
@@ -775,17 +755,8 @@ fn popup_opts(a: &App, k: Key) -> (Vec<String>, usize) {
 }
 
 fn popup_set(a: &mut App, k: Key, i: usize) {
-    if k == Key::MbLook {
-        a.store.menubar.look = MB_LOOKS[i.min(MB_LOOKS.len() - 1)].0;
-        return;
-    }
-    let t = &mut a.store.titlebar;
     match k {
         Key::Corner(c) => a.store.corners.actions[(c as usize).min(3)] = i.min(crate::corners::ACTIONS.len() - 1) as u8,
-        Key::TbPreset => t.preset = (i.min(crate::titlebar::look::PRESETS.len() - 1)) as u8,
-        Key::TbShape => t.shape = i.min(TB_SHAPES.len() - 1) as u8,
-        Key::TbSize => t.size = i.min(crate::titlebar::SIZES.len() - 1) as u8,
-        Key::TbBar => t.bar = i.min(crate::titlebar::BARS.len() - 1) as u8,
         Key::Display => a.store.settings.display = i as u32,
         Key::DockDisplay => a.store.dock.display = i as u32,
         Key::DockTheme => {
@@ -824,24 +795,34 @@ fn rows(a: &App, page: u8) -> Vec<Row> {
             Toggle(Key::HideFs, "Hide in full-screen apps", ""),
             Toggle(Key::Lyrics, "Synced lyrics", ""),
         ],
-        SEC_APPEARANCE if !a.store.settings.notch => vec![
-            Head("Notch"),
-            Toggle(Key::NotchOn, "Show the notch", "Off: Perch keeps running (dock, menu bar, title bars) without it"),
-        ],
-        SEC_APPEARANCE => vec![
-            Preview,
-            Head("Notch"),
-            Toggle(Key::NotchOn, "Show the notch", "Off: Perch keeps running (dock, menu bar, title bars) without it"),
-            Toggle(Key::Floating, "Floating style", ""),
-            Toggle(Key::Glass, "Frosted glass when open", ""),
-            Toggle(Key::ShowClock, "Clock when idle", ""),
-            Toggle(Key::Minimal, "Minimal notch", "A slim bar when idle"),
-            Toggle(Key::Companion, "Resting companion", ""),
-            Button(Key::PreviewCompanion, "Companion", "", "Preview"),
-            Head("Settings window"),
-            Seg(Key::Theme, "Theme", ""),
-            Seg(Key::Backdrop, "Backdrop", ""),
-        ],
+        SEC_APPEARANCE => {
+            // One theme for everything: dock, menu bar, menus and panels, Settings.
+            let mut v = vec![
+                Head("Theme"),
+                Popup(Key::DockTheme, "Theme"),
+                Seg(Key::Appearance, "Appearance", ""),
+                Toggle(Key::Solid, "Reduce transparency", "Solid surfaces instead of glass"),
+                Button(Key::DockThemeCopy, "Custom theme", "Save this theme as a file you can edit, then pick it under Theme", "Save a copy"),
+            ];
+            if !a.store.settings.notch {
+                v.extend([Head("Notch"), Toggle(Key::NotchOn, "Show the notch", "Off: Perch keeps running (dock, menu bar, title bars) without it")]);
+                return v;
+            }
+            v.extend([
+                Preview,
+                Head("Notch"),
+                Toggle(Key::NotchOn, "Show the notch", "Off: Perch keeps running (dock, menu bar, title bars) without it"),
+                Toggle(Key::Floating, "Floating style", ""),
+                Toggle(Key::Glass, "Frosted glass when open", ""),
+                Toggle(Key::ShowClock, "Clock when idle", ""),
+                Toggle(Key::Minimal, "Minimal notch", "A slim bar when idle"),
+                Toggle(Key::Companion, "Resting companion", ""),
+                Button(Key::PreviewCompanion, "Companion", "", "Preview"),
+                Head("Settings window"),
+                Seg(Key::Backdrop, "Backdrop", ""),
+            ]);
+            v
+        }
         SEC_MOTION => vec![
             Preview,
             Head("Animation"),
@@ -942,8 +923,6 @@ fn rows(a: &App, page: u8) -> Vec<Row> {
             if crate::dock::safe() {
                 v.push(Info("Safe mode: Perch restarted after repeated crashes, so the dock uses the Apple theme with no icon pack or previews until Perch next starts.".into()));
             }
-            v.push(Popup(Key::DockTheme, "Theme"));
-            v.push(Seg(Key::DockGlass, "Appearance", ""));
             v.push(Slider(Key::DockTile, "Dock size"));
             v.push(Slider(Key::DockIcon, "Icon size"));
             v.push(Slider(Key::DockSpacing, "Space between icons"));
@@ -1028,7 +1007,6 @@ fn rows(a: &App, page: u8) -> Vec<Row> {
                 }
             }
             v.push(Head("Windows"));
-            v.push(Toggle(Key::DockOpenZoom, "Zoom from the icon", "A window opened from the dock grows out of its icon"));
             v.push(Toggle(Key::DockGenie, "Minimize into the icon", "Windows go into their icon and come back out of it"));
             if d.genie {
                 v.push(Seg(Key::DockMinEffect, "Effect", ""));
@@ -1061,7 +1039,6 @@ fn rows(a: &App, page: u8) -> Vec<Row> {
             if !d.icons.is_empty() {
                 v.push(Button(Key::DockIconsReset, "Custom icons", "Right-click an icon ▸ Custom icon… to change one", "Reset all"));
             }
-            v.push(Button(Key::DockThemeCopy, "Custom theme", "Save this theme as a file you can edit, then pick it under Theme", "Save a copy"));
             v.push(Head("Profiles"));
             v.push(Popup(Key::DockProfile, "Profile"));
             v.push(Button(Key::DockProfileNew, "New profile", "A copy of this one, to change separately", "Add"));
@@ -1084,7 +1061,6 @@ fn rows(a: &App, page: u8) -> Vec<Row> {
             if sys::monitors().len() > 1 {
                 v.push(Seg(Key::MbDisplays, "Show on", ""));
             }
-            v.push(Popup(Key::MbLook, "Appearance"));
             v.push(Head("On the bar"));
             v.push(Seg(Key::MbClock, "Clock", ""));
             v.push(Toggle(Key::MbControl, "Control Center", "Wi-Fi, Bluetooth, volume and more"));
@@ -1115,29 +1091,6 @@ fn rows(a: &App, page: u8) -> Vec<Row> {
             Slider(Key::CornerDelay, "Wait in the corner"),
             Info("Push the pointer into a corner of the screen. Where two displays meet there is no corner. Nothing happens while you drag, or over a full-screen game or video.".into()),
         ],
-        SEC_TITLEBARS => {
-            let t = &a.store.titlebar;
-            let mut v = vec![Head("Title bars"), Toggle(Key::TbOn, "Custom title bars", "Mac-style buttons on apps whose title bar Windows draws")];
-            if !t.on {
-                v.push(Info("Apps that draw their own title bar (browsers, Office, VS Code, and Windows 11's File Explorer, Notepad and Terminal) keep theirs. Nothing is added to other apps: Perch lays its bar over theirs.".into()));
-                return v;
-            }
-            v.push(Bars);
-            v.push(Head("Style"));
-            v.push(Popup(Key::TbPreset, "Style"));
-            v.push(Seg(Key::TbSide, "Buttons", ""));
-            v.push(Popup(Key::TbShape, "Shape"));
-            v.push(Popup(Key::TbSize, "Size"));
-            v.push(Seg(Key::TbGlyphs, "Symbols", ""));
-            v.push(Seg(Key::TbTitle, "Title", ""));
-            v.push(Popup(Key::TbBar, "Bar colour"));
-            v.push(Head("Behaviour"));
-            v.push(Toggle(Key::TbTint, "Match the window's own title bar", "Windows 11: no other colour shows while a window is dragged fast"));
-            v.push(Toggle(Key::TbSnap, "Snap layouts on the zoom button", "Windows 11: rest the pointer on it"));
-            v.push(Text(Key::TbExcluded, "Leave these apps alone", "Program names, separated by commas"));
-            v.push(Info("Auto keeps the style's own choice. Buttons a window lacks show greyed out. Apps running as administrator keep their own title bar.".into()));
-            v
-        }
         SEC_ASK => {
             let mut v = vec![
                 Head("Ask"),
@@ -1166,8 +1119,7 @@ fn rows(a: &App, page: u8) -> Vec<Row> {
         _ => {
             let (status, label) = crate::setup::status_text(&crate::setup::state());
             let mut v = vec![
-                Head(crate::APP_NAME),
-                Info("A Dynamic Island and a dock for Windows. Everything stays on this PC.".into()),
+                Brand,
                 Head("Updates"),
                 Info(status),
                 Button(Key::UpdateCheck, "Updates", "", label),
@@ -1245,9 +1197,8 @@ fn disabled(a: &App, k: Key) -> Option<&'static str> {
         Key::DockAlong | Key::DockGap if crate::dock::theme::resolve(&a.store.dock.theme).full_width => Some("This theme runs the whole length of the edge"),
         Key::DockDisplay if a.store.dock.mode != 0 => Some("Choose One under Displays to pick the display"),
         Key::DockReveal | Key::DockHideStyle if !a.store.dock.autohide => Some("Turn on Hide automatically to use this"),
-        Key::DockGenie | Key::DockGenieSpeed | Key::DockOpenZoom | Key::DockMinEffect if !a.anim_ok || a.store.dock.motion == 4 => Some("Needs animations: Windows' animation effects on, and a Feel other than Instant"),
+        Key::DockGenie | Key::DockGenieSpeed | Key::DockMinEffect if !a.anim_ok || a.store.dock.motion == 4 => Some("Needs animations: Windows' animation effects on, and a Feel other than Instant"),
         Key::DockMagKey | Key::DockMagStyle | Key::DockWave | Key::DockLift | Key::DockMagSpeed | Key::DockSmoothing if !a.store.dock.magnify => Some("Turn on Magnification to use this"),
-        Key::TbTint | Key::TbSnap if !crate::titlebar::win11() => Some("Needs Windows 11"),
         _ => None,
     }
 }
@@ -1260,7 +1211,8 @@ fn keywords(k: Key) -> &'static str {
         Key::Motion => "animation speed bouncy snappy smooth reduce motion spring",
         Key::Glass => "blur frosted transparent acrylic material",
         Key::Floating => "island style detached pill",
-        Key::Theme => "dark light mode colour color",
+        Key::Appearance => "dark light mode colour color appearance auto",
+        Key::Solid => "reduce transparency solid opaque glass blur",
         Key::Backdrop => "mica acrylic transparency background blur",
         Key::HideFs => "fullscreen full screen games video presentation hide",
         Key::Display => "monitor screen position multiple",
@@ -1286,7 +1238,7 @@ fn keywords(k: Key) -> &'static str {
         Key::DockOn => "dock taskbar launcher mac macos apps bar",
         Key::DockMagnify | Key::DockMax => "zoom magnify grow hover",
         Key::DockMode | Key::DockDisplay => "monitor screen multiple follow",
-        Key::DockTheme => "theme style look preset minimal pill taskbar graphite wallpaper mono clear glass apple",
+        Key::DockTheme => "theme style look preset glass apple black accent minimal pill taskbar graphite wallpaper mono clear menu bar menus colours colors",
         Key::DockAutohide => "auto hide autohide dock maximized maximised dodge intellihide full window cover",
 
         Key::DockPreviews => "preview thumbnail windows hover peek",
@@ -1294,7 +1246,6 @@ fn keywords(k: Key) -> &'static str {
         Key::DockHideStyle => "hide fade slide autohide animation",
         Key::DockMagKey => "magnification magnify key modifier ctrl alt shift hold",
         Key::DockMinEffect => "minimize effect genie scale shrink",
-        Key::DockOpenZoom => "open zoom launch window grow icon animation",
         Key::DockGenie | Key::DockGenieSpeed => "genie minimize minimise restore window animation effect suck lamp magic",
         Key::DockRecentCount => "recent apps how many count number",
         Key::DockRecents => "recent apps closed recently used history",
@@ -1319,16 +1270,10 @@ fn keywords(k: Key) -> &'static str {
         Key::DockGap => "distance margin gap edge inset spacing float",
         Key::DockEdge => "position left right bottom side vertical edge",
         Key::DockDisplaySize(_) => "dock size display monitor screen each bigger smaller",
-        Key::MbOn | Key::MbHide | Key::MbDisplays | Key::MbLook => "menu bar top bar status mac macos auto hide appearance glass",
+        Key::MbOn | Key::MbHide | Key::MbDisplays => "menu bar top bar status mac macos auto hide appearance glass",
         Key::NotchOn => "notch show hide turn off on disable enable island",
         Key::MbClock | Key::MbTray | Key::MbNotes | Key::MbBluetooth | Key::MbMusic | Key::MbPrivacy | Key::MbMonitor | Key::MbTaskView | Key::MbControl | Key::MbBattery | Key::MbBatteryPct | Key::MbLanguage | Key::MbSearch => "menu bar clock date time battery percentage control center language keyboard search status",
         Key::Corner(_) | Key::CornerDelay => "hot corners corner screen edge task view desktop lock start trigger",
-        Key::TbOn | Key::TbPreset => "title bar caption traffic lights window buttons close minimize maximize mac macos ubuntu gnome",
-        Key::TbSide | Key::TbShape | Key::TbSize | Key::TbGlyphs => "title bar buttons left right circle pill square symbols size",
-        Key::TbTitle | Key::TbBar => "title bar text centre center colour color",
-        Key::TbTint => "title bar caption colour tint",
-        Key::TbSnap => "snap layouts zoom maximize",
-        Key::TbExcluded => "title bar exclude apps programs skip",
         _ => "",
     }
 }
@@ -1366,6 +1311,7 @@ fn flag(a: &mut App, k: Key) -> Option<&mut bool> {
         Key::Share => &mut s.settings.share,
         Key::Hotkey => &mut s.settings.hotkey,
         Key::Glass => &mut s.settings.glass,
+        Key::Solid => &mut s.settings.solid,
         Key::Waveform => &mut s.settings.live_waveform,
         Key::Companion => &mut s.settings.companion,
         Key::PrivacyDots => &mut s.settings.privacy_dots,
@@ -1389,21 +1335,17 @@ fn flag(a: &mut App, k: Key) -> Option<&mut bool> {
         Key::DockPreviews => &mut s.dock.previews,
         Key::DockBounceAttn => &mut s.dock.bounce_attention,
         Key::DockGenie => &mut s.dock.genie,
-        Key::DockOpenZoom => &mut s.dock.open_zoom,
         Key::DockRecents => &mut s.dock.show_recents,
         Key::DockShowMin => &mut s.dock.show_minimized,
         Key::DockPerDisplay => &mut s.dock.per_display,
         Key::DockOtherDesktops => &mut s.dock.show_other_desktops,
         Key::DockDownloads => &mut s.dock.show_downloads,
-        Key::TbOn => &mut s.titlebar.on,
         Key::MbOn => &mut s.menubar.on,
         Key::MbControl => &mut s.menubar.control,
         Key::MbBattery => &mut s.menubar.battery,
         Key::MbBatteryPct => &mut s.menubar.battery_pct,
         Key::MbLanguage => &mut s.menubar.language,
         Key::MbSearch => &mut s.menubar.search,
-        Key::TbTint => &mut s.titlebar.tint,
-        Key::TbSnap => &mut s.titlebar.snap,
         _ => return None,
     })
 }
@@ -1421,11 +1363,10 @@ fn is_on(a: &mut App, k: Key) -> bool {
 fn seg_opts(k: Key) -> Vec<&'static str> {
     match k {
         Key::Motion => MOTION_NAMES.to_vec(),
-        Key::Theme => vec!["Dark", "Light"],
         Key::Backdrop => vec!["Mica", "Acrylic", "Mica Alt"],
         Key::AiProvider => (0..3).map(|i| crate::ask::Provider::from_index(i).name()).collect(),
         Key::DockEdge => vec!["Bottom", "Left", "Right"],
-        Key::DockGlass => vec!["Light", "Dark", "Solid"],
+        Key::Appearance => vec!["Auto", "Light", "Dark"],
         Key::DockFront => vec!["Minimize", "Nothing", "Next window"],
         Key::DockMode => vec!["One", "Follow active", "All"],
         Key::DockHideStyle => vec!["Sliding", "Fading"],
@@ -1442,9 +1383,6 @@ fn seg_opts(k: Key) -> Vec<&'static str> {
         Key::MbHide => vec!["Never", "Smart", "Always"],
         Key::MbDisplays => vec!["Notch display", "Every display"],
         Key::MbClock => vec!["Time", "Day & time", "Date & time"],
-        Key::TbSide => vec!["Auto", "Left", "Right"],
-        Key::TbGlyphs => vec!["Auto", "On hover", "Always", "Never"],
-        Key::TbTitle => vec!["Auto", "Left", "Centre", "Hidden"],
         _ => Vec::new(),
     }
 }
@@ -1453,11 +1391,10 @@ fn seg_get(a: &App, k: Key) -> usize {
     let s = &a.store.settings;
     match k {
         Key::Motion => s.motion.min(3) as usize,
-        Key::Theme => s.settings_light as usize,
         Key::Backdrop => s.settings_backdrop.min(2) as usize,
         Key::AiProvider => s.ask_provider.min(2) as usize,
         Key::DockEdge => a.store.dock.edge.min(2) as usize,
-        Key::DockGlass => a.store.dock.glass.min(2) as usize,
+        Key::Appearance => a.store.settings.appearance.min(2) as usize,
         Key::DockFront => a.store.dock.front_click.min(2) as usize,
         Key::DockMode => a.store.dock.mode.min(2) as usize,
         Key::DockHideStyle => a.store.dock.hide_style.min(1) as usize,
@@ -1478,9 +1415,6 @@ fn seg_get(a: &App, k: Key) -> usize {
         Key::MbHide => a.store.menubar.hide.min(2) as usize,
         Key::MbDisplays => a.store.menubar.displays.min(1) as usize,
         Key::MbClock => a.store.menubar.clock.min(2) as usize,
-        Key::TbSide => a.store.titlebar.side.min(2) as usize,
-        Key::TbGlyphs => a.store.titlebar.glyphs.min(3) as usize,
-        Key::TbTitle => a.store.titlebar.title.min(3) as usize,
         _ => 0,
     }
 }
@@ -1489,11 +1423,10 @@ fn seg_set(a: &mut App, k: Key, i: u8) {
     let s = &mut a.store.settings;
     match k {
         Key::Motion => s.motion = i.min(3),
-        Key::Theme => s.settings_light = i == 1,
         Key::Backdrop => s.settings_backdrop = i.min(2),
         Key::AiProvider => s.ask_provider = i.min(2),
         Key::DockEdge => a.store.dock.edge = i.min(2),
-        Key::DockGlass => a.store.dock.glass = i.min(2),
+        Key::Appearance => a.store.settings.appearance = i.min(2),
         Key::DockFront => a.store.dock.front_click = i.min(2),
         Key::DockMode => a.store.dock.mode = i.min(2),
         Key::DockHideStyle => a.store.dock.hide_style = i.min(1),
@@ -1510,9 +1443,6 @@ fn seg_set(a: &mut App, k: Key, i: u8) {
         Key::MbHide => a.store.menubar.hide = i.min(2),
         Key::MbDisplays => a.store.menubar.displays = i.min(1),
         Key::MbClock => a.store.menubar.clock = i.min(2),
-        Key::TbSide => a.store.titlebar.side = i.min(2),
-        Key::TbGlyphs => a.store.titlebar.glyphs = i.min(3),
-        Key::TbTitle => a.store.titlebar.title = i.min(3),
         _ => {}
     }
 }
@@ -1687,7 +1617,7 @@ fn value(a: &App, k: Key) -> String {
             if s.settings.display == 0 || n < 2 { "Main display".into() } else { format!("Display {}", s.settings.display + 1) }
         }
         // Pop-ups show their current choice.
-        Key::DockTheme | Key::DockMotion | Key::DockPack | Key::DockProfile | Key::DockDisplay | Key::TbPreset | Key::TbShape | Key::TbSize | Key::TbBar | Key::Corner(_) => {
+        Key::DockTheme | Key::DockMotion | Key::DockPack | Key::DockProfile | Key::DockDisplay | Key::Corner(_) => {
             let (opts, cur) = popup_opts(a, k);
             opts.get(cur).cloned().unwrap_or_default()
         }
@@ -1713,7 +1643,6 @@ fn value(a: &App, k: Key) -> String {
             None => String::new(),
         },
         Key::TranslateTo => s.settings.translate_to.clone(),
-        Key::TbExcluded => s.titlebar.excluded.join(", "),
         Key::ClockSearch => {
             let off = sys::zone_offset_min(&s.widgets.clock_tz, now_ms()).unwrap_or(s.widgets.clock_offset_min);
             format!("{} · {}", s.widgets.clock_city, sys::offset_label(off))
@@ -1779,21 +1708,9 @@ fn set_text(a: &mut App, k: Key, t: &str) -> bool {
             }
         }
         Key::TranslateTo => s.settings.translate_to = t.chars().take(40).collect(),
-        Key::TbExcluded => s.titlebar.excluded = split_names(t),
         _ => return false,
     }
     true
-}
-
-/// "charmap, Paint.exe; regedit" → ["charmap", "Paint.exe", "regedit"] (at most 64, no repeats).
-fn split_names(t: &str) -> Vec<String> {
-    let mut v: Vec<String> = Vec::new();
-    for n in t.split([',', ';', '\n']).map(str::trim).filter(|n| !n.is_empty() && n.len() <= 260) {
-        if !v.iter().any(|x| x.eq_ignore_ascii_case(n)) && v.len() < 64 {
-            v.push(n.to_string());
-        }
-    }
-    v
 }
 
 fn commit_edit(a: &mut App) {
@@ -1963,9 +1880,9 @@ fn act(a: &mut App, p: SAct) {
         SAct::Seg(k, i) => {
             seg_set(a, k, i);
             a.apply_settings();
-            let (light, backdrop) = (a.store.settings.settings_light, a.store.settings.settings_backdrop);
+            let (light, backdrop) = (!a.theme_dark(), a.store.settings.settings_backdrop);
             if let Some(s) = &mut a.settings_win {
-                if matches!(k, Key::Theme | Key::Backdrop) {
+                if matches!(k, Key::Appearance | Key::Backdrop) {
                     s.backdrop_ok = apply_theme(s.hwnd, light, backdrop);
                 }
                 if k == Key::Motion {
@@ -2073,7 +1990,7 @@ fn act(a: &mut App, p: SAct) {
         SAct::Button(Key::DockResetLook) => {
             let d = crate::store::DockCfg::default();
             let c = &mut a.store.dock;
-            (c.theme, c.glass, c.tile, c.magnify, c.max, c.edge, c.mode, c.display) = (d.theme, d.glass, d.tile, d.magnify, d.max, d.edge, d.mode, d.display);
+            (c.theme, c.tile, c.magnify, c.max, c.edge, c.mode, c.display) = (d.theme, d.tile, d.magnify, d.max, d.edge, d.mode, d.display);
             (c.autohide, c.dodge, c.reveal_ms, c.hide_style, c.dots, c.labels, c.previews, c.badges, c.front_click, c.middle_click) = (d.autohide, d.dodge, d.reveal_ms, d.hide_style, d.dots, d.labels, d.previews, d.badges, d.front_click, d.middle_click);
             (c.only_running, c.dim_minimized, c.hide_fullscreen, c.hotkey, c.along, c.gap, c.spacing, c.icon) = (d.only_running, d.dim_minimized, d.hide_fullscreen, d.hotkey, d.along, d.gap, d.spacing, d.icon);
             (c.smart_hide, c.show_recents, c.show_minimized) = (d.smart_hide, d.show_recents, d.show_minimized);
@@ -2084,7 +2001,7 @@ fn act(a: &mut App, p: SAct) {
             let c = &mut a.store.dock;
             (c.mag_key, c.motion, c.motion_speed, c.magnify, c.mag_style, c.max, c.wave, c.mag_lift, c.mag_speed, c.smoothing) = (d.mag_key, d.motion, d.motion_speed, d.magnify, d.mag_style, d.max.max(c.tile), d.wave, d.mag_lift, d.mag_speed, d.smoothing);
             (c.bounce_launch, c.bounce_attention, c.bounce_style, c.bounce_height, c.bounce_count) = (d.bounce_launch, d.bounce_attention, d.bounce_style, d.bounce_height, d.bounce_count);
-            (c.genie, c.genie_speed, c.open_zoom, c.min_effect) = (d.genie, d.genie_speed, d.open_zoom, d.min_effect);
+            (c.genie, c.genie_speed, c.min_effect) = (d.genie, d.genie_speed, d.min_effect);
             a.apply_settings();
         }
         SAct::Button(Key::DockReset) => {
@@ -2128,8 +2045,8 @@ fn slide_to(a: &mut App, x: f32) {
 fn dock_key(k: Key) -> bool {
     matches!(
         k,
-        Key::DockOn | Key::DockEdge | Key::DockDisplay | Key::DockMode | Key::DockTheme | Key::DockTile | Key::DockMagnify | Key::DockMax | Key::DockGlass | Key::DockDots | Key::DockLabels | Key::DockBadges | Key::DockOnlyRunning | Key::DockDimMin | Key::DockAutohide | Key::DockReveal | Key::DockHideFs | Key::DockBounceLaunch | Key::DockFront | Key::DockHotkey | Key::DockReset | Key::DockThemeCopy
-            | Key::DockPreviews | Key::DockBounceAttn | Key::DockHideStyle | Key::DockMiddle | Key::DockMagStyle | Key::DockSmoothing | Key::DockBounceCount | Key::DockBounceStyle | Key::DockMotion | Key::DockPack | Key::DockProfile | Key::DockWave | Key::DockLift | Key::DockMagSpeed | Key::DockSpeed | Key::DockBounceHeight | Key::DockIconsReset | Key::DockProfileNew | Key::DockProfileDelete | Key::DockResetLook | Key::DockResetMotion | Key::DockAlong | Key::DockGap | Key::DockSpacing | Key::DockIcon | Key::DockGenie | Key::DockGenieSpeed | Key::DockOpenZoom | Key::DockMagKey | Key::DockMinEffect | Key::DockRecents | Key::DockRecentCount | Key::DockShowMin | Key::DockPerDisplay | Key::DockOtherDesktops | Key::DockDownloads | Key::DockDisplaySize(_)
+        Key::DockOn | Key::DockEdge | Key::DockDisplay | Key::DockMode | Key::DockTheme | Key::DockTile | Key::DockMagnify | Key::DockMax | Key::Appearance | Key::Solid | Key::DockDots | Key::DockLabels | Key::DockBadges | Key::DockOnlyRunning | Key::DockDimMin | Key::DockAutohide | Key::DockReveal | Key::DockHideFs | Key::DockBounceLaunch | Key::DockFront | Key::DockHotkey | Key::DockReset | Key::DockThemeCopy
+            | Key::DockPreviews | Key::DockBounceAttn | Key::DockHideStyle | Key::DockMiddle | Key::DockMagStyle | Key::DockSmoothing | Key::DockBounceCount | Key::DockBounceStyle | Key::DockMotion | Key::DockPack | Key::DockProfile | Key::DockWave | Key::DockLift | Key::DockMagSpeed | Key::DockSpeed | Key::DockBounceHeight | Key::DockIconsReset | Key::DockProfileNew | Key::DockProfileDelete | Key::DockResetLook | Key::DockResetMotion | Key::DockAlong | Key::DockGap | Key::DockSpacing | Key::DockIcon | Key::DockGenie | Key::DockGenieSpeed | Key::DockMagKey | Key::DockMinEffect | Key::DockRecents | Key::DockRecentCount | Key::DockShowMin | Key::DockPerDisplay | Key::DockOtherDesktops | Key::DockDownloads | Key::DockDisplaySize(_)
     )
 }
 
@@ -2212,6 +2129,17 @@ fn handle(a: &mut App, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             }
             unsafe {
                 SetCapture(hwnd);
+            }
+        }
+        // Another window took the mouse mid-drag (Alt+Tab, a dialog, the lock screen): the button-up
+        // will never come, so end the drag here or the slider keeps following a released mouse.
+        WM_CAPTURECHANGED | WM_CANCELMODE => {
+            s.press = None;
+            if s.drag.take().is_some() {
+                a.apply_settings();
+            }
+            if let Some(s) = &mut a.settings_win {
+                s.dirty = true;
             }
         }
         WM_LBUTTONUP => {
@@ -2859,6 +2787,7 @@ fn row_height(g: &Gfx, r: &Row, cw: f32) -> f32 {
         Row::Head(_) => 38.0,
         Row::Info(t) => g.text_wrapped(t, 0.0, 0.0, cw - 8.0, 12.5, REGULAR, WHITE, false) + 14.0,
         Row::Preview => 184.0,
+        Row::Brand => BRAND_H,
         Row::Slider(..) => 64.0,
         Row::Popup(..) => 44.0,
         Row::Toggle(_, _, s) | Row::Step(_, _, s) | Row::Button(_, _, s, _) | Row::Search(_, _, s) | Row::Text(_, _, s) | Row::Seg(_, _, s) => {
@@ -2875,7 +2804,6 @@ fn row_height(g: &Gfx, r: &Row, cw: f32) -> f32 {
             rows * LOOK_H + (rows - 1.0) * LOOK_GAP
         }
         Row::ReviewItem(_) => 56.0,
-        Row::Bars => BARS_H,
     }
 }
 
@@ -2904,7 +2832,7 @@ fn layout(g: &Gfx, rows: &[Row], cw: f32) -> (Vec<(f32, f32)>, Vec<(f32, f32)>, 
         if let (true, Some(c)) = (r.carded(), cards.last_mut()) {
             c.1 = y - c.0;
         }
-        if matches!(r, Row::Preview | Row::Looks(..) | Row::Bars) {
+        if matches!(r, Row::Preview | Row::Looks(..)) {
             y += 12.0;
         }
     }
@@ -2927,7 +2855,7 @@ struct Drawn {
 /// A macOS-style switch (38 × 22) at its left edge `x`, centred on `cy`: accent track when on,
 /// a white knob with a soft shadow that stretches while pressed.
 #[allow(clippy::too_many_arguments)]
-fn switch(g: &Gfx, p: &Pal, x: f32, cy: f32, kv: f32, hv: f32, pressed: bool, off: bool) {
+pub(crate) fn switch(g: &Gfx, p: &Pal, x: f32, cy: f32, kv: f32, hv: f32, pressed: bool, off: bool) {
     let (tw, th) = (38.0, 22.0);
     let k = kv.clamp(0.0, 1.0);
     let dim = if off { 0.4 } else { 1.0 };
@@ -2943,63 +2871,6 @@ fn switch(g: &Gfx, p: &Pal, x: f32, cy: f32, kv: f32, hv: f32, pressed: bool, of
 /// The live notch preview: a desktop with the notch at the top, in the current style, opening
 /// and closing with the current motion springs.
 #[allow(clippy::too_many_arguments)]
-const BARS_H: f32 = 168.0;
-
-/// Three small windows wearing the chosen title bar: light in front with the pointer on its
-/// buttons, dark in front, and light in the background.
-fn draw_bars(a: &App, g: &Gfx, p: &Pal, x: f32, y: f32, w: f32) {
-    use crate::titlebar::look::{self, Op};
-    let st = crate::titlebar::style(&a.store.titlebar);
-    g.fill_rrect(x, y, w, BARS_H, 12.0, if p.light { hex(0xD9DEE6, 1.0) } else { hex(0x1C2029, 1.0) });
-    let samples = [(false, true, true, "Character Map"), (true, true, false, "Registry Editor"), (false, false, false, "System Properties")];
-    let (bw, bh, body) = (w - 48.0, 28.0, 16.0);
-    for (i, (dark, active, hover)) in samples.iter().map(|s| (s.0, s.1, s.2)).enumerate() {
-        let (bx, by) = (x + 24.0, y + 14.0 + i as f32 * (bh + body + 6.0));
-        let state = look::State { active, dark, in_cluster: hover, hover: hover.then_some(look::Action::Close), corner: 8.0, ..Default::default() };
-        let lay = look::layout(&st, bw, bh, 1.0);
-        // The window under the bar, with Windows' own caption showing where the style leaves it.
-        g.fill_rrect(bx, by, bw, bh + body, 8.0, if dark { hex(0x202020, 1.0) } else { hex(0xF3F3F3, 1.0) });
-        g.stroke_rrect(bx, by, bw, bh + body, 8.0, 1.0, hex(0x000000, if dark { 0.5 } else { 0.12 }));
-        g.clip(bx, by, bw, bh);
-        for op in look::paint(&st, &lay, &state, bw, bh) {
-            match op {
-                Op::Bar { r, radius, c } => g.fill_rrect(bx + r.x, by + r.y, r.w, r.h + radius, radius, c),
-                Op::Button { r, radius, fill, ring, ring_w } => {
-                    if fill[3] > 0.0 {
-                        g.fill_rrect(bx + r.x, by + r.y, r.w, r.h, radius, fill);
-                    }
-                    if ring[3] > 0.0 {
-                        g.stroke_rrect(bx + r.x + ring_w / 2.0, by + r.y + ring_w / 2.0, r.w - ring_w, r.h - ring_w, (radius - ring_w / 2.0).max(0.0), ring_w, ring);
-                    }
-                }
-                Op::Line { from, to, w, c } => g.line(bx + from.0, by + from.1, bx + to.0, by + to.1, w, c),
-                Op::Tri { pts, c } => {
-                    if let Some(geo) = g.geometry(|sink| unsafe {
-                        sink.BeginFigure(v2(bx + pts[0].0, by + pts[0].1), D2D1_FIGURE_BEGIN_FILLED);
-                        sink.AddLine(v2(bx + pts[1].0, by + pts[1].1));
-                        sink.AddLine(v2(bx + pts[2].0, by + pts[2].1));
-                        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-                    }) {
-                        g.fill_geom(&geo, c);
-                    }
-                }
-                Op::Box { at, half, w, c } => g.stroke_rrect(bx + at.0 - half, by + at.1 - half, 2.0 * half, 2.0 * half, 0.0, w, c),
-            }
-        }
-        let name = samples[i].3;
-        if st.paints_bar() {
-            let tw = g.measure(name, 12.0, SEMIBOLD);
-            if let Some(tx) = lay.title_x(st.title, bw, tw) {
-                let ink = state.title(&st);
-                g.text(name, bx + tx, by, lay.title.w.min(tw + 4.0), bh, 12.0, SEMIBOLD, Align::Left, ink);
-            }
-        } else {
-            g.text(name, bx + 12.0, by, bw * 0.5, bh, 12.0, REGULAR, Align::Left, if dark { WHITE } else { hex(0x1A1A1A, 1.0) });
-        }
-        g.unclip();
-    }
-}
-
 fn draw_preview(a: &App, s: &SettingsWin, g: &Gfx, x: f32, y: f32, w: f32, h: f32, hot: f32) {
     let st = &a.store.settings;
     g.fill_rrect(x, y, w, h, 12.0, hex(0x1C2029, 1.0));
@@ -3085,6 +2956,15 @@ fn draw(a: &mut App, hits: &mut Vec<([f32; 4], SAct)>) -> Drawn {
     for k in rows.iter().filter(|r| matches!(r, Row::Toggle(..) | Row::Module(_))).filter_map(Row::key).chain(found.iter().filter(|f| f.toggle).filter_map(|f| f.key)) {
         toggles.push((k, is_on(a, k)));
     }
+    // About's mark, decoded once per scale and only once About is open.
+    if rows.iter().any(|r| matches!(r, Row::Brand)) {
+        if let Some(s) = a.settings_win.as_mut() {
+            let px = (BRAND_ICON * s.scale).ceil() as u32;
+            if s.logo.as_ref().is_none_or(|l| l.0 != px) {
+                s.logo = crate::setupwin::app_mark(px).map(|i| (px, i));
+            }
+        }
+    }
     let a: &App = a;
     let segs: Vec<(Key, usize)> = rows.iter().filter_map(|r| if let Row::Seg(k, ..) = r { Some((*k, seg_get(a, *k))) } else { None }).collect();
     let mut out = Drawn { want: Vec::new(), toggles, segs, content_h: 0.0, results: found.len(), lost: false };
@@ -3097,7 +2977,7 @@ fn draw(a: &mut App, hits: &mut Vec<([f32; 4], SAct)>) -> Drawn {
     let (ww, wh) = (s.w, s.h);
     let see_through = s.backdrop_ok && sys::transparency_enabled();
     // No extra tint over the backdrop: the client shows exactly the material the title bar shows.
-    let p = pal(a.store.settings.settings_light, see_through);
+    let p = pal(!a.theme_dark(), see_through);
     let sc = s.scale;
     if let Some(geo) = g
         .geometry(|k| unsafe {
@@ -3342,7 +3222,16 @@ fn draw(a: &mut App, hits: &mut Vec<([f32; 4], SAct)>) -> Drawn {
                     }
                     hitv([cx0, y, cw, rh], act);
                 }
-                Row::Bars => draw_bars(a, g, &p, cx0, y, cw),
+                Row::Brand => {
+                    let (ix, iy) = (cx0 + 2.0, y + (rh - BRAND_ICON) / 2.0 - 6.0);
+                    if let Some((_, img)) = &s.logo {
+                        g.image(img, ix, iy, BRAND_ICON, BRAND_ICON, BRAND_ICON * 0.225, 1.0);
+                    }
+                    let tx = ix + BRAND_ICON + 16.0;
+                    g.text(crate::APP_NAME, tx, iy + 2.0, cw - tx + cx0, 28.0, 22.0, SEMIBOLD, Align::Left, p.text);
+                    g.text(&format!("Version {}", crate::setup::VERSION), tx, iy + 31.0, cw - tx + cx0, 18.0, 12.5, REGULAR, Align::Left, p.faint);
+                    g.text("A Dynamic Island, dock and menu bar for Windows. Everything stays on this PC.", tx, iy + 49.0, cw - tx + cx0, 18.0, 12.5, REGULAR, Align::Left, p.sub);
+                }
                 Row::Preview => {
                     let h = hov(SAct::Preview);
                     draw_preview(a, s, g, cx0, y, cw, rh, h);

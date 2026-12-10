@@ -1,12 +1,15 @@
-//! App icon, manifest (Common Controls 6 for the setup dialogs, per-monitor DPI) and version
-//! details (Task Manager, Settings → Apps, file properties), from Cargo.toml's version.
+//! App and tray icons (resources 1-3), manifest (Common Controls 6 for the setup dialogs,
+//! per-monitor DPI) and version details (Task Manager, Settings → Apps, file properties), from
+//! Cargo.toml's version.
 fn main() {
     let dir = std::env::var("CARGO_MANIFEST_DIR").unwrap().replace('\\', "/");
     let ver = env!("CARGO_PKG_VERSION");
     let v: Vec<&str> = ver.split(['.', '-']).chain(["0", "0", "0"]).take(3).collect();
     let nums = format!("{},{},{},0", v[0], v[1], v[2]);
     let rc = format!(
-        r#"1 ICON "{dir}/brand/islet-logo/digital/islet-app-icon.ico"
+        r#"1 ICON "{dir}/brand/perch-logo/03-windows-icons/perch-app-gradient.ico"
+2 ICON "{dir}/brand/perch-logo/03-windows-icons/perch-tray-light-taskbar.ico"
+3 ICON "{dir}/brand/perch-logo/03-windows-icons/perch-tray-dark-taskbar.ico"
 1 24 "{dir}/perch.manifest"
 1 VERSIONINFO
 FILEVERSION {nums}
@@ -38,6 +41,6 @@ END
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("perch.rc");
     std::fs::write(&out, rc).unwrap();
     println!("cargo:rerun-if-changed=perch.manifest");
-    println!("cargo:rerun-if-changed=brand/islet-logo/digital/islet-app-icon.ico");
+    println!("cargo:rerun-if-changed=brand/perch-logo/03-windows-icons");
     embed_resource::compile(&out, embed_resource::NONE).manifest_optional().expect("embed Perch resources");
 }

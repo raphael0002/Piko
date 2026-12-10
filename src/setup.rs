@@ -13,7 +13,11 @@ use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// The release feed: `{"version": "1.2.0", "url": "https://…/perch.exe", "sha256": "…", "notes": "…"}`.
-pub const FEED: &str = "https://github.com/raphael0002/Piko/releases/latest/download/latest.json";
+/// Release builds point it at the repository they were built from (`PERCH_FEED`, set by CI).
+pub const FEED: &str = match option_env!("PERCH_FEED") {
+    Some(f) => f,
+    None => "https://github.com/raphael0002/Piko/releases/latest/download/latest.json",
+};
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const UNINSTALL: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Perch";
 const UPDATE_FILE: &str = "perch-update.exe";
@@ -105,7 +109,7 @@ fn setup_flow(t: &Target, me: &Path) -> bool {
         }
         None => (
             "Install Perch".to_string(),
-            "A Dynamic Island and a dock for Windows.\n\nPerch installs for your account only, so no administrator is needed. You can remove it anytime from Settings → Apps.".to_string(),
+            "A Dynamic Island, dock and menu bar for Windows.\n\nPerch installs for your account only, so no administrator is needed. You can remove it anytime from Settings → Apps.".to_string(),
             Some(("Start Perch when I sign in", true)),
         ),
     };
@@ -157,7 +161,7 @@ pub fn register(t: &Target, exe: &Path) {
     reg_set(&t.key, "EstimatedSize", RegValue::Dword(kb));
     reg_set(&t.key, "NoModify", RegValue::Dword(1));
     reg_set(&t.key, "NoRepair", RegValue::Dword(1));
-    let _ = make_link(&t.link, exe, "", "A Dynamic Island and a dock for Windows");
+    let _ = make_link(&t.link, exe, "", "A Dynamic Island, dock and menu bar for Windows");
 }
 
 pub fn installed_version(t: &Target) -> Option<String> {
@@ -187,7 +191,7 @@ pub fn remove(t: &Target, wipe: bool) {
 
 fn uninstall_flow(t: &Target) {
     let body = "Perch, its Start menu shortcut and its start-with-Windows entry are removed. The Windows taskbar comes back if the dock had hidden it.";
-    let Some((ID_REMOVE, wipe)) = dialog("Uninstall Perch?", body, &[(ID_REMOVE, "Uninstall")], Some(("Also delete my settings, dock and clipboard history", false))) else { return };
+    let Some((ID_REMOVE, wipe)) = dialog("Uninstall Perch?", body, &[(ID_REMOVE, "Uninstall")], Some(("Also delete my settings, dock and history", false))) else { return };
     close_running();
     remove(t, wipe);
     if std::env::current_exe().is_ok_and(|me| me.parent().is_some_and(|d| same_path(d, &t.dir))) {
@@ -211,7 +215,8 @@ fn remove_dir_later(dir: &Path) {
 /// Closes a running Perch and waits for it to finish (it restores the taskbar on the way out).
 fn close_running() {
     unsafe {
-        let Ok(h) = FindWindowW(w!("IsletNotch"), None) else { return };
+        // This build's window, or one from before the rename.
+        let Some(h) = FindWindowW(w!("PerchNotch"), None).ok().filter(|h| !h.is_invalid()).or_else(crate::sys::legacy_window) else { return };
         let mut pid = 0;
         GetWindowThreadProcessId(h, Some(&mut pid));
         let p = OpenProcess(PROCESS_SYNCHRONIZE, false, pid);
@@ -272,7 +277,23 @@ pub struct Release {
     pub version: String,
     pub url: String,
     pub sha256: String,
+    /// Ed25519 signature of the exe (hex), made in CI with the release key's private half.
+    pub sig: String,
     pub notes: String,
+}
+
+/// The release key's public half (Ed25519). The feed and the file come from the same place, so a
+/// matching checksum alone proves nothing if that place is compromised: a download is only run
+/// when its signature verifies against this key, whose private half never leaves CI's secrets.
+const UPDATE_KEY: [u8; 32] = [
+    0x74, 0x5b, 0x65, 0xee, 0x7c, 0x3c, 0x53, 0xed, 0x59, 0x48, 0x83, 0xa3, 0x32, 0x8d, 0xaa, 0x0b, 0xc0, 0xfa, 0x12, 0xae, 0x09, 0xdc, 0x70, 0x23, 0x71, 0x83, 0x38, 0x8d, 0xfa, 0xc3, 0x99,
+    0x3d,
+];
+
+/// `sig` (128 hex digits, checked by `parse_feed`) is `key`'s Ed25519 signature of `bytes`.
+fn signed_by(key: &[u8], bytes: &[u8], sig: &str) -> bool {
+    let Some(sig) = (0..sig.len()).step_by(2).map(|i| sig.get(i..i + 2).and_then(|b| u8::from_str_radix(b, 16).ok())).collect::<Option<Vec<u8>>>() else { return false };
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, key).verify(bytes, &sig).is_ok()
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -311,8 +332,9 @@ pub fn newer(a: &str, b: &str) -> bool {
 pub fn parse_feed(body: &str) -> Result<Release, String> {
     let v: serde_json::Value = serde_json::from_str(body).map_err(|_| "The update feed isn't readable.".to_string())?;
     let s = |k: &str| v[k].as_str().unwrap_or("").trim().to_string();
-    let r = Release { version: s("version"), url: s("url"), sha256: s("sha256").to_ascii_lowercase(), notes: s("notes") };
-    if r.version.is_empty() || !r.url.starts_with("https://") || r.sha256.len() != 64 || !r.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+    let r = Release { version: s("version"), url: s("url"), sha256: s("sha256").to_ascii_lowercase(), sig: s("sig").to_ascii_lowercase(), notes: s("notes") };
+    let hex = |h: &str, n: usize| h.len() == n && h.bytes().all(|b| b.is_ascii_hexdigit());
+    if r.version.is_empty() || !r.url.starts_with("https://") || !hex(&r.sha256, 64) || !hex(&r.sig, 128) {
         return Err("The update feed is incomplete.".into());
     }
     Ok(r)
@@ -378,6 +400,9 @@ fn download(r: &Release) -> Result<PathBuf, String> {
     if !hash_matches(&bytes, &r.sha256) {
         return Err("The download didn't match the published checksum, so it wasn't installed.".into());
     }
+    if !signed_by(&UPDATE_KEY, &bytes, &r.sig) {
+        return Err("The download isn't signed by Perch's release key, so it wasn't installed.".into());
+    }
     let path = std::env::temp_dir().join(UPDATE_FILE);
     std::fs::write(&path, &bytes[..]).map_err(|e| e.to_string())?;
     Ok(path)
@@ -392,7 +417,7 @@ pub fn hash_matches(bytes: &[u8], sha256: &str) -> bool {
 /// What Settings shows for the update state, and the button's label.
 pub fn status_text(u: &Update) -> (String, &'static str) {
     match u {
-        Update::Idle => (format!("Version {VERSION}"), "Check now"),
+        Update::Idle => ("Not checked yet".into(), "Check now"),
         Update::Checking => ("Checking for updates…".into(), "Checking…"),
         Update::Current => (format!("Perch {VERSION} is up to date"), "Check now"),
         Update::Ready(r) => {
@@ -473,10 +498,22 @@ fn reg_get(key: &str, name: &str) -> Option<String> {
     Some(String::from_utf16_lossy(&buf[..len]))
 }
 
+/// Asks in the setup window (Perch's own look), or in a task dialog where that can't start.
+/// A button label's second line is the task dialog's note; the setup window shows the first.
+fn dialog(head: &str, body: &str, buttons: &[(i32, &str)], check: Option<(&str, bool)>) -> Option<(i32, bool)> {
+    let _ = unsafe { windows::Win32::System::Ole::OleInitialize(None) };
+    let plain: Vec<(i32, &str, bool)> = buttons.iter().map(|(id, t)| (*id, t.split('\n').next().unwrap_or(t), *id == ID_REMOVE)).collect();
+    if let Some((id, checked)) = crate::setupwin::ask(head, body, &plain, check) {
+        // Cancel, Esc and the close box, like the task dialog's None.
+        return (id != IDCANCEL.0 && !(id == IDOK.0 && buttons.is_empty())).then_some((id, checked));
+    }
+    task_dialog(head, body, buttons, check)
+}
+
 /// A native Windows dialog with the app's icon. `buttons` are command links ("Title\nNote"), a
 /// Cancel button is always there; `check`: a checkbox and its start state.
 /// Returns the button pressed (None: cancelled) and the checkbox.
-fn dialog(head: &str, body: &str, buttons: &[(i32, &str)], check: Option<(&str, bool)>) -> Option<(i32, bool)> {
+fn task_dialog(head: &str, body: &str, buttons: &[(i32, &str)], check: Option<(&str, bool)>) -> Option<(i32, bool)> {
     let title = HSTRING::from("Perch");
     let (head, body) = (HSTRING::from(head), HSTRING::from(body));
     let texts: Vec<HSTRING> = buttons.iter().map(|(_, t)| HSTRING::from(*t)).collect();
@@ -529,7 +566,9 @@ mod tests {
     #[test]
     fn the_feed_must_name_an_https_file_and_its_hash() {
         let h = "a".repeat(64);
-        let ok = format!(r#"{{"version":"1.2.0","url":"https://example.com/perch.exe","sha256":"{}","notes":"Faster dock\nmore"}}"#, h.to_uppercase());
+        let ok = format!(r#"{{"version":"1.2.0","url":"https://example.com/perch.exe","sha256":"{}","sig":"{}","notes":"Faster dock\nmore"}}"#, h.to_uppercase(), "c".repeat(128));
+        assert!(parse_feed(&ok.replace(&"c".repeat(128), "abc")).is_err(), "a full signature");
+        assert!(parse_feed(&ok.replace(",\"sig\":", ",\"x\":")).is_err(), "an unsigned feed is refused");
         let r = parse_feed(&ok).unwrap();
         assert_eq!((r.version.as_str(), r.sha256.as_str()), ("1.2.0", h.as_str()));
         assert!(parse_feed(&ok.replace("https://", "http://")).is_err(), "no plain http");
@@ -537,6 +576,18 @@ mod tests {
         assert!(parse_feed("<html>").is_err());
         let (text, button) = status_text(&Update::Ready(r));
         assert_eq!((text.as_str(), button), ("Version 1.2.0 is ready to install: Faster dock", "Install"));
+    }
+
+    /// A signature made the way CI makes it (`openssl pkeyutl -sign -rawin` with the release key)
+    /// verifies against the embedded key; any change to the file or the signature fails.
+    #[test]
+    fn updates_must_carry_the_release_signature() {
+        let msg = b"perch update signature check";
+        let sig = "06cf562976f33a0f637708b39ea1c73bc24d9dbaabd3201ba3ce2af173e201bc1ac81a58ab162132f593d81884740f7dc018b111468825a779784b5e47143107";
+        assert!(signed_by(&UPDATE_KEY, msg, sig));
+        assert!(!signed_by(&UPDATE_KEY, b"perch update signature chek", sig), "a changed file");
+        assert!(!signed_by(&UPDATE_KEY, msg, &sig.replace("06cf", "06ce")), "a changed signature");
+        assert!(!signed_by(&UPDATE_KEY, msg, "zz"), "not hex");
     }
 
     #[test]

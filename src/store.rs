@@ -1,5 +1,5 @@
 //! Persistent state + pure feature logic (focus, timers, to-do time parsing, notes).
-//! Saved atomically to %APPDATA%\Islet\state.json. A corrupt file is moved aside,
+//! Saved atomically to %APPDATA%\Perch\state.json. A corrupt file is moved aside,
 //! never silently overwritten.
 
 use std::collections::BTreeMap;
@@ -64,7 +64,7 @@ pub fn mmss(ms: i64) -> String {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Settings {
-    /// Fetch synced lyrics from lrclib.net (the only network call Islet makes).
+    /// Fetch synced lyrics from lrclib.net (the only network call Perch makes).
     pub lyrics: bool,
     /// Show the sung lyric line inside the collapsed notch.
     pub lyrics_compact: bool,
@@ -72,7 +72,7 @@ pub struct Settings {
     pub track_peek: bool,
     /// Show peeks for volume/brightness/battery/etc.
     pub peeks: bool,
-    /// Hide the Windows volume/brightness flyout while Islet shows its own.
+    /// Hide the Windows volume/brightness flyout while Perch shows its own.
     pub hide_native_osd: bool,
     pub clipboard_history: bool,
     /// Expanded island is smoked frosted glass (DWM backdrop blur) instead of solid black.
@@ -102,7 +102,7 @@ pub struct Settings {
     pub minimal: bool,
     /// The notch is shown at all (off: Perch works without it, the menu bar opens Windows' own panels).
     pub notch: bool,
-    /// Islet's icon in the notification area (left click: Settings, right click: menu).
+    /// Perch's icon in the notification area (left click: Settings, right click: menu).
     pub tray_icon: bool,
     /// Ctrl+Alt+T copies text from the screen (offline OCR).
     pub ocr: bool,
@@ -148,8 +148,11 @@ pub struct Settings {
     pub tabs: Vec<String>,
     /// Motion profile: 0 snappy, 1 balanced, 2 expressive, 3 reduced.
     pub motion: u8,
-    /// Settings window: light theme (dark by default) and backdrop (0 Mica, 1 Acrylic, 2 Mica Alt).
-    pub settings_light: bool,
+    /// The app's appearance (dock, menu bar, menus, Settings): 0 follows Windows, 1 light, 2 dark.
+    pub appearance: u8,
+    /// Reduce transparency: solid surfaces instead of glass, everywhere.
+    pub solid: bool,
+    /// Settings window backdrop (0 Mica, 1 Acrylic, 2 Mica Alt).
     pub settings_backdrop: u8,
     /// Game mode switches on by itself while a full-screen app runs.
     pub game_auto: bool,
@@ -224,7 +227,8 @@ impl Default for Settings {
             floating: false,
             tabs: DEFAULT_TABS.iter().map(|s| s.to_string()).collect(),
             motion: 1,
-            settings_light: false,
+            appearance: 0,
+            solid: false,
             settings_backdrop: 0,
             game_auto: true,
             cpu_alerts: false,
@@ -467,7 +471,8 @@ pub struct DockCfg {
     pub display: u32,
     /// 0 the display above, 1 follow the active window, 2 every display.
     pub mode: u8,
-    /// Theme name: built in (`dock::theme::BUILTIN`) or a file in `themes\`.
+    /// The app-wide theme (Settings ▸ Appearance): built in (`dock::theme::BUILTIN`) or a file in
+    /// `themes\`. Styles the dock, the menu bar and every menu and panel.
     pub theme: String,
     /// Distance between the shelf and the screen edge (DIPs, 0–40).
     pub gap: f32,
@@ -493,8 +498,6 @@ pub struct DockCfg {
     pub mag_lift: f32,
     /// Pointer smoothing for jittery trackpads: 0 off, 1 light, 2 medium.
     pub smoothing: u8,
-    /// 0 frosted glass, 1 clear glass, 2 solid.
-    pub glass: u8,
     /// Corner radius as a fraction of the shelf's height.
     pub radius: f32,
     pub shadow: bool,
@@ -517,8 +520,6 @@ pub struct DockCfg {
     pub slide: f32,
     pub hide_fullscreen: bool,
     pub bounce_launch: bool,
-    /// A window opened from the dock grows out of its icon (`dock::zoom`).
-    pub open_zoom: bool,
     pub bounce_attention: bool,
     /// Motion profile: 0 Apple, 1 Snappy, 2 Playful, 3 Calm, 4 Instant (`dock::MOTIONS`).
     pub motion: u8,
@@ -596,8 +597,6 @@ pub struct MenuBarCfg {
     pub hide: u8,
     /// 0 the notch's display, 1 every display.
     pub displays: u8,
-    /// 0 glass, 1 black like the notch, 2 clear.
-    pub look: u8,
     /// 0 time, 1 day and time, 2 date and time.
     pub clock: u8,
     pub control: bool,
@@ -623,7 +622,7 @@ pub struct MenuBarCfg {
 
 impl Default for MenuBarCfg {
     fn default() -> Self {
-        Self { on: true, hide: 0, displays: 0, look: 0, clock: 2, control: true, battery: true, battery_pct: true, language: true, search: true, tray: true, bluetooth: false, notes: true, music: true, privacy: true, monitor: false, taskview: false }
+        Self { on: true, hide: 0, displays: 0, clock: 2, control: true, battery: true, battery_pct: true, language: true, search: true, tray: true, bluetooth: false, notes: true, music: true, privacy: true, monitor: false, taskview: false }
     }
 }
 
@@ -640,40 +639,6 @@ pub struct CornersCfg {
 impl Default for CornersCfg {
     fn default() -> Self {
         Self { actions: [0; 4], delay_ms: 150 }
-    }
-}
-
-/// Custom title bars over other apps' windows (`crate::titlebar`). Each override is 0 for "as the
-/// style", else a choice (see the Settings rows).
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-#[serde(default)]
-pub struct TitlebarCfg {
-    pub on: bool,
-    /// Index into `titlebar::look::PRESETS`.
-    pub preset: u8,
-    /// 1 left, 2 right.
-    pub side: u8,
-    /// 1 circle, 2 rounded square, 3 pill, 4 square.
-    pub shape: u8,
-    /// Button size choice (`titlebar::SIZES`).
-    pub size: u8,
-    /// 1 on hover, 2 always, 3 never.
-    pub glyphs: u8,
-    /// 1 left, 2 centred, 3 hidden.
-    pub title: u8,
-    /// Bar colour pair (`titlebar::BARS`).
-    pub bar: u8,
-    /// Windows 11: tint the window's own caption to the bar's colour.
-    pub tint: bool,
-    /// Windows 11: resting on the zoom button opens Snap layouts.
-    pub snap: bool,
-    /// Programs left alone, by file name ("charmap" or "charmap.exe").
-    pub excluded: Vec<String>,
-}
-
-impl Default for TitlebarCfg {
-    fn default() -> Self {
-        Self { on: false, preset: 0, side: 0, shape: 0, size: 0, glyphs: 0, title: 0, bar: 0, tint: true, snap: true, excluded: Vec::new() }
     }
 }
 
@@ -699,7 +664,7 @@ impl Default for DockCfg {
             edge: 0,
             display: 0,
             mode: 0,
-            theme: "Apple".into(),
+            theme: "Glass".into(),
             gap: 6.0,
             along: 0.5,
             spacing: 0.0,
@@ -713,7 +678,6 @@ impl Default for DockCfg {
             mag_speed: 1.0,
             mag_lift: 0.0,
             smoothing: 0,
-            glass: 0,
             radius: 0.27,
             shadow: true,
             dots: true,
@@ -729,7 +693,6 @@ impl Default for DockCfg {
             slide: 1.0,
             hide_fullscreen: true,
             bounce_launch: true,
-            open_zoom: true,
             bounce_attention: true,
             motion: 0,
             motion_speed: 1.0,
@@ -884,7 +847,7 @@ impl DockCfg {
     /// 12 px between them, magnified to 77 px over a reach of three icons, on its elastic band.
     /// Only size, theme and magnification change; items and behaviour stay as they are.
     pub fn use_muelle_look(&mut self) {
-        self.set_theme("Muelle");
+        self.set_theme("Glass");
         self.icon = self.tile; // Windows icons fill their square: the dock spaces them
         // A cell is the icon's room (icon / ICON_FILL) plus the spacing: 48 + 12 = 60.
         self.spacing = 48.0 + 12.0 - self.icon / ICON_FILL;
@@ -934,7 +897,6 @@ impl DockCfg {
         self.middle_click = self.middle_click.min(1);
         self.reveal_ms = self.reveal_ms.min(2000);
         self.edge = self.edge.min(2);
-        self.glass = self.glass.min(2);
         self.front_click = self.front_click.min(2);
         self.mode = self.mode.min(2);
         self.icon_style = self.icon_style.min(4);
@@ -967,7 +929,6 @@ pub struct Store {
     /// Countdown timer length in seconds (Focus → Timer).
     pub timer_secs: u32,
     pub dock: DockCfg,
-    pub titlebar: TitlebarCfg,
     pub corners: CornersCfg,
     pub menubar: MenuBarCfg,
 }
@@ -976,14 +937,14 @@ fn path() -> Option<PathBuf> {
     Some(data_dir()?.join("state.json"))
 }
 
-/// `%APPDATA%\Perch`. The first call moves an older `%APPDATA%\Islet` there (the app's
+/// `%APPDATA%\Perch`. The first call moves an older `%APPDATA%\Perch` there (the app's
 /// former name); if that move fails (a file still open) the old folder keeps being used.
 pub fn data_dir() -> Option<PathBuf> {
     static DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
         // Tests never read or write the user's data (or start their sharing with their key).
         let base = if cfg!(test) { std::env::temp_dir().join(format!("perch-test-{}", std::process::id())) } else { PathBuf::from(std::env::var_os("APPDATA")?) };
-        let (new, old) = (base.join("Perch"), base.join("Islet"));
+        let (new, old) = (base.join(crate::APP_NAME), base.join(crate::LEGACY_NAME));
         if !new.exists() && old.is_dir() && std::fs::rename(&old, &new).is_err() {
             return Some(old);
         }
@@ -1025,6 +986,15 @@ impl Store {
                         s.settings.hover_delay_ms = 90;
                     }
                     s.settings.rev = 2;
+                }
+                // Removed themes (Muelle's materials) become the one that replaced them.
+                if let Some(n) = crate::dock::theme::renamed(&s.dock.theme) {
+                    s.dock.theme = n.into();
+                }
+                // iPhone folder set up under the old name: offer the setup again (it moves it over).
+                if s.settings.smb_on && crate::smb::legacy_setup() {
+                    s.settings.smb_on = false;
+                    s.settings.smb_password.clear();
                 }
                 // Retired widgets (prayer, water, weather) become current ones.
                 for (i, slot) in s.widgets.slots.iter_mut().enumerate() {
@@ -1609,7 +1579,7 @@ mod tests {
     #[test]
     fn dock_themes_set_their_size_and_unknown_ones_load() {
         let mut d = DockCfg::default();
-        assert_eq!(d.theme, "Muelle");
+        assert_eq!(d.theme, "Glass");
         d.set_theme("Pill");
         assert_eq!((d.theme.as_str(), d.tile, d.magnify), ("Pill", 40.0, false));
         d.set_theme("Graphite");
@@ -1620,7 +1590,7 @@ mod tests {
         assert!(!old.muelle_look, "files from before the Muelle look get it once, on load");
         let mut old = old;
         old.clamp();
-        assert_eq!((old.theme.as_str(), old.tile, old.icon, old.max, old.mag_style), ("Muelle", 48.0, 48.0, 77.0, 4));
+        assert_eq!((old.theme.as_str(), old.tile, old.icon, old.max, old.mag_style), ("Glass", 48.0, 48.0, 77.0, 4));
         assert!((old.icon / ICON_FILL + old.spacing - 60.0).abs() < 1e-3, "a 60 px cell: 48 px icon + 12 px gap");
         old.set_theme("Apple");
         old.clamp();

@@ -128,8 +128,6 @@ pub mod ic {
     pub const MONITOR: char = '\u{E7F4}';
     pub const POWER: char = '\u{E7E8}';
     pub const LOCK: char = '\u{E72E}';
-    /// Two stacked windows (title bars).
-    pub const WINDOWS: char = '\u{E923}';
     pub const ETHERNET: char = '\u{E839}';
     /// Three lines: the menu bar's page.
     pub const MENU_BAR: char = '\u{E700}';

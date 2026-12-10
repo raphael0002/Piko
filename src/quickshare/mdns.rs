@@ -131,7 +131,7 @@ unsafe extern "system" fn registered(_status: u32, _ctx: *const core::ffi::c_voi
 
 /// Advertise this PC to phones on the network.
 pub fn advertise(id: &[u8; 4], info: &[u8], port: u16, ip: Ipv4Addr) -> Option<Advert> {
-    let host = format!("{}.local", std::env::var("COMPUTERNAME").unwrap_or_else(|_| "islet".into()));
+    let host = format!("{}.local", std::env::var("COMPUTERNAME").unwrap_or_else(|_| "perch".into()));
     let service = HSTRING::from(format!("{}.{SERVICE}", instance_name(id)));
     let host = HSTRING::from(host);
     let (key, value) = (HSTRING::from("n"), HSTRING::from(b64(info)));
@@ -355,7 +355,7 @@ mod tests {
             eprintln!("no LAN address: skipped");
             return;
         };
-        let ad = advertise(&id, &endpoint_info("Islet mdns test", LAPTOP), 45999, ip).expect("register");
+        let ad = advertise(&id, &endpoint_info("Perch mdns test", LAPTOP), 45999, ip).expect("register");
         let (tx, rx) = mpsc::channel();
         let b = browse(tx).expect("browse");
         let until = std::time::Instant::now() + std::time::Duration::from_secs(15);
@@ -371,7 +371,7 @@ mod tests {
         drop(b);
         drop(ad);
         let f = found.expect("our own advert");
-        assert_eq!(f.name, "Islet mdns test");
+        assert_eq!(f.name, "Perch mdns test");
         assert_eq!(f.addr.port(), 45999);
     }
 }

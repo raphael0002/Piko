@@ -1,13 +1,16 @@
 #![windows_subsystem = "windows"]
-//! Islet — a native, event-driven Dynamic Island for Windows.
+//! Perch — a native, event-driven Dynamic Island for Windows.
 //!
 //! One process, one window, one UI thread. Idle = blocked in `GetMessageW`
 //! (0 % CPU). While a spring is moving, frames are paced by the compositor
 //! clock (one frame per display refresh).
 
-/// The product name people see. Internal ids (data folder, window classes, autostart value,
-/// SMB share, exe) keep the original `Islet` so existing setups and data carry over.
+/// The product name, used everywhere: window titles, data folder, autostart value, SMB share.
 pub const APP_NAME: &str = "Perch";
+
+/// The app's former name. Only the one-time migrations read it (data folder, autostart entry,
+/// Send to shortcut, iPhone share, a still-running old build), so existing setups carry over.
+pub const LEGACY_NAME: &str = "Islet";
 
 mod anim;
 mod calc;
@@ -32,6 +35,7 @@ mod ocr;
 mod quickshare;
 mod runner;
 mod settings;
+mod setupwin;
 mod setup;
 mod share;
 mod smb;
@@ -39,9 +43,9 @@ mod store;
 mod sys;
 mod sysmon;
 mod corners;
+mod cornerhint;
 mod menubar;
 mod mbpanel;
-mod titlebar;
 mod theme;
 mod ui;
 
@@ -128,7 +132,7 @@ fn show_item_menu(hwnd: HWND, t: &app::Target) -> u32 {
     if t.clip.is_some() {
         e.push(Entry::item(5, "Copy"));
     }
-    // One "Send to" per phone: LocalSend ids 100+, paired Android (Islet Companion) 200+, Quick Share picker 300.
+    // One "Send to" per phone: LocalSend ids 100+, paired Android (Perch Companion) 200+, Quick Share picker 300.
     if !t.sharing {
         e.push(Entry::note("Send to phone: turn it on in Settings → Phone"));
     } else if t.phones.is_empty() && t.androids.is_empty() && !t.quick_share {
@@ -218,7 +222,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             return LRESULT(0);
         }
         sys::WM_APP_TRAYICON => {
-            // Islet's notification-area icon: left click opens Settings, right click the menu.
+            // Perch's notification-area icon: left click opens Settings, right click the menu.
             match (lp.0 & 0xffff) as u32 {
                 WM_LBUTTONUP => settings::open(),
                 WM_RBUTTONUP | WM_CONTEXTMENU => {
@@ -254,7 +258,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             sys::set_tray_icon(hwnd, false);
             with_app(|a| dock::taskbar::release(&a.store.dock));
             dock::flight::release_all(); // the genie's windows get their own animations back
-            titlebar::untint_all(); // captions get their own colours back
             with_app(menubar::release); // its strip goes back to the windows
             std::process::exit(0);
         }
@@ -264,7 +267,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             sys::set_native_osd_hidden(false);
             with_app(|a| dock::taskbar::release(&a.store.dock));
             dock::flight::release_all(); // the genie's windows get their own animations back
-            titlebar::stop(); // every custom title bar goes, captions get their colours back
             corners::stop();
             with_app(menubar::release);
             unsafe { PostQuitMessage(0) };
@@ -285,7 +287,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 pub(crate) fn create_window() -> Result<HWND> {
     unsafe {
         let inst = GetModuleHandleW(None)?;
-        let class = w!("IsletNotch");
+        let class = w!("PerchNotch");
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(wndproc),
@@ -299,7 +301,7 @@ pub(crate) fn create_window() -> Result<HWND> {
         };
         RegisterClassExW(&wc);
         let ex = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP;
-        let hwnd = CreateWindowExW(ex, class, w!("Islet"), WS_POPUP, 0, 0, 1, 1, None, None, Some(inst.into()), None)?;
+        let hwnd = CreateWindowExW(ex, class, w!("Perch"), WS_POPUP, 0, 0, 1, 1, None, None, Some(inst.into()), None)?;
         sys::HWND_RAW.store(hwnd.0 as isize, std::sync::atomic::Ordering::Relaxed);
         Ok(hwnd)
     }
@@ -394,12 +396,12 @@ fn main() {
         return;
     }
     unsafe {
-        let _single = CreateMutexW(None, true, w!("Local\\IsletNotch.SingleInstance"));
+        let _single = CreateMutexW(None, true, w!("Local\\PerchNotch.SingleInstance"));
         if GetLastError() == ERROR_ALREADY_EXISTS {
-            // Explorer's "Send to → Quick Share (Islet)": hand the files to the running Islet.
+            // Explorer's "Send to → Quick Share (Perch)": hand the files to the running Perch.
             let files = send_args();
             if !files.is_empty() {
-                if let Ok(h) = windows::Win32::UI::WindowsAndMessaging::FindWindowW(w!("IsletNotch"), None) {
+                if let Ok(h) = windows::Win32::UI::WindowsAndMessaging::FindWindowW(w!("PerchNotch"), None) {
                     let data: Vec<u16> = files.join("\n").encode_utf16().collect();
                     let cds = windows::Win32::System::DataExchange::COPYDATASTRUCT { dwData: app::COPYDATA_SEND, cbData: (data.len() * 2) as u32, lpData: data.as_ptr() as *mut _ };
                     let _ = windows::Win32::UI::WindowsAndMessaging::SendMessageW(h, windows::Win32::UI::WindowsAndMessaging::WM_COPYDATA, None, Some(LPARAM(&cds as *const _ as isize)));
@@ -410,7 +412,7 @@ fn main() {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = OleInitialize(None); // STA: COM + OLE drag & drop
     }
-    sys::migrate_from_islet();
+    sys::migrate_legacy_name();
     dock::spawn_guard();
     // A crash leaves one line in %APPDATA%\\Perch\\crash.log (never sent anywhere).
     // Safe Mode: three crashes within a minute, or Shift held while Perch starts.
@@ -428,7 +430,6 @@ fn main() {
             }
             dock::taskbar::emergency_restore(); // a crash never leaves the taskbar hidden
             dock::flight::release_all();
-            titlebar::untint_all();
             menubar::emergency_release();
             if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
                 let at = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
@@ -438,7 +439,7 @@ fn main() {
         }
         default_hook(info);
     }));
-    // Windows Update restarts reopen Islet (and a crash or hang after a minute of running).
+    // Windows Update restarts reopen Perch (and a crash or hang after a minute of running).
     unsafe {
         let _ = windows::Win32::System::Recovery::RegisterApplicationRestart(None, windows::Win32::System::Recovery::REGISTER_APPLICATION_RESTART_FLAGS(0));
     }
@@ -462,7 +463,7 @@ fn main() {
     run();
     // State was saved in WM_DESTROY. Leave without tearing down COM, D3D and the worker threads
     // (as WM_ENDSESSION does): dropping them on the way out faulted (0x87A) and made Windows
-    // restart Islet through RegisterApplicationRestart.
+    // restart Perch through RegisterApplicationRestart.
     APP.with(|c| std::mem::forget(c.borrow_mut().take()));
     std::process::exit(0);
 }

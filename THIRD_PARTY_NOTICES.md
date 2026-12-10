@@ -2,9 +2,8 @@
 
 Perch's dock genie (`src/dock/flight.rs`), its full-size window peek (`src/dock/preview.rs`),
 apps' progress bars on dock icons (`src/dock/taskband.rs`) and its Alt+Tab reveal are adapted from Muelle (https://github.com/crafter-station/Muelle,
-commit c7ab0b7), used under the MIT License. The title bar presets and layout rules
-(`src/titlebar/look.rs`) follow Muelle+, a fork of Muelle under the same license, and the
-menu bar (`src/menubar.rs`) takes ideas from Muelle's:
+commit c7ab0b7), used under the MIT License, and the menu bar (`src/menubar.rs`) takes ideas
+from Muelle's:
 
 ```
 MIT License

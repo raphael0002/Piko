@@ -1,7 +1,7 @@
 //! The Bluetooth LE "someone nearby wants to share" beacon. Android phones don't
 //! advertise their Quick Share mDNS service until they hear it (NearDrop PROTOCOL.md):
 //! service data for UUID 0xFE2C = `fc 12 8e 01 42`, 9 zero bytes, 10 random bytes.
-//! Published only while Islet looks for phones to send to.
+//! Published only while Perch looks for phones to send to.
 
 use windows::Devices::Bluetooth::Advertisement::{BluetoothLEAdvertisementDataSection, BluetoothLEAdvertisementPublisher};
 use windows::Storage::Streams::DataWriter;

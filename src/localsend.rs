@@ -1,12 +1,12 @@
 //! Nearby sharing with phones through the open LocalSend protocol (v2.2,
 //! https://github.com/localsend/protocol). The phone runs the free LocalSend
-//! app (Android, iOS); Islet shows up there like any other LocalSend device.
+//! app (Android, iOS); Perch shows up there like any other LocalSend device.
 //!
 //! - Discovery: JSON announcements on UDP multicast 224.0.0.167:53317, answered
 //!   with `POST /api/localsend/v2/register`.
 //! - Transfers: HTTPS on TCP 53317. Both sides present self-signed certificates;
 //!   a device *is* the SHA-256 of its certificate (its fingerprint).
-//! - Receiving: files go to Downloads\Islet and the shelf, text to the clipboard.
+//! - Receiving: files go to Downloads\Perch and the shelf, text to the clipboard.
 //!   Devices you haven't trusted need an Accept in the notch first.
 //!
 //! Everything runs on worker threads; the UI hears about it through `WM_APP_LS`.
@@ -63,7 +63,7 @@ fn identity(alias: &str) -> Option<Identity> {
     #[cfg(not(test))]
     let path = crate::store::data_dir()?.join("localsend.json");
     #[cfg(test)]
-    let path = std::env::temp_dir().join("islet-localsend-test").join("localsend.json");
+    let path = std::env::temp_dir().join("perch-localsend-test").join("localsend.json");
     let saved = std::fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
     let loaded = saved.and_then(|v| Some((hex_decode(v["cert"].as_str()?)?, hex_decode(&crate::sys::unprotect(v["key"].as_str()?)?)?)));
     let (cert, key) = match loaded {
@@ -89,7 +89,7 @@ pub(crate) fn hex(b: &[u8]) -> String {
 }
 
 pub(crate) fn hex_decode(s: &str) -> Option<Vec<u8>> {
-    if s.len() % 2 != 0 {
+    if s.len() % 2 != 0 || !s.is_ascii() {
         return None;
     }
     (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok()).collect()
@@ -197,6 +197,9 @@ struct State {
     asks: HashMap<u64, mpsc::Sender<(bool, bool)>>,
     /// The one incoming session: id, sender, file id → (name, size, sha256, token).
     session: Option<Session>,
+    /// When the session was accepted; cleared once its first upload starts. A sender that never
+    /// uploads would otherwise hold the one session slot (409 for everyone) until restart.
+    session_at: Option<std::time::Instant>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -225,7 +228,7 @@ fn start_at(alias: &str, trusted: Vec<String>, host: &str) -> bool {
     // TCP first: its port is what we announce (53317, or the next free one).
     let Some((listener, port)) = (PORT..PORT + 8).find_map(|p| TcpListener::bind((host, p)).ok().map(|l| (l, p))) else { return false };
     if let Ok(mut s) = STATE.lock() {
-        *s = Some(State { me, server, client, port, devices: Vec::new(), trusted, asks: HashMap::new(), session: None });
+        *s = Some(State { me, server, client, port, devices: Vec::new(), trusted, asks: HashMap::new(), session: None, session_at: None });
     }
     std::thread::spawn(move || {
         for conn in listener.incoming() {
@@ -233,7 +236,8 @@ fn start_at(alias: &str, trusted: Vec<String>, host: &str) -> bool {
                 break;
             }
             if let Ok(c) = conn {
-                std::thread::spawn(move || {
+                static LIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                crate::share::serve_capped(&LIVE, move || {
                     let _ = serve(c);
                 });
             }
@@ -268,7 +272,7 @@ pub fn set_trusted(t: Vec<String>) {
     with(|s| s.trusted = t);
 }
 
-/// Shout "here I am" so phones with LocalSend open add Islet (and answer back).
+/// Shout "here I am" so phones with LocalSend open add Perch (and answer back).
 pub fn announce() {
     let Some(msg) = with(|s| info_json(&s.me, s.port, Some(true)).to_string()) else { return };
     if let Ok(sock) = UdpSocket::bind(("0.0.0.0", 0)) {
@@ -428,7 +432,13 @@ fn serve(tcp: TcpStream) -> std::io::Result<()> {
             reply(&mut tls, code, &out)
         }
         ("POST", "/cancel") => {
-            with(|s| s.session = None);
+            // Only the sender of the session (who knows its id) may cancel it.
+            let sid = param(&req.query, "sessionId");
+            with(|s| {
+                if sid.is_some() && s.session.as_ref().map(|x| &x.0) == sid.as_ref() {
+                    s.session = None;
+                }
+            });
             reply(&mut tls, "200 OK", "{}")
         }
         _ => reply(&mut tls, "404 Not Found", "{}"),
@@ -444,12 +454,23 @@ fn is_message(f: &serde_json::Value) -> bool {
 fn prepare(v: &serde_json::Value, peer: IpAddr, cert_fp: Option<String>) -> (&'static str, String) {
     let info = &v["info"];
     let alias = info["alias"].as_str().unwrap_or("A phone").chars().take(40).collect::<String>();
+    // Only a TLS client certificate proves who the sender is. The body's fingerprint is public
+    // (multicast, /info), so it names the device but never earns trust: anyone on the LAN could
+    // claim a trusted phone's fingerprint and skip the Accept prompt.
+    let proven = cert_fp.is_some();
     let fp = cert_fp.or_else(|| info["fingerprint"].as_str().map(|s| s.to_ascii_lowercase())).unwrap_or_default();
     if let Some(d) = device_from(info, peer) {
         add_device(Device { fingerprint: fp.clone(), ..d });
     }
     let Some(files) = v["files"].as_object() else { return ("400 Bad Request", "{}".into()) };
-    if with(|s| s.session.is_some()).unwrap_or(true) {
+    let busy = with(|s| {
+        if s.session_at.is_some_and(|t| t.elapsed() > Duration::from_secs(120)) {
+            s.session = None; // accepted but never started: free the slot
+            s.session_at = None;
+        }
+        s.session.is_some()
+    });
+    if busy.unwrap_or(true) {
         return ("409 Conflict", "{}".into());
     }
     let texts: Vec<String> = files.values().filter(|f| is_message(f)).filter_map(|f| f["preview"].as_str().map(str::to_string)).collect();
@@ -459,15 +480,19 @@ fn prepare(v: &serde_json::Value, peer: IpAddr, cert_fp: Option<String>) -> (&'s
         .filter_map(|f| Some((f["id"].as_str()?.to_string(), crate::share::safe_name(f["fileName"].as_str()?), f["size"].as_u64().unwrap_or(0), f["sha256"].as_str().map(|s| s.to_ascii_lowercase()))))
         .collect();
     // Ask unless this device is trusted.
-    let trusted = with(|s| s.trusted.iter().any(|t| *t == fp)).unwrap_or(false);
+    let trusted = proven && with(|s| s.trusted.iter().any(|t| *t == fp)).unwrap_or(false);
     if !trusted {
         let id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = mpsc::channel();
-        with(|s| s.asks.insert(id, tx));
+        // One Accept prompt at a time: a LAN host can't stack up prompts (and threads waiting on them).
+        let free = with(|s| s.asks.is_empty() && s.asks.insert(id, tx).is_none()).unwrap_or(false);
+        if !free {
+            return ("409 Conflict", "{}".into());
+        }
         post(Event::Incoming { id, alias: alias.clone(), fingerprint: fp.clone(), files: real.iter().map(|f| (f.1.clone(), f.2)).collect(), text: texts.first().cloned() });
         match rx.recv_timeout(Duration::from_secs(60)) {
             Ok((true, always)) => {
-                if always {
+                if always && proven {
                     with(|s| {
                         if !s.trusted.contains(&fp) {
                             s.trusted.push(fp.clone());
@@ -495,18 +520,25 @@ fn prepare(v: &serde_json::Value, peer: IpAddr, cert_fp: Option<String>) -> (&'s
         tokens.insert(id.clone(), tok.clone().into());
         map.insert(id, (name, size, sha, tok));
     }
-    with(|s| s.session = Some((sid.clone(), alias, map)));
+    with(|s| {
+        s.session = Some((sid.clone(), alias, map));
+        s.session_at = Some(std::time::Instant::now());
+    });
     ("200 OK", serde_json::json!({ "sessionId": sid, "files": tokens }).to_string())
 }
 
-/// Stream one accepted file to Downloads\Islet, checking size and SHA-256.
+/// Stream one accepted file to Downloads\Perch, checking size and SHA-256.
 fn upload(req: &Req, r: &mut impl Read) -> Result<(), &'static str> {
     let bad = "400 Bad Request";
     let (sid, fid, tok) = (param(&req.query, "sessionId").ok_or(bad)?, param(&req.query, "fileId").ok_or(bad)?, param(&req.query, "token").ok_or(bad)?);
     let (alias, name, size, sha) = with(|s| {
         let (id, alias, files) = s.session.as_ref()?;
         let (name, size, sha, t) = files.get(&fid)?;
-        (id == &sid && t == &tok).then(|| (alias.clone(), name.clone(), *size, sha.clone()))
+        let ok = (id == &sid && t == &tok).then(|| (alias.clone(), name.clone(), *size, sha.clone()));
+        if ok.is_some() {
+            s.session_at = None; // started: no longer subject to the idle expiry
+        }
+        ok
     })
     .flatten()
     .ok_or("403 Forbidden")?;
@@ -517,9 +549,7 @@ fn upload(req: &Req, r: &mut impl Read) -> Result<(), &'static str> {
     if crate::sys::free_space(&dir).is_some_and(|free| req.len.saturating_add(512 << 20) > free) {
         return Err("507 Insufficient Storage"); // never fill the disk
     }
-    let dest = crate::share::unique(&dir, &name);
-    let part = std::path::PathBuf::from(format!("{}.part", dest.to_string_lossy()));
-    let mut f = std::fs::File::create(&part).map_err(|_| fail)?;
+    let (dest, part, mut f) = crate::share::reserve(&dir, &name).map_err(|_| fail)?;
     let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
     let mut buf = vec![0u8; 64 * 1024];
     let mut got = 0u64;
@@ -737,32 +767,40 @@ mod tests {
     /// message, then a 300 KB file with its checksum checked on arrival.
     #[test]
     fn loopback_send_and_receive() {
-        let _ = std::fs::remove_file(crate::share::inbox().join("islet-ls-src.bin"));
-        assert!(start_at("Islet test", Vec::new(), "127.0.0.1"));
+        let _ = std::fs::remove_file(crate::share::inbox().join("perch-ls-src.bin"));
+        assert!(start_at("Perch test", Vec::new(), "127.0.0.1"));
         let (port, fp) = with(|s| (s.port, s.me.fingerprint.clone())).unwrap();
         set_trusted(vec![fp.clone()]); // skip the Accept prompt for this test
-        let me = Device { alias: "Islet test".into(), fingerprint: fp, ip: "127.0.0.1".parse().unwrap(), port, https: true, model: String::new() };
+        let me = Device { alias: "Perch test".into(), fingerprint: fp, ip: "127.0.0.1".parse().unwrap(), port, https: true, model: String::new() };
         // text: delivered in prepare-upload, nothing to upload
         assert_eq!(send_now(&me, Payload::Text("hello phone".into())), Ok(()));
         // a file
-        let src = std::env::temp_dir().join("islet-ls-src.bin");
+        let src = std::env::temp_dir().join("perch-ls-src.bin");
         let data: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
         std::fs::write(&src, &data).unwrap();
         assert_eq!(send_now(&me, Payload::Files(vec![src.to_string_lossy().into_owned()])), Ok(()));
-        let got = std::fs::read(crate::share::inbox().join("islet-ls-src.bin")).expect("file arrived");
+        let got = std::fs::read(crate::share::inbox().join("perch-ls-src.bin")).expect("file arrived");
         assert_eq!(got, data);
         // a device whose certificate doesn't match what it announced is refused
         let liar = Device { fingerprint: "00".repeat(32), ..me.clone() };
         assert!(send_now(&liar, Payload::Text("x".into())).unwrap_err().contains("different certificate"));
+        // A body that only *claims* the trusted fingerprint (no client certificate) earns no trust:
+        // it must go to the Accept prompt, here already held by a pending one, so 409.
+        let (tx, _rx) = mpsc::channel();
+        with(|s| s.asks.insert(u64::MAX, tx));
+        let spoof = serde_json::json!({ "info": { "alias": "Spoof", "fingerprint": me.fingerprint }, "files": { "t": { "id": "t", "fileName": "t.txt", "fileType": "text/plain", "size": 1, "preview": "pwned" } } });
+        assert_eq!(prepare(&spoof, me.ip, None).0, "409 Conflict", "a claimed fingerprint skips no prompt");
+        with(|s| s.asks.remove(&u64::MAX));
         stop();
         let _ = std::fs::remove_file(&src);
-        let _ = std::fs::remove_file(crate::share::inbox().join("islet-ls-src.bin"));
+        let _ = std::fs::remove_file(crate::share::inbox().join("perch-ls-src.bin"));
     }
 
     #[test]
     fn hex_round_trip() {
         assert_eq!(hex_decode(&hex(&[0, 255, 16])), Some(vec![0, 255, 16]));
         assert_eq!(hex_decode("abc"), None);
+        assert_eq!(hex_decode("éé"), None, "non-ASCII never panics");
         assert_eq!(fingerprint(b"x").len(), 64);
         assert!(is_message(&serde_json::json!({"fileType":"text/plain","preview":"hi"})));
         assert!(!is_message(&serde_json::json!({"fileType":"image/png"})));

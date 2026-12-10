@@ -105,7 +105,7 @@ pub struct Bars {
     /// The app in front: its window and name (Perch's own windows and the shell's don't count).
     front: (isize, String),
     fg_hook: Option<HWINEVENTHOOK>,
-    move_hook: Option<(HWINEVENTHOOK, u32)>,
+    move_hook: Option<(Vec<HWINEVENTHOOK>, u32)>,
     /// What was last drawn (see `signature`).
     sig: u64,
     /// A menu to show once the App is no longer borrowed.
@@ -243,7 +243,7 @@ pub fn release(a: &mut App) {
         for b in bars.wins.drain(..) {
             drop_bar(b);
         }
-        for h in [bars.fg_hook.take(), bars.move_hook.take().map(|m| m.0)].into_iter().flatten() {
+        for h in bars.fg_hook.take().into_iter().chain(bars.move_hook.take().map(|m| m.0).unwrap_or_default()) {
             unsafe {
                 let _ = UnhookWinEvent(h);
             }
@@ -467,14 +467,17 @@ fn front_changed(a: &mut App) {
     let mut pid = 0u32;
     let tid = unsafe { GetWindowThreadProcessId(fg, Some(&mut pid)) };
     // Perch's own window in front (the close fade's copy) or none: the last app's hook stays.
-    if tid != 0 && pid != std::process::id() && bars.move_hook.is_none_or(|m| m.1 != tid) {
-        if let Some((h, _)) = bars.move_hook.take() {
+    if tid != 0 && pid != std::process::id() && bars.move_hook.as_ref().is_none_or(|m| m.1 != tid) {
+        for h in bars.move_hook.take().map(|m| m.0).unwrap_or_default() {
             unsafe {
                 let _ = UnhookWinEvent(h);
             }
         }
-        // Minimized, shown, hidden, closed, moved: everything that changes what it covers.
-        bars.move_hook = hook(EVENT_SYSTEM_MINIMIZESTART, EVENT_OBJECT_LOCATIONCHANGE, pid, tid).map(|h| (h, tid));
+        // Minimized, closed, shown, hidden, moved: everything that changes what it covers. Three
+        // narrow ranges: the span between them (focus, selection, reorder…) fires for nearly
+        // every click and keystroke in the app.
+        let ranges = [(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND), (EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE), (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE)];
+        bars.move_hook = Some((ranges.iter().filter_map(|&(a, b)| hook(a, b, pid, tid)).collect(), tid));
     }
     if tid != 0 && pid != std::process::id() {
         WATCH.store(fg.0 as isize, Ordering::Relaxed);
@@ -512,14 +515,16 @@ fn recheck(a: &mut App) {
     // An app's window: not the desktop, which the bar names but which covers nothing.
     let app = |w: HWND| !matches!(class_of(w).as_str(), "Progman" | "WorkerW") && app_name(w, names).is_some();
     let fg_app = app(fg);
-    let wins = app_windows();
+    // Enumerated only when some bar needs it (the foreground app is elsewhere): this runs every
+    // second, and usually the foreground window answers alone.
+    let mut wins: Option<Vec<HWND>> = None;
     for b in &mut bars.wins {
         let fs = crate::sys::fullscreen_on(b.mon, HWND::default());
         let here = |w: HWND| unsafe { MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST) } == b.mon;
         let top = if fg_app && here(fg) {
             Some(fg)
         } else {
-            wins.iter().copied().find(|w| here(*w) && unsafe { !IsIconic(*w).as_bool() } && !crate::dock::apps::on_other_desktop(*w) && app(*w))
+            wins.get_or_insert_with(app_windows).iter().copied().find(|w| here(*w) && unsafe { !IsIconic(*w).as_bool() } && !crate::dock::apps::on_other_desktop(*w) && app(*w))
         };
         let covered = top.is_some_and(covers);
         if fs != b.fullscreen {
@@ -606,12 +611,13 @@ struct View {
     notes: usize,
     bluetooth: Option<bool>,
     /// Title and artist, playing.
-    music: Option<(String, bool)>,
+    music: Option<(String, String, bool, bool)>,
     /// Microphone, camera in use.
     privacy: (bool, bool),
     /// CPU and memory use, percent.
     monitor: Option<(u8, u8)>,
-    dark: bool,
+    /// The theme as the bar draws it (its `Surface`, as bits): a change redraws.
+    look: [u32; 9],
     /// Half the closed notch's width, in steps of 4 DIPs.
     notch: u32,
 }
@@ -627,8 +633,9 @@ fn view(a: &App, bars: &Bars) -> View {
         notes: if cfg.notes { a.visible_notes().count() } else { 0 },
         bluetooth: a.radios.bluetooth,
         music: a.media.as_ref().filter(|m| cfg.music && !a.store.settings.notch && !m.title.is_empty()).map(|m| {
-            let s = if m.artist.is_empty() { m.title.clone() } else { format!("{} · {}", m.title, m.artist) };
-            (s, m.playing)
+            // "Artist - Song ft. X (Official Video)" from a browser → "Song", "Artist".
+            let (artist, title) = crate::lyrics::clean(&m.artist, &m.title, crate::lyrics::from_browser(&m.app));
+            (short_title(&title), artist, m.playing, a.art.is_some())
         }),
         privacy: if cfg.privacy { (a.privacy.mic.is_some(), a.privacy.cam.is_some()) } else { (false, false) },
         monitor: cfg.monitor.then(|| a.sys_hist.back().map(|s| (s.cpu.round().clamp(0.0, 100.0) as u8, (s.mem_used as f64 * 100.0 / s.mem_total.max(1) as f64).round() as u8))).flatten(),
@@ -636,7 +643,10 @@ fn view(a: &App, bars: &Bars) -> View {
         volume: ((a.volume * 100.0).round() as u8, a.muted),
         net: a.net.as_ref().map_or((false, false), |n| (n.online, n.wifi)),
         lang,
-        dark: a.dark,
+        look: {
+            let s = crate::dock::theme::surface_of(a, false);
+            [s.glass, s.fill[0], s.fill[1], s.fill[2], s.fill[3], s.ink[0], s.ink[1], s.ink[2], s.clear as u8 as f32].map(f32::to_bits)
+        },
         notch: (a.rest_width() / 2.0 / 4.0).ceil() as u32 * 4,
     }
 }
@@ -645,7 +655,7 @@ fn signature(v: &View, cfg: &MenuBarCfg) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     v.hash(&mut h);
-    (cfg.look, cfg.search, cfg.control, cfg.clock, cfg.battery, cfg.battery_pct, cfg.language, cfg.tray, cfg.bluetooth, cfg.notes, cfg.taskview).hash(&mut h);
+    (cfg.search, cfg.control, cfg.clock, cfg.battery, cfg.battery_pct, cfg.language, cfg.tray, cfg.bluetooth, cfg.notes, cfg.taskview).hash(&mut h);
     h.finish()
 }
 
@@ -711,8 +721,9 @@ fn items(g: &Gfx, v: &View, cfg: &MenuBarCfg) -> (Vec<(Item, f32)>, Vec<(Item, f
         right.push((Item::Tray, 30.0));
     }
     // Innermost: the first to go when room runs out.
-    if let Some((m, _)) = &v.music {
-        right.push((Item::Music, (g.measure(m, 12.5, MEDIUM) + 44.0).ceil().min(240.0)));
+    if let Some((title, artist, ..)) = &v.music {
+        let by = if artist.is_empty() { 0.0 } else { g.measure(&format!("  {artist}"), 12.5, MEDIUM) };
+        right.push((Item::Music, (MUSIC_TEXT_X + g.measure(title, 12.5, SEMIBOLD) + by + 12.0).ceil().min(280.0)));
     }
     (left, right)
 }
@@ -745,63 +756,47 @@ fn arrange(w: f32, gap: Option<(f32, f32)>, left: &[(Item, f32)], right: &[(Item
     out
 }
 
-/// The bar's look: (glass, fill, ink, line), by `MenuBarCfg.look`: 0 frosted glass in the
-/// system's light or dark, 1 black like the notch, 2 clear over the wallpaper, 3 dark glass,
-/// 4 light glass, 5 glass tinted with the Windows accent colour. Glass is opaque when Windows'
-/// transparency effects are off.
-fn look(look: u8, dark: bool, transparency: bool, high_contrast: bool) -> (f32, Rgba, Rgba, Rgba) {
-    if high_contrast {
-        return (0.0, hex(0x000000, 1.0), hex(0xFFFFFF, 1.0), hex(0xFFFFFF, 1.0));
-    }
-    let glass = if transparency { 1.0 } else { 0.0 };
-    let see = |a: f32| if transparency { a } else { 1.0 };
-    let white = (hex(0xFFFFFF, 0.94), hex(0xFFFFFF, 0.08));
-    let black = (hex(0x000000, 0.86), hex(0x000000, 0.08));
-    let kind = if look == 0 { if dark { 3 } else { 4 } } else { look };
-    match kind {
-        1 => (0.0, hex(0x000000, 1.0), hex(0xFFFFFF, 0.92), hex(0xFFFFFF, 0.08)),
-        2 => (0.0, hex(0x000000, 0.0), hex(0xFFFFFF, 0.96), hex(0x000000, 0.0)),
-        4 => (glass, hex(0xF5F5F7, see(0.5)), black.0, black.1),
-        5 => {
-            let [r, g, b] = crate::dock::theme::accent();
-            // Ink that reads on the accent: dark on a light accent, white on a deep one.
-            let light = 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.6;
-            let (ink, line) = if light { black } else { white };
-            (glass, [r * 0.8, g * 0.8, b * 0.8, see(0.62)], ink, line)
-        }
-        _ => (glass, hex(0x1C1C1E, see(0.4)), white.0, white.1),
-    }
+/// Draws a bar in surface `s` (the app's theme: `dock::theme::surface`).
+/// A song title short enough for the bar: no "ft. …" / "feat. …" guests and no "| …" tail (the
+/// dropdown shows the whole title).
+fn short_title(t: &str) -> String {
+    // ASCII-only lowering keeps byte offsets identical, so `cut` is a valid index into `t`.
+    let lower = t.to_ascii_lowercase();
+    let cut = [" ft.", " ft ", " feat.", " feat ", " (feat", " (ft", " [feat", " | "].iter().filter_map(|m| lower.find(m)).min().unwrap_or(t.len());
+    let s = t[..cut].trim_end_matches([' ', '-', '–', '|', ',']).trim();
+    if s.is_empty() { t.trim().to_string() } else { s.to_string() }
 }
 
-/// The look of the bar's menus and panels, from the bar's: the same glass, light or dark or in
-/// the accent, but denser so text reads on it; solid black for Black. Clear has no glass to
-/// match, so they are dark glass.
-pub fn dropdown_look(a: &App) -> crate::menu::Look {
-    use crate::menu::Look;
-    if a.high_contrast {
-        return Look { tint: hex(0x000000, 1.0), ink: [1.0, 1.0, 1.0], light: false };
+/// `s` cut to fit `w` DIPs, ending in a clean "…" (never "ft...." or a dangling space).
+fn fit(g: &Gfx, s: &str, size: f32, weight: i32, w: f32) -> String {
+    if g.measure(s, size, weight) <= w {
+        return s.to_string();
     }
-    let see = |x: f32| if a.transparency { x } else { 1.0 };
-    let dark_ink = [0.07, 0.07, 0.08];
-    let look = a.store.menubar.look;
-    match if look == 0 { if a.dark { 3 } else { 4 } } else { look } {
-        1 => Look { tint: hex(0x000000, 0.96), ink: [1.0, 1.0, 1.0], light: false },
-        4 => Look { tint: hex(0xF3F3F5, see(0.62)), ink: dark_ink, light: true },
-        5 => {
-            let [r, g, b] = crate::dock::theme::accent();
-            let light = 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.6;
-            Look { tint: [r * 0.7, g * 0.7, b * 0.7, see(0.72)], ink: if light { dark_ink } else { [1.0, 1.0, 1.0] }, light }
-        }
-        _ => Look { tint: [0.10, 0.10, 0.11, see(0.42)], ..Look::DARK },
+    let chars: Vec<char> = s.chars().collect();
+    // Longest prefix that fits with the ellipsis (binary search on characters).
+    let (mut lo, mut hi) = (0usize, chars.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let t: String = chars[..mid].iter().collect::<String>() + "…";
+        if g.measure(&t, size, weight) <= w { lo = mid } else { hi = mid - 1 }
     }
+    let t: String = chars[..lo].iter().collect();
+    let t = t.trim_end_matches([' ', '.', ',', '-', '–', '|', '(', '[']);
+    if t.trim().is_empty() { String::new() } else { format!("{t}…") }
 }
 
-fn draw(b: &mut Bar, v: &View, cfg: &MenuBarCfg, style: (bool, bool)) {
+/// Where the music item's text starts: after its 18 DIP artwork tile.
+const MUSIC_TEXT_X: f32 = 36.0;
+
+/// `art`: the playing track's artwork, for the music item.
+fn draw(b: &mut Bar, v: &View, cfg: &MenuBarCfg, s: crate::dock::theme::Surface, art: Option<&crate::gfx::Image>) {
     let g = &b.gfx;
     if !g.begin(b.scale) {
         return;
     }
-    let (glass, fill, ink, line) = look(cfg.look, v.dark, style.0, style.1);
+    let (glass, fill) = (s.glass, s.fill);
+    let ink = [s.ink[0], s.ink[1], s.ink[2], if s.ink[0] > 0.5 { 0.94 } else { 0.86 }];
+    let line = if s.clear { [0.0; 4] } else { [s.ink[0], s.ink[1], s.ink[2], 0.08] };
     let h = HEIGHT;
     // Sliding in from above the screen.
     let dy = -(1.0 - b.reveal.value.clamp(0.0, 1.0)) * h;
@@ -822,7 +817,7 @@ fn draw(b: &mut Bar, v: &View, cfg: &MenuBarCfg, style: (bool, bool)) {
     let gap = (b.notch).then(|| (b.w / 2.0 - v.notch as f32, b.w / 2.0 + v.notch as f32));
     let (left, right) = items(g, v, cfg);
     let placed = arrange(b.w, gap, &left, &right);
-    let clear = cfg.look == 2;
+    let clear = s.clear;
     let shadow = |f: &dyn Fn(Rgba)| {
         if clear {
             g.blurred(2.0, || f(hex(0x000000, 0.55)));
@@ -851,10 +846,31 @@ fn draw(b: &mut Bar, v: &View, cfg: &MenuBarCfg, style: (bool, bool)) {
             Item::Bluetooth => shadow(&|k| g.icon(ic::BLUETOOTH, x + iw / 2.0, cy, 13.0, [k[0], k[1], k[2], k[3] * if v.bluetooth == Some(true) { 1.0 } else { 0.4 }])),
             Item::TaskView => glyph(ic::WORKSPACE, 14.0),
             Item::Music => {
-                let (m, playing) = v.music.clone().unwrap_or_default();
+                // The artwork as a small rounded tile, then the title with the artist quieter after
+                // it (the title keeps its room first); dimmed while paused.
+                let (title, artist, playing, _) = v.music.clone().unwrap_or_default();
+                let fade = if playing { 1.0 } else { 0.55 };
+                let tone = |k: Rgba, a: f32| [k[0], k[1], k[2], k[3] * a * fade];
+                let (ax, side) = (x + 10.0, 18.0);
+                match art {
+                    Some(img) => {
+                        g.image(img, ax, cy - side / 2.0, side, side, 4.0, fade);
+                        // A hairline rim keeps dark artwork from melting into the bar.
+                        g.stroke_rrect(ax + 0.25, cy - side / 2.0 + 0.25, side - 0.5, side - 0.5, 4.0, 0.5, tone(ink, 0.18));
+                    }
+                    None => {
+                        g.fill_rrect(ax, cy - side / 2.0, side, side, 4.0, tone(ink, 0.14));
+                        g.icon(ic::MUSIC, ax + side / 2.0, cy, 10.0, tone(ink, 0.9));
+                    }
+                }
+                let (tx, room) = (x + MUSIC_TEXT_X, iw - MUSIC_TEXT_X - 10.0);
+                let title = fit(g, &title, 12.5, SEMIBOLD, room);
+                let tw = g.measure(&title, 12.5, SEMIBOLD);
+                // The artist only when a readable part of it fits.
+                let artist = if artist.is_empty() || room - tw < 48.0 { String::new() } else { fit(g, &format!("  {artist}"), 12.5, MEDIUM, room - tw) };
                 shadow(&|k| {
-                    g.icon(ic::MUSIC, x + 16.0, cy, 12.0, [k[0], k[1], k[2], k[3] * if playing { 1.0 } else { 0.5 }]);
-                    g.text(&m, x + 30.0, dy, iw - 38.0, h, 12.5, MEDIUM, Align::Left, [k[0], k[1], k[2], k[3] * if playing { 0.95 } else { 0.6 }]);
+                    g.text(&title, tx, dy, tw + 2.0, h, 12.5, SEMIBOLD, Align::Left, tone(k, 0.95));
+                    g.text(&artist, tx + tw, dy, room - tw + 2.0, h, 12.5, MEDIUM, Align::Left, tone(k, 0.55));
                 });
             }
             Item::Privacy => {
@@ -935,7 +951,8 @@ pub fn frame(a: &mut App) {
     if !needs_frame(a) {
         return;
     }
-    let style = (a.transparency, a.high_contrast);
+    let style = crate::dock::theme::surface_of(a, false);
+    let art = a.art.as_ref();
     let cfg = a.store.menubar.clone();
     let Some(bars) = a.menubar.as_ref() else { return };
     let v = view(a, bars);
@@ -959,7 +976,7 @@ pub fn frame(a: &mut App) {
             continue;
         }
         if b.shown {
-            draw(b, &v, &cfg, style);
+            draw(b, &v, &cfg, style, art);
         }
     }
 }
@@ -1264,7 +1281,7 @@ struct Ctx {
     displays: usize,
     /// The apps using the microphone and the camera.
     privacy: (Option<String>, Option<String>),
-    look: crate::menu::Look,
+
 }
 
 const M_EXPLORER: u32 = 10;
@@ -1453,12 +1470,12 @@ fn run_job() {
         let (battery, volume, hkl) = (a.battery, ((a.volume * 100.0).round() as u8, a.muted), a.hkl);
         let net = a.net.as_ref().map(|n| (n.online, n.wifi, n.name.clone()));
         let privacy = (a.privacy.mic.clone(), a.privacy.cam.clone());
-        let look = dropdown_look(a);
+
         let bars = a.menubar.as_mut()?;
         let (hwnd, item, at) = bars.job.take()?;
         let front = HWND(bars.front.0 as *mut _);
         Some(Ctx {
-            look,
+
             hwnd,
             item,
             at,
@@ -1477,7 +1494,7 @@ fn run_job() {
         })
     });
     let Some(Some(c)) = ctx else { return };
-    let chosen = crate::menu::with_look(c.look, || crate::menu::show_at(c.hwnd, menu_for(&c), c.at));
+    let chosen = crate::menu::show_at(c.hwnd, menu_for(&c), c.at);
     crate::with_app_pub(|a| {
         if let Some(b) = bar_mut(a, c.hwnd) {
             b.open = None;
@@ -1781,7 +1798,7 @@ mod tests {
     /// A bar on the main display, drawn with everything on it and the notch's gap, without
     /// reserving any space (the "Always" hiding mode): the items land where `arrange` says and
     /// nothing is left behind. Needs a desktop. `PERCH_MB_HOLD` (ms) keeps it up for a look,
-    /// `PERCH_MB_LOOK` picks the appearance.
+    /// `PERCH_MB_THEME` picks the theme (dark).
     #[test]
     fn a_program_is_named_by_its_own_description() {
         assert_eq!(crate::sys::file_description(r"C:\Windows\explorer.exe").as_deref(), Some("Windows Explorer"));
@@ -1789,19 +1806,74 @@ mod tests {
     }
 
     #[test]
+    fn song_titles_are_tidied_for_the_bar() {
+        assert_eq!(short_title("Laijau Hai Timro Ghar ft. Oshin Karki"), "Laijau Hai Timro Ghar");
+        assert_eq!(short_title("Tadha (feat. Someone)"), "Tadha");
+        assert_eq!(short_title("Song | Movie Name | Singer"), "Song");
+        assert_eq!(short_title("Left Foot"), "Left Foot", "\"ft\" inside a word stays");
+        assert_eq!(short_title("ft. Nobody"), "ft. Nobody", "never empty");
+        assert_eq!(short_title("İstanbul ft. X"), "İstanbul", "non-ASCII titles cut safely");
+        let (artist, title) = crate::lyrics::clean("Some Channel", "Yabesh Thapa - Laijau Hai Timro Ghar ft. Oshin Karki (Official Video)", true);
+        assert_eq!((artist.as_str(), short_title(&title).as_str()), ("Yabesh Thapa", "Laijau Hai Timro Ghar"));
+    }
+
+    /// The music item as the bar draws it, saved as `bar-music.png` in `PERCH_SHOTS`.
+    #[test]
+    #[ignore = "shows a bar for a moment"]
+    fn native_bar_music_item_shot() {
+        let Some(dir) = std::env::var_os("PERCH_SHOTS") else { return };
+        let mon = crate::sys::monitors()[0];
+        let mut b = create(mon).expect("a bar");
+        let look = crate::dock::theme::surface(&crate::dock::theme::GLASS, true, true, false, false);
+        let cfg = MenuBarCfg { on: true, hide: 2, ..Default::default() };
+        place(&mut b, &cfg, mon);
+        b.reveal.snap(0.0);
+        reveal(&mut b, true, false);
+        let art = crate::gfx::Image::new(2, 2, [40u8, 60, 200, 255].repeat(4));
+        for (song, playing, file) in [(("Laijau Hai Timro Ghar ft. Oshin Karki", "Yabesh Thapa"), true, "bar-music.png"), (("A Much Longer Song Title That Will Not Fit In The Bar At All", "Some Artist"), false, "bar-music-long.png")] {
+            let v = View { app: "Brave".into(), notes: 0, bluetooth: None, music: Some((short_title(song.0), song.1.into(), playing, true)), privacy: (false, false), monitor: None, clock: clock_text(2), battery: None, volume: (40, false), net: (true, false), lang: None, tray: 0, look: [0; 9], notch: 0 };
+            for _ in 0..20 {
+                b.reveal.step(1.0 / 60.0);
+                draw(&mut b, &v, &cfg, look, Some(&art));
+                unsafe {
+                    let mut msg = MSG::default();
+                    while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                        DispatchMessageW(&msg);
+                    }
+                    let _ = windows::Win32::Graphics::Dwm::DwmFlush();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+            let r = b.hits.iter().find(|h| h.0 == Item::Music).expect("music item").1;
+            let s = b.scale;
+            let (x, w, h) = ((r[0] * s) as i32 - 8, (r[2] * s) as i32 + 16, (HEIGHT * s) as i32);
+            let mut wr = RECT::default();
+            let _ = unsafe { GetWindowRect(b.hwnd, &mut wr) };
+            if let Some(mut px) = crate::ocr::grab(wr.left + x, wr.top, w, h) {
+                px.chunks_exact_mut(4).for_each(|p| p[3] = 255);
+                let _ = std::fs::write(std::path::PathBuf::from(&dir).join(file), crate::sys::png_bytes(w as u32, h as u32, &px).unwrap());
+            }
+        }
+        unsafe {
+            let _ = DestroyWindow(b.hwnd);
+        }
+    }
+
+    #[test]
     #[ignore]
     fn native_a_bar_draws_its_items_around_the_notch() {
         let mon = crate::sys::monitors()[0];
         let mut b = create(mon).expect("a bar");
-        let look = std::env::var("PERCH_MB_LOOK").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
-        let cfg = MenuBarCfg { on: true, hide: 2, look, ..Default::default() };
+        let theme = std::env::var("PERCH_MB_THEME").unwrap_or_else(|_| "Glass".into());
+        let look = crate::dock::theme::surface(&crate::dock::theme::resolve(&theme), true, true, false, false);
+        let cfg = MenuBarCfg { on: true, hide: 2, ..Default::default() };
         place(&mut b, &cfg, mon);
         assert!(!b.appbar, "hiding bars reserve nothing");
         b.notch = true;
         b.reveal.snap(0.0);
         reveal(&mut b, true, false);
-        let v = View { app: "Character Map".into(), notes: 2, bluetooth: Some(true), music: None, privacy: (true, false), monitor: None, clock: clock_text(2), battery: Some((76, false)), volume: (40, false), net: (true, true), lang: Some("EN".into()), tray: 3, dark: true, notch: 102 };
-        draw(&mut b, &v, &cfg, (true, false));
+        let v = View { app: "Character Map".into(), notes: 2, bluetooth: Some(true), music: None, privacy: (true, false), monitor: None, clock: clock_text(2), battery: Some((76, false)), volume: (40, false), net: (true, true), lang: Some("EN".into()), tray: 3, look: [0; 9], notch: 102 };
+        draw(&mut b, &v, &cfg, look, None);
         let kinds: Vec<Item> = b.hits.iter().map(|h| h.0).collect();
         assert_eq!(kinds, [Item::Start, Item::App, Item::Clock, Item::Notes, Item::Privacy, Item::Control, Item::Search, Item::Battery, Item::Network, Item::Volume, Item::Language, Item::Tray]);
         let mid = b.w / 2.0;

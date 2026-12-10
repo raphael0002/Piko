@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.Islet" parent="android:Theme.Material.Light.NoActionBar">
+    <style name="Theme.Perch" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowBackground">@color/background</item>
     </style>
 
     <!-- No window at all: share and clipboard hand-offs finish in a moment. -->
-    <style name="Theme.Islet.Invisible" parent="android:Theme.Translucent.NoTitleBar">
+    <style name="Theme.Perch.Invisible" parent="android:Theme.Translucent.NoTitleBar">
         <item name="android:windowNoTitle">true</item>
         <item name="android:windowIsTranslucent">true</item>
         <item name="android:windowAnimationStyle">@null</item>

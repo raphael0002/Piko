@@ -1,6 +1,6 @@
-//! Design tokens for the dock. Every visual value the dock draws or lays out with comes from a
-//! `Tokens`; a theme is a set of token overrides on top of the Apple defaults, so a theme can
-//! restyle the dock but never break its layout or behaviour.
+//! The app's themes, as design tokens. A theme styles the whole app: the dock draws with its
+//! `Tokens` directly; the menu bar, menus and panels draw with a `Surface` made from them. A theme
+//! is a set of token overrides on top of the Apple defaults, so it can never break layout.
 //!
 //! Themes are built in (`BUILTIN`) or JSON files in `%APPDATA%\Perch\themes\` (schema 2):
 //! `{"schema": 2, "name": "...", "tokens": {...}}`. Files are validated: unknown keys are
@@ -35,6 +35,8 @@ pub struct Tokens {
     pub tint: Pair,
     /// Tint from the wallpaper's average colour instead of `tint`.
     pub wallpaper: bool,
+    /// Tint from Windows' accent colour instead of `tint`.
+    pub accent: bool,
     /// Corner radius as a share of the shelf's depth (0–0.5).
     pub radius: f32,
     /// Shelf padding around the icon cells, in tiles: across the edge, and along it.
@@ -85,6 +87,7 @@ pub const APPLE: Tokens = Tokens {
     glass: 1.0,
     tint: [[1.0, 1.0, 1.0, 0.20], [0.10, 0.10, 0.11, 0.52]],
     wallpaper: false,
+    accent: false,
     radius: 0.27,
     pad: 0.2,
     pad_x: 0.2,
@@ -107,83 +110,140 @@ pub const APPLE: Tokens = Tokens {
     shadow_y: 4.0,
 };
 
-/// Muelle's dock (crafter-station/Muelle, MIT; `apps/dock/src/scene.rs` "Standard" material):
-/// 48 px icons, 9 px padding, a shelf 36 % round, blurred glass with a light tint, a sheen that
-/// fades by the middle, a rim lit at its corners and a soft 22 px shadow dropped 8 px.
-pub const MUELLE: Tokens = Tokens {
-    tint: [[1.0, 1.0, 1.0, 46.0 / 255.0], [28.0 / 255.0, 28.0 / 255.0, 30.0 / 255.0, 82.0 / 255.0]],
-    radius: 0.36,
-    pad: 9.0 / 48.0,
-    // Cells carry half a gap on each side (6 px): 3 more make Muelle's 9 px at the ends.
-    pad_x: 3.0 / 48.0,
-    edge_gap: 8.0,
-    dot: Some([[0.0, 0.0, 0.0, 170.0 / 255.0], [1.0, 1.0, 1.0, 215.0 / 255.0]]),
-    outline: 0.0,
-    highlight: 0.0,
-    shadow: 0.34,
-    sheen: [38.0 / 255.0; 2],
-    rim: [u8s([150, 40, 30, 105]); 2],
-    shadow_blur: 22.0,
-    shadow_y: 8.0,
-    ..APPLE
-};
-
-const fn u8s(a: [u8; 4]) -> [f32; 4] {
-    [a[0] as f32 / 255.0, a[1] as f32 / 255.0, a[2] as f32 / 255.0, a[3] as f32 / 255.0]
-}
-
 const fn c8(r: u8, g: u8, b: u8, a: u8) -> Rgba {
     [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, a as f32 / 255.0]
 }
 
-/// Muelle's Frosted material: a denser, milkier tint over the blur.
-pub const MUELLE_FROSTED: Tokens = Tokens {
-    tint: [c8(250, 251, 253, 104), c8(34, 38, 46, 144)],
-    sheen: [46.0 / 255.0, 30.0 / 255.0],
-    rim: [u8s([190, 60, 50, 135]), u8s([115, 35, 28, 90])],
-    tile: None,
-    magnify: None,
-    ..MUELLE
+/// The menu bar's frosted glass, on everything: light or dark smoked glass, a hairline, a soft
+/// shadow; 48 px icons with 9 px padding on a shelf 36 % round. The default theme.
+pub const GLASS: Tokens = Tokens {
+    tint: [c8(245, 245, 247, 128), c8(28, 28, 30, 102)],
+    radius: 0.36,
+    pad: 9.0 / 48.0,
+    // Cells carry half a gap on each side (6 px): 3 more make 9 px at the ends.
+    pad_x: 3.0 / 48.0,
+    edge_gap: 8.0,
+    outline: 0.12,
+    highlight: 1.2,
+    shadow: 0.2,
+    shadow_blur: 16.0,
+    shadow_y: 6.0,
+    ..APPLE
 };
 
-/// Muelle's Clear material: almost bare glass, all the light on its edge like a lens; always
-/// light marks.
-pub const MUELLE_CLEAR: Tokens = Tokens {
-    tint: [c8(255, 255, 255, 14), c8(255, 255, 255, 14)],
-    dot: Some([c8(255, 255, 255, 215), c8(255, 255, 255, 215)]),
-    sheen: [56.0 / 255.0; 2],
-    rim: [u8s([235, 80, 60, 190]); 2],
-    tile: None,
-    magnify: None,
-    ..MUELLE
-};
-
-/// Muelle's Liquid Glass: a thin tint, a strong sheen and rim, and the lens coating.
-pub const LIQUID_GLASS: Tokens = Tokens {
-    tint: [c8(245, 249, 255, 36), c8(22, 28, 38, 68)],
-    sheen: [76.0 / 255.0; 2],
-    rim: [u8s([245, 95, 25, 220]); 2],
-    lens: true,
-    tile: None,
-    magnify: None,
-    ..MUELLE
-};
-
-/// Built-in themes, in the order Settings lists them.
-pub const BUILTIN: [(&str, Tokens); 12] = [
-    ("Muelle", MUELLE),
-    ("Muelle Frosted", MUELLE_FROSTED),
-    ("Muelle Clear", MUELLE_CLEAR),
-    ("Liquid Glass", LIQUID_GLASS),
+/// Built-in themes, in the order Settings lists them. Each styles the whole app: the dock, the
+/// menu bar, and every menu and panel (`surface`).
+pub const BUILTIN: [(&str, Tokens); 11] = [
+    ("Glass", GLASS),
     ("Apple", APPLE),
     ("Clear Glass", Tokens { tint: [[1.0, 1.0, 1.0, 0.05], [0.0, 0.0, 0.0, 0.12]], outline: 0.10, highlight: 1.6, shadow: 0.06, tile: None, magnify: None, ..APPLE }),
     ("Graphite", Tokens { tint: [rgba(0x1C1C1E, 0.66), rgba(0x1C1C1E, 0.66)], dot: Some([WHITE, WHITE]), outline: 0.35, shadow: 0.22, tile: None, magnify: None, ..APPLE }),
+    // Black like the notch, solid everywhere.
+    ("Black", Tokens { glass: 0.0, tint: [rgba(0x000000, 0.96), rgba(0x000000, 0.96)], dot: Some([WHITE, WHITE]), outline: 0.5, highlight: 0.5, shadow: 0.3, tile: None, magnify: None, ..GLASS }),
+    ("Accent", Tokens { accent: true, tile: None, magnify: None, ..GLASS }),
     ("Wallpaper", Tokens { wallpaper: true, tile: None, magnify: None, ..APPLE }),
     ("Minimal", Tokens { shelf: false, indicator_size: 3.0, icon_shadow: 0.28, pad: 0.12, tile: None, magnify: None, ..APPLE }),
     ("Pill", Tokens { radius: 0.5, pad: 0.08, pad_x: 0.22, tile: Some(40.0), magnify: Some(false), ..APPLE }),
     ("Taskbar", Tokens { full_width: true, edge_gap: 0.0, radius: 0.0, pad: 0.14, indicator: Indicator::Bar, indicator_size: 3.0, shadow: 0.0, tile: Some(40.0), magnify: Some(false), ..APPLE }),
     ("Mono", Tokens { mono: true, tile: None, magnify: None, ..APPLE }),
 ];
+
+/// Removed themes and the one that replaces them (Muelle's materials became Glass).
+pub fn renamed(name: &str) -> Option<&'static str> {
+    ["Muelle", "Muelle Frosted", "Muelle Clear", "Liquid Glass"].iter().any(|o| o.eq_ignore_ascii_case(name)).then_some("Glass")
+}
+
+thread_local! {
+    /// The last theme `current` resolved (a theme file is read once, not every frame).
+    static CURRENT: std::cell::RefCell<Option<(String, Tokens)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// `resolve`, remembered: for surfaces that ask every frame (menu bar, menus, panels).
+pub fn current(name: &str) -> Tokens {
+    CURRENT.with(|c| {
+        let mut c = c.borrow_mut();
+        match &*c {
+            Some((n, t)) if n == name => *t,
+            _ => {
+                let t = resolve(name);
+                *c = Some((name.to_string(), t));
+                t
+            }
+        }
+    })
+}
+
+/// Read theme files again on the next `current` (after an edit or a new choice).
+pub fn forget() {
+    CURRENT.with(|c| c.borrow_mut().take());
+}
+
+/// The shelf colour of `tk` in light (0) or dark (1): its tint, or the wallpaper's or Windows'
+/// accent colour.
+pub fn tint(tk: &Tokens, pair: usize) -> Rgba {
+    if tk.wallpaper {
+        let c = wallpaper_color().unwrap_or([0.35, 0.35, 0.38]);
+        [c[0], c[1], c[2], 0.42]
+    } else if tk.accent {
+        let [r, g, b] = accent();
+        [r * 0.8, g * 0.8, b * 0.8, 0.62]
+    } else {
+        tk.tint[pair.min(1)]
+    }
+}
+
+/// A theme on a flat surface: the menu bar, or (`dense`) a menu or panel.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Surface {
+    /// How much live frosted glass shows through (0: none).
+    pub glass: f32,
+    pub fill: Rgba,
+    pub ink: [f32; 3],
+    /// Barely any fill (Clear Glass, Minimal on the bar): white ink with a shadow under it.
+    pub clear: bool,
+}
+
+/// Theme `tk` on a surface. `see_through`: glass is allowed (Windows' transparency effects on and
+/// Reduce transparency off). Text must read on it, so a thin tint gets the Glass theme's density
+/// (menus and panels always; the bar unless the theme is clear).
+pub fn surface(tk: &Tokens, dark: bool, see_through: bool, high_contrast: bool, dense: bool) -> Surface {
+    if high_contrast {
+        return Surface { glass: 0.0, fill: [0.0, 0.0, 0.0, 1.0], ink: [1.0; 3], clear: false };
+    }
+    let pair = dark as usize;
+    let mut t = tint(tk, pair);
+    let clear = !dense && (!tk.shelf || t[3] < 0.15);
+    if clear {
+        let glass = if see_through && tk.shelf { tk.glass } else { 0.0 };
+        return Surface { glass, fill: if tk.shelf { t } else { [0.0; 4] }, ink: [1.0; 3], clear: true };
+    }
+    if !tk.shelf || t[3] < 0.15 {
+        t = GLASS.tint[pair];
+    }
+    let floor = if dense { [0.62, 0.42] } else { [0.5, 0.4] }[pair];
+    t[3] = t[3].max(floor);
+    let bg = if pair == 0 { [0.85; 3] } else { [0.15; 3] };
+    let (glass, fill) = if see_through && tk.glass > 0.0 {
+        (tk.glass, t)
+    } else {
+        let c = over(t, if pair == 0 { [0.93; 3] } else { [0.12; 3] });
+        (0.0, [c[0], c[1], c[2], 1.0])
+    };
+    // Whichever ink reads better: they tie at a luminance of about 0.19.
+    let dark_ink = luminance(over(fill, bg)) > 0.19;
+    Surface { glass, fill, ink: if dark_ink { [0.07, 0.07, 0.08] } else { [1.0; 3] }, clear: false }
+}
+
+/// The app's theme on a surface, as the user set it (Settings ▸ Appearance).
+pub fn surface_of(a: &crate::app::App, dense: bool) -> Surface {
+    surface(&current(&a.store.dock.theme), a.theme_dark(), a.transparency && !a.store.settings.solid, a.high_contrast, dense)
+}
+
+/// The app's theme on menus and panels.
+pub fn menu_look(a: &crate::app::App) -> crate::menu::Look {
+    let s = surface_of(a, true);
+    crate::menu::Look { tint: s.fill, glass: s.glass, ink: s.ink, light: s.ink[0] < 0.5 }
+}
 
 /// Every theme name: built-ins, then theme files.
 pub fn names() -> Vec<String> {
@@ -196,12 +256,12 @@ pub fn names() -> Vec<String> {
     v
 }
 
-/// The tokens for a theme name (Apple if it's unknown or its file doesn't load).
+/// The tokens for a theme name (Glass if it's unknown or its file doesn't load).
 pub fn resolve(name: &str) -> Tokens {
     if let Some(b) = BUILTIN.iter().find(|b| b.0.eq_ignore_ascii_case(name)) {
         return b.1;
     }
-    load_file(name).unwrap_or(MUELLE)
+    load_file(name).unwrap_or(GLASS)
 }
 
 fn dir() -> Option<std::path::PathBuf> {
@@ -244,6 +304,8 @@ struct FileTokens {
     tint: Option<HexPair>,
     #[serde(skip_serializing_if = "Option::is_none")]
     wallpaper: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    accent: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     radius: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -317,6 +379,7 @@ pub fn parse(text: &str) -> Result<Tokens, String> {
         k.tint = pair(p)?;
     }
     k.wallpaper = t.wallpaper.unwrap_or(k.wallpaper);
+    k.accent = t.accent.unwrap_or(k.accent);
     k.radius = c(t.radius, 0.0, 0.5, k.radius);
     k.pad = c(t.pad, 0.04, 0.3, k.pad);
     k.pad_x = c(t.pad_x, 0.04, 0.4, k.pad_x);
@@ -350,6 +413,7 @@ pub fn to_file(name: &str, k: &Tokens) -> String {
             glass: Some(k.glass),
             tint: Some(hp(k.tint)),
             wallpaper: Some(k.wallpaper),
+            accent: Some(k.accent),
             radius: Some(k.radius),
             pad: Some(k.pad),
             pad_x: Some(k.pad_x),
@@ -475,12 +539,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_builtin_resolves_and_muelle_is_the_fallback() {
+    fn every_builtin_resolves_and_glass_is_the_fallback() {
         for (n, t) in BUILTIN {
             assert_eq!(resolve(n), t);
             assert_eq!(resolve(&n.to_uppercase()), t, "names are case-insensitive");
         }
-        assert_eq!(resolve("no such theme"), MUELLE);
+        assert_eq!(resolve("no such theme"), GLASS);
+        assert_eq!(renamed("muelle frosted"), Some("Glass"));
+        assert_eq!(renamed("Muelle copy"), None, "a theme file keeps its name");
     }
 
     #[test]
@@ -499,6 +565,26 @@ mod tests {
         let back = parse(&to_file("Copy", &t)).expect("exported file loads");
         assert_eq!(back.indicator, t.indicator);
         assert!((back.tint[0][3] - t.tint[0][3]).abs() < 0.01);
+    }
+
+    #[test]
+    fn every_theme_reads_on_the_bar_and_in_menus() {
+        for (n, t) in BUILTIN.iter().filter(|b| !b.1.accent && !b.1.wallpaper) {
+            for (dark, see) in [(false, false), (false, true), (true, false), (true, true)] {
+                let bg = if dark { [0.15; 3] } else { [0.85; 3] };
+                for dense in [false, true] {
+                    let s = surface(t, dark, see, false, dense);
+                    if s.clear {
+                        assert!(!dense, "{n}: menus always have a body");
+                        continue;
+                    }
+                    let c = contrast([s.ink[0], s.ink[1], s.ink[2], 1.0], over(s.fill, bg));
+                    assert!(c >= 4.5, "{n} dark={dark} glass={see} menu={dense}: {c:.1}:1");
+                    assert_eq!(s.glass > 0.0, see && t.glass > 0.0, "{n}: glass only when allowed");
+                }
+            }
+        }
+        assert_eq!(surface(&GLASS, true, true, true, true).fill, [0.0, 0.0, 0.0, 1.0], "high contrast is solid black");
     }
 
     #[test]

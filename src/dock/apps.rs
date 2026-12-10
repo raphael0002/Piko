@@ -98,7 +98,7 @@ pub const EXPLORER: &str = "Microsoft.Windows.Explorer";
 
 /// Shell surfaces that look like app windows but aren't apps.
 pub fn is_shell(exe: &str) -> bool {
-    ["\\explorer.exe", "\\perch.exe", "\\islet.exe", "\\textinputhost.exe", "\\shellexperiencehost.exe", "\\searchhost.exe", "\\startmenuexperiencehost.exe", "\\lockapp.exe"].iter().any(|s| exe.ends_with(s))
+    ["\\explorer.exe", "\\perch.exe", "\\perch.exe", "\\textinputhost.exe", "\\shellexperiencehost.exe", "\\searchhost.exe", "\\startmenuexperiencehost.exe", "\\lockapp.exe"].iter().any(|s| exe.ends_with(s))
 }
 
 fn aumid(h: HWND) -> Option<String> {

@@ -5,10 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="theme-color" content="#313E86">
+<meta name="theme-color" content="#0B0B14">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icon.svg">
-<link rel="apple-touch-icon" href="/icon.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <title>Perch</title>
 <style>
 :root {
@@ -25,13 +25,13 @@ html, body { margin: 0; background: var(--bg); color: var(--text); }
 body { font: 17px/1.35 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
        padding: env(safe-area-inset-top) 0 calc(env(safe-area-inset-bottom) + 96px); -webkit-font-smoothing: antialiased; }
 header { padding: 14px 20px 8px; display: flex; align-items: center; gap: 12px; }
-.island { width: 46px; height: 18px; background: url('/mark.svg') center / 54px 54px no-repeat; position: relative; flex: none; }
-.island::after { content: ""; position: absolute; right: -2px; top: 5px; width: 7px; height: 7px; border-radius: 50%;
+.island { width: 26px; height: 26px; position: relative; flex: none; }
+.island::before { content: ""; position: absolute; inset: 0; background: var(--text); -webkit-mask: url('/mark.svg') center / contain no-repeat; mask: url('/mark.svg') center / contain no-repeat; }
+.island::after { content: ""; position: absolute; right: -3px; bottom: -1px; width: 7px; height: 7px; border-radius: 50%;
                  background: var(--green); transition: background .3s; }
-@media (prefers-color-scheme: dark) { .island { background-image: url('/mark-white.svg'); } }
 body.off .island::after { background: var(--red); }
 body.live .island { animation: breathe 2.4s var(--ease) 1; }
-@keyframes breathe { 40% { transform: scaleX(1.22); } }
+@keyframes breathe { 40% { transform: scale(1.12); } }
 h1 { font-size: 28px; font-weight: 700; letter-spacing: -.4px; margin: 0; flex: 1; }
 .pc { font-size: 13px; color: var(--dim); text-align: right; }
 .seg { margin: 6px 16px 14px; background: var(--fill); border-radius: 9px; padding: 2px; display: grid;
@@ -98,7 +98,7 @@ body.off .banner { display: block; }
   <button id="tabFiles">Shelf<span class="count" id="nFiles"></span></button>
 </div>
 <section class="pane" id="clips"><div class="list" id="clipList"></div><div class="note">Tap to copy. Text you send appears on your PC's clipboard.</div></section>
-<section class="pane" id="files"><div class="list" id="fileList"></div><div class="note">Tap to download. Files you send are saved to Downloads\Islet and appear on the shelf.</div></section>
+<section class="pane" id="files"><div class="list" id="fileList"></div><div class="note">Tap to download. Files you send are saved to Downloads\Perch and appear on the shelf.</div></section>
 <div class="dock">
   <textarea id="txt" rows="1" placeholder="Send text to your PC"></textarea>
   <button class="btn" id="send" disabled>Send</button>
@@ -111,7 +111,7 @@ body.off .banner { display: block; }
   const $ = id => document.getElementById(id);
   // The pairing key arrives in the URL fragment (never sent to the server in a URL), then lives in this phone's storage.
   let key = location.hash.slice(1);
-  try { if (key) localStorage.setItem("islet-key", key); else key = localStorage.getItem("islet-key") || ""; } catch (e) {}
+  try { if (key) localStorage.setItem("perch-key", key); else key = localStorage.getItem("perch-key") || ""; } catch (e) {}
   if (location.hash) history.replaceState(null, "", "/");
   const H = { "X-Key": key };
   let gen = 0, state = { shelf: [], clips: [] }, toastT = 0;
