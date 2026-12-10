@@ -2174,7 +2174,10 @@ mod tests {
         let p = path.to_string_lossy().to_string();
         let files = super::read_files(&super::file_data(&p).expect("file data object"));
         assert_eq!(files.len(), 1);
-        assert!(files[0].eq_ignore_ascii_case(&p), "{:?} vs {p}", files);
+        // The same file, whichever form (8.3 or long) each side spells it in.
+        let same = |a: &str| std::fs::canonicalize(a).ok();
+        assert_eq!(same(&files[0]), same(&p), "{:?} vs {p}", files);
+        assert!(same(&p).is_some());
         let _ = std::fs::remove_file(&path);
     }
 

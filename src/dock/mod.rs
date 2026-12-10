@@ -5299,6 +5299,7 @@ otepad.exe".into() }, DockKind::Separator, DockKind::File { path: r"C:\Windows".
         }
         let hwnd = crate::create_window().expect("window");
         let mut a = App::new(hwnd).expect("app");
+        a.anim_ok = true; // the poof is skipped when Windows animations are off (as on CI)
         let mut cfg = DockCfg { on: true, seeded: true, hotkey: false, dodge: false, ..DockCfg::default() }; // not the desktop's maximized windows
         for (i, k) in [DockKind::File { path: r"C:\Windows\notepad.exe".into() }, DockKind::Spacer { w: 0.5 }, DockKind::File { path: r"C:\Windows\regedit.exe".into() }, DockKind::Separator, DockKind::File { path: r"C:\Windows".into() }, DockKind::File { path: r"C:\Windows\System32".into() }].into_iter().enumerate() {
             cfg.items.push(DockItem { id: i as u32 + 1, kind: k, label: None });
