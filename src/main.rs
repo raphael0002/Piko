@@ -78,7 +78,7 @@ pub enum Deferred {
 /// Run `f` against the app unless it is already borrowed (re-entrant message
 /// during a synchronous Win32 call) — then the message falls back to DefWindowProc.
 fn with_app<R>(f: impl FnOnce(&mut app::App) -> R) -> Option<R> {
-    APP.with(|c| c.try_borrow_mut().ok().and_then(|mut g| g.as_mut().map(f)))
+    APP.try_with(|c| c.try_borrow_mut().ok().and_then(|mut g| g.as_mut().map(f))).ok().flatten()
 }
 
 pub fn defer(d: Deferred) {
@@ -190,6 +190,10 @@ fn show_menu(hwnd: HWND, s: [bool; 10]) -> u32 {
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    // The thread is ending (COM pumps a last message while it tears down): the app is gone.
+    if APP.try_with(|_| ()).is_err() {
+        return unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
+    }
     match msg {
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         WM_RBUTTONUP => {
