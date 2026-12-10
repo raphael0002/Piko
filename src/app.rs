@@ -4140,6 +4140,10 @@ impl App {
                         let name = std::path::Path::new(&p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                         self.peek(PeekKind::Phone(name, "From phone".into()), 2600);
                     }
+                    Incoming::Ping => {
+                        self.peek(PeekKind::Phone("Ping!".into(), "from your phone".into()), 2200);
+                        self.react(crate::face::Expr::Surprised, 1400);
+                    }
                 }
                 self.share_sync();
                 self.dirty = true;

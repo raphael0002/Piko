@@ -743,6 +743,13 @@ pub fn taskbar_created() -> u32 {
     *ID.get_or_init(|| unsafe { RegisterWindowMessageW(windows::core::w!("TaskbarCreated")) })
 }
 
+/// Tell Explorer a file's icon changed, so the shell's icon cache (Explorer, Start, the dock's
+/// app icons) reads it again instead of showing an older build's.
+pub fn refresh_shell_icon(path: &std::path::Path) {
+    let p = HSTRING::from(path.as_os_str());
+    unsafe { SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, Some(p.as_ptr() as _), None) };
+}
+
 /// The icon embedded in the executable, shared by Explorer and our windows.
 pub fn app_icon() -> Option<HICON> {
     unsafe {

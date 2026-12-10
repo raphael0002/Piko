@@ -20,6 +20,8 @@ const MAX_TEXT: usize = 1 << 20;
 pub enum Incoming {
     Text(String),
     File(String),
+    /// "Ping your PC" from the page: the notch says hello.
+    Ping,
 }
 
 struct State {
@@ -331,6 +333,10 @@ fn answer(stream: TcpStream) -> std::io::Result<()> {
             }
             respond(&mut w, "200 OK", "application/json", b"{}")
         }
+        ("POST", "/api/ping") => {
+            crate::sys::post(crate::sys::WM_APP_PHONE, Incoming::Ping);
+            respond(&mut w, "200 OK", "application/json", b"{}")
+        }
         ("POST", "/api/file") => {
             let name = safe_name(&param(&req.query, "name").unwrap_or_default());
             match receive(&mut r, req.len, &name) {
@@ -367,6 +373,8 @@ fn wait_state(since: u64) -> String {
                 "size": m.as_ref().map_or(0, |m| m.len()),
                 "dir": m.as_ref().is_some_and(|m| m.is_dir()),
                 "img": is_image(p),
+                // Modified, in seconds since 1970: "2 min ago" on the page.
+                "t": m.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs()),
             })
         })
         .collect();
@@ -634,6 +642,30 @@ mod tests {
         assert_eq!(pct_decode("100%"), "100%");
         assert_eq!(pct_decode("%4"), "%4");
         assert_eq!(pct_encode("a b✓"), "a%20b%E2%9C%93");
+    }
+
+    /// Serves the phone page with a sample shelf and clipboard on 127.0.0.1, key `preview`, for
+    /// `PERCH_PREVIEW_SECS` seconds, to look at in a browser. Prints the URL.
+    #[test]
+    #[ignore = "serves the page for a while"]
+    fn preview_page() {
+        let Some(secs) = std::env::var("PERCH_PREVIEW_SECS").ok().and_then(|s| s.parse::<u64>().ok()) else { return };
+        let dir = std::env::temp_dir().join("perch-preview");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut shelf = Vec::new();
+        for (name, bytes) in [
+            ("Hero shot.png", &include_bytes!("../brand/perch-logo/02-app-icon/png/perch-app-icon-gradient-512.png")[..]),
+            ("Quarterly report.pdf", &b"%PDF-1.4 sample"[..]),
+            ("Trip photos.zip", &[0u8; 2_400_000][..]),
+        ] {
+            let p = dir.join(name);
+            std::fs::write(&p, bytes).unwrap();
+            shelf.push(p.to_string_lossy().into_owned());
+        }
+        let port = start_at("127.0.0.1", "preview").expect("bind");
+        publish(&shelf, &["https://github.com/raphael0002/Piko".into(), "Meet at 6:30 by the north entrance. Bring the tickets!".into(), "cargo build --release --locked".into()]);
+        println!("http://127.0.0.1:{port}/#preview");
+        std::thread::sleep(Duration::from_secs(secs));
     }
 
     fn http(port: u16, req: &str, body: &[u8]) -> (u16, Vec<u8>) {

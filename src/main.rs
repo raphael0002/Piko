@@ -413,6 +413,10 @@ fn main() {
         let _ = OleInitialize(None); // STA: COM + OLE drag & drop
     }
     sys::migrate_legacy_name();
+    // A build with a new icon in a place an older one ran from: drop the shell's cached icon.
+    if let Ok(exe) = std::env::current_exe() {
+        sys::refresh_shell_icon(&exe);
+    }
     dock::spawn_guard();
     // A crash leaves one line in %APPDATA%\\Perch\\crash.log (never sent anywhere).
     // Safe Mode: three crashes within a minute, or Shift held while Perch starts.

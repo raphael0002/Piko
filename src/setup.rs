@@ -162,6 +162,10 @@ pub fn register(t: &Target, exe: &Path) {
     reg_set(&t.key, "NoModify", RegValue::Dword(1));
     reg_set(&t.key, "NoRepair", RegValue::Dword(1));
     let _ = make_link(&t.link, exe, "", "A Dynamic Island, dock and menu bar for Windows");
+    // A new version may bring a new icon: Explorer, Start and the dock must stop showing the
+    // cached one.
+    crate::sys::refresh_shell_icon(exe);
+    crate::sys::refresh_shell_icon(&t.link);
 }
 
 pub fn installed_version(t: &Target) -> Option<String> {

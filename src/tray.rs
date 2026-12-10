@@ -64,6 +64,11 @@ fn exe_name(path: &str) -> String {
     path.rsplit(['\\', '/']).next().unwrap_or(path).to_lowercase()
 }
 
+/// This program's file name, lowercase (`perch.exe`).
+fn own_exe() -> String {
+    std::env::current_exe().map(|p| exe_name(&p.to_string_lossy())).unwrap_or_default()
+}
+
 pub fn hidden_icons() -> Vec<TrayIcon> {
     icons(false, 12)
 }
@@ -113,7 +118,9 @@ fn icons(promoted_too: bool, max: usize) -> Vec<TrayIcon> {
             let tip = read("InitialTooltip").map(text).unwrap_or_default();
             let tip = tip.lines().next().unwrap_or("").trim().to_string();
             let fallback = crate::sys::file_description(&resolve(&exe)).unwrap_or_else(|| stem.trim_end_matches(".exe").to_string());
-            let img = read("IconSnapshot").and_then(|png| decode_png(&png));
+            // Perch's own entry: our icon, not Windows' snapshot of it (taken once, so it keeps
+            // whatever icon an earlier build had).
+            let img = if stem == own_exe() { crate::sys::app_icon().and_then(|i| crate::sys::icon_pixels(i, 32)) } else { read("IconSnapshot").and_then(|png| decode_png(&png)) };
             let name = if tip.is_empty() { fallback } else { tip };
             if out.iter().any(|t| t.name == name) {
                 continue; // one program's helpers often share its tooltip

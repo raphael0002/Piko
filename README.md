@@ -167,7 +167,7 @@ All optional, all on your own network, no account and no cloud.
 | **Perch Companion** (Android app) | Pair by QR in one step (the code carries the PC's certificate fingerprint and a one-time key). Clipboard both ways, files and photos with progress, screenshots, phone notifications in the notch, searchable history |
 | **Nearby sharing** (with [LocalSend](https://localsend.org)) | AirDrop-style both ways with Android and iPhone; every connection is encrypted and identified by its certificate |
 | **Android link** (with [KDE Connect](https://kdeconnect.kde.org)) | Universal-Clipboard style copy and paste, notifications and files; the phone is pinned to its certificate after pairing |
-| **Phone in the browser** (no app) | Scan a QR on the shelf and the phone's browser shows the shelf and clipboard live; send text and files back. Add it to the home screen |
+| **Phone in the browser** (no app, iPhone or Android) | Scan a QR on the shelf and the phone gets an app-like page: live clipboard and shelf, send text, files, photos or the camera, ping the PC, searchable history kept on the phone. Add it to the home screen to open it full screen |
 | **iPhone folder** (no app) | Files → Connect to Server → `smb://(your PC's address)`, name `PerchShare`. A hidden local account reaches only this share, with SMB encryption required. Setting it up asks for administrator once; *Remove* undoes it |
 | **iPhone Shortcuts** (no app) | Put Perch in the iPhone's share sheet, on Back Tap or the Action Button. See [iPhone Shortcuts](#iphone-shortcuts) |
 
