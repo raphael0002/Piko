@@ -241,7 +241,7 @@ fn stream(gen: u64, p: Provider, key: &str, model: &str, prompt: &str, translate
     use windows::Web::Http::*;
     let name = p.name();
     let offline = |_| format!("Couldn't reach {name}. Check your connection.");
-    let uri = windows::Foundation::Uri::CreateUri(&HSTRING::from(p.stream_url(model, &key))).map_err(|_| "Bad model name".to_string())?;
+    let uri = windows::Foundation::Uri::CreateUri(&HSTRING::from(p.stream_url(model, key))).map_err(|_| "Bad model name".to_string())?;
     let req = HttpRequestMessage::Create(&HttpMethod::Post().map_err(offline)?, &uri).map_err(offline)?;
     let body = HttpStringContent::CreateFromStringWithEncodingAndMediaType(&HSTRING::from(request_body(p, model, prompt, translate_to)), UnicodeEncoding::Utf8, &HSTRING::from("application/json")).map_err(offline)?;
     req.SetContent(&body).map_err(offline)?;

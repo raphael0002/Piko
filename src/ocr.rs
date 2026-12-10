@@ -37,7 +37,7 @@ pub fn start() {
         let r = mi.rcMonitor;
         let (w, h) = (r.right - r.left, r.bottom - r.top);
         let Some(px) = grab(r.left, r.top, w, h) else { return };
-        let dim: Vec<u8> = px.chunks_exact(4).flat_map(|p| [(p[0] as u16 * 9 / 20) as u8, (p[1] as u16 * 9 / 20) as u8, (p[2] as u16 * 9 / 20) as u8, 255]).collect();
+        let dim: Vec<u8> = px.as_chunks::<4>().0.iter().flat_map(|p| [(p[0] as u16 * 9 / 20) as u8, (p[1] as u16 * 9 / 20) as u8, (p[2] as u16 * 9 / 20) as u8, 255]).collect();
 
         let inst = windows::Win32::System::LibraryLoader::GetModuleHandleW(None).unwrap_or_default();
         let wc = WNDCLASSW {
@@ -134,7 +134,7 @@ pub fn recognize(px: Vec<u8>, w: u32, h: u32) -> windows::core::Result<String> {
         let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
     }
     let mut px = px;
-    for p in px.chunks_exact_mut(4) {
+    for p in px.as_chunks_mut::<4>().0 {
         p[3] = 255; // GDI leaves alpha at 0; the engine would read that as transparent
     }
     let (px, w, h) = if h < 48 { (upscale2(&px, w, h), w * 2, h * 2) } else { (px, w, h) };

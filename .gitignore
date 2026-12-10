@@ -44,3 +44,7 @@ CLAUDE.md
 # Serena agent workspace
 .serena/
 /dist/
+
+# Documentation and licence notes stay local (README.md is the repository page)
+*.md
+!/README.md

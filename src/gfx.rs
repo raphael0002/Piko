@@ -113,6 +113,9 @@ pub struct Gfx {
     ui_font: HSTRING,
     icon_font: HSTRING,
     pub alpha: Cell<f32>,
+    /// Light mode, 0..1: neutral inks flip (white text turns near-black, black turns near-white)
+    /// while colours and images stay. Only the open notch sets it.
+    pub light: Cell<f32>,
     xf: Cell<Matrix3x2>,
     base: Cell<Matrix3x2>,
     px: Cell<(u32, u32)>,
@@ -369,6 +372,7 @@ impl Gfx {
                 ui_font,
                 icon_font,
                 alpha: Cell::new(1.0),
+                light: Cell::new(0.0),
                 xf: Cell::new(Matrix3x2::identity()),
                 base: Cell::new(Matrix3x2::identity()),
                 px: Cell::new((px_w, px_h)),
@@ -529,7 +533,18 @@ impl Gfx {
         r
     }
 
+    /// `c` as drawn in the current light amount (see `light`).
+    pub fn ink(&self, c: Rgba) -> Rgba {
+        let t = self.light.get();
+        if t <= 0.0 || (c[0] - c[1]).abs() > 0.03 || (c[1] - c[2]).abs() > 0.03 {
+            return c;
+        }
+        let flip = |v: f32| v + (0.96 - 0.88 * v - v) * t;
+        [flip(c[0]), flip(c[1]), flip(c[2]), c[3]]
+    }
+
     fn paint(&self, c: Rgba) -> &ID2D1SolidColorBrush {
+        let c = self.ink(c);
         let a = c[3] * self.alpha.get();
         unsafe { self.brush.SetColor(&D2D1_COLOR_F { r: c[0], g: c[1], b: c[2], a }) };
         &self.brush

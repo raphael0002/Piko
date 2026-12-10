@@ -87,6 +87,8 @@ enum Item {
     Privacy,
     /// CPU and memory: Task Manager.
     Monitor,
+    /// Light and dark mode: a click switches.
+    Theme,
     TaskView,
 }
 
@@ -613,6 +615,8 @@ struct View {
     /// Notifications waiting (the bell gets a dot).
     notes: usize,
     bluetooth: Option<bool>,
+    /// Apps and Windows are dark (the theme item's glyph).
+    dark: bool,
     /// Title and artist, playing.
     music: Option<(String, String, bool, bool)>,
     /// Microphone, camera in use.
@@ -635,6 +639,7 @@ fn view(a: &App, bars: &Bars) -> View {
         tray: bars.tray.len(),
         notes: if cfg.notes { a.visible_notes().count() } else { 0 },
         bluetooth: a.radios.bluetooth,
+        dark: a.dark,
         music: a.media.as_ref().filter(|m| cfg.music && !a.store.settings.notch && !m.title.is_empty()).map(|m| {
             // "Artist - Song ft. X (Official Video)" from a browser → "Song", "Artist".
             let (artist, title) = crate::lyrics::clean(&m.artist, &m.title, crate::lyrics::from_browser(&m.app));
@@ -702,6 +707,9 @@ fn items(g: &Gfx, v: &View, cfg: &MenuBarCfg) -> (Vec<(Item, f32)>, Vec<(Item, f
     }
     if cfg.control {
         right.push((Item::Control, 32.0));
+    }
+    if cfg.theme {
+        right.push((Item::Theme, 30.0));
     }
     if cfg.search {
         right.push((Item::Search, 32.0));
@@ -842,6 +850,7 @@ fn draw(b: &mut Bar, v: &View, cfg: &MenuBarCfg, s: crate::dock::theme::Surface,
             Item::App => label(&v.app, SEMIBOLD, Align::Left),
             Item::Clock => label(&v.clock, MEDIUM, Align::Right),
             Item::Control => glyph(ic::SLIDERS, 14.0),
+            Item::Theme => glyph(if v.dark { ic::DARK } else { ic::SUN }, 14.0),
             Item::Volume => glyph(if v.volume.1 || v.volume.0 == 0 { ic::MUTE } else { ic::VOLUME }, 15.0),
             Item::Network if !v.net.0 => shadow(&|k| g.icon(ic::WIFI, x + iw / 2.0, cy, 14.0, [k[0], k[1], k[2], k[3] * 0.35])),
             Item::Network => glyph(if v.net.1 { ic::WIFI } else { ic::ETHERNET }, 14.0),
@@ -1247,9 +1256,22 @@ fn click(a: &mut App, hwnd: HWND, it: Option<Item>, at: POINT, right: bool) {
                 win_chord(Some(VK_S));
             }
         }
-        (Some(Item::Language), false) => win_chord(Some(VK_SPACE)),
+        (Some(Item::Language), false) => match crate::sys::next_layout() {
+            Some(h) => {
+                a.hkl = h; // the label changes now, not when Windows reports back
+                frame(a);
+                // Read back shortly: an app that ignored the request shows its real layout again.
+                unsafe { SetTimer(Some(a.hwnd), crate::app::T_LANG, 300, None) };
+            }
+            None => win_chord(Some(VK_SPACE)),
+        },
         (Some(Item::TaskView), false) => win_chord(Some(windows::Win32::UI::Input::KeyboardAndMouse::VK_TAB)),
         (Some(Item::Monitor), false) => crate::sys::open_path("taskmgr.exe"),
+        (Some(Item::Theme), false) => {
+            a.dark = crate::quick::dark_mode(); // changed in Settings meanwhile
+            a.quick_toggle(4);
+            frame(a);
+        }
         _ => {
             // A menu: its item stays lit while it is open, drawn now (the menu's loop runs next).
             if let Some(b) = bar_mut(a, hwnd) {
@@ -1533,9 +1555,10 @@ pub fn rescan_tray(a: &mut App) {
 }
 
 /// A tray app's actions, like the taskbar's plus End task, in a menu beside `panel` (screen
-/// pixels) level with its row at `row`. Runs the menu: call with the App free. `true` once one was
-/// chosen.
-pub fn tray_actions(owner: HWND, app: (String, String, TrayImg), panel: RECT, row: i32) -> bool {
+/// pixels) level with its row at `row`. Runs the menu: call with the App free. `None` if nothing
+/// was chosen, else whether the panel should close too (it hands over to the app or Explorer;
+/// after Close and End task the list stays, as it is).
+pub fn tray_actions(owner: HWND, app: (String, String, TrayImg), panel: RECT, row: i32) -> Option<bool> {
     use crate::menu::Entry;
     let (name, exe, img) = app;
     let path = crate::tray::resolve(&exe);
@@ -1552,15 +1575,13 @@ pub fn tray_actions(owner: HWND, app: (String, String, TrayImg), panel: RECT, ro
         Entry::item(A_APP_MENU, format!("{name}'s menu…")).icon(ic::MORE),
         Entry::item(A_EXPLORER, "Show in File Explorer").icon(ic::FOLDER).enabled(std::path::Path::new(&path).is_absolute()),
         Entry::Sep,
-        Entry::item(A_CLOSE, match windows.len() { 0 => "Close window".to_string(), 1 => "Close window".to_string(), n => format!("Close all {n} windows") }).icon(ic::CLOSE).enabled(!windows.is_empty()),
+        Entry::item(A_CLOSE, match windows.len() { 0 | 1 => "Close window".to_string(), n => format!("Close all {n} windows") }).icon(ic::CLOSE).enabled(!windows.is_empty()),
         Entry::item(A_END, "End task").icon(ic::STOP).danger().enabled(!pids.is_empty()),
     ];
     let at = POINT { x: panel.left, y: row };
     let n = crate::menu::show_beside(owner, entries, panel, row);
-    if n == 0 {
-        return false;
-    }
     match n {
+        0 => return None,
         A_OPEN => crate::tray::activate(name, exe, POINT { x: panel.left, y: panel.top }, false),
         A_APP_MENU => crate::tray::activate(name, exe, at, true),
         A_EXPLORER => crate::sys::reveal(&path),
@@ -1572,10 +1593,7 @@ pub fn tray_actions(owner: HWND, app: (String, String, TrayImg), panel: RECT, ro
             }
         }
         A_END => {
-            let me = std::process::id();
-            for pid in pids.into_iter().filter(|p| *p != me) {
-                crate::sysmon::stop(pid);
-            }
+            crate::sys::end_processes(&pids);
             // Its icon goes from the tray in a moment: look again then.
             crate::with_app_pub(|a| {
                 if let Some(m) = a.menubar.as_mut() {
@@ -1590,7 +1608,7 @@ pub fn tray_actions(owner: HWND, app: (String, String, TrayImg), panel: RECT, ro
         }
         _ => {}
     }
-    true
+    Some(matches!(n, A_OPEN | A_APP_MENU | A_EXPLORER))
 }
 
 /// Changes the menu bar's settings and applies them.
@@ -1834,7 +1852,7 @@ mod tests {
         reveal(&mut b, true, false);
         let art = crate::gfx::Image::new(2, 2, [40u8, 60, 200, 255].repeat(4));
         for (song, playing, file) in [(("Laijau Hai Timro Ghar ft. Oshin Karki", "Yabesh Thapa"), true, "bar-music.png"), (("A Much Longer Song Title That Will Not Fit In The Bar At All", "Some Artist"), false, "bar-music-long.png")] {
-            let v = View { app: "Brave".into(), notes: 0, bluetooth: None, music: Some((short_title(song.0), song.1.into(), playing, true)), privacy: (false, false), monitor: None, clock: clock_text(2), battery: None, volume: (40, false), net: (true, false), lang: None, tray: 0, look: [0; 9], notch: 0 };
+            let v = View { app: "Brave".into(), notes: 0, bluetooth: None, dark: false, music: Some((short_title(song.0), song.1.into(), playing, true)), privacy: (false, false), monitor: None, clock: clock_text(2), battery: None, volume: (40, false), net: (true, false), lang: None, tray: 0, look: [0; 9], notch: 0 };
             for _ in 0..20 {
                 b.reveal.step(1.0 / 60.0);
                 draw(&mut b, &v, &cfg, look, Some(&art));
@@ -1853,7 +1871,7 @@ mod tests {
             let mut wr = RECT::default();
             let _ = unsafe { GetWindowRect(b.hwnd, &mut wr) };
             if let Some(mut px) = crate::ocr::grab(wr.left + x, wr.top, w, h) {
-                px.chunks_exact_mut(4).for_each(|p| p[3] = 255);
+                px.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = 255);
                 let _ = std::fs::write(std::path::PathBuf::from(&dir).join(file), crate::sys::png_bytes(w as u32, h as u32, &px).unwrap());
             }
         }
@@ -1875,7 +1893,7 @@ mod tests {
         b.notch = true;
         b.reveal.snap(0.0);
         reveal(&mut b, true, false);
-        let v = View { app: "Character Map".into(), notes: 2, bluetooth: Some(true), music: None, privacy: (true, false), monitor: None, clock: clock_text(2), battery: Some((76, false)), volume: (40, false), net: (true, true), lang: Some("EN".into()), tray: 3, look: [0; 9], notch: 102 };
+        let v = View { app: "Character Map".into(), notes: 2, bluetooth: Some(true), dark: true, music: None, privacy: (true, false), monitor: None, clock: clock_text(2), battery: Some((76, false)), volume: (40, false), net: (true, true), lang: Some("EN".into()), tray: 3, look: [0; 9], notch: 102 };
         draw(&mut b, &v, &cfg, look, None);
         let kinds: Vec<Item> = b.hits.iter().map(|h| h.0).collect();
         assert_eq!(kinds, [Item::Start, Item::App, Item::Clock, Item::Notes, Item::Privacy, Item::Control, Item::Search, Item::Battery, Item::Network, Item::Volume, Item::Language, Item::Tray]);

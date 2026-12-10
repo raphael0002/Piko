@@ -107,6 +107,7 @@ pub enum Key {
     MbPrivacy,
     MbMonitor,
     MbTaskView,
+    MbTheme,
     TrayIcon,
     Floating,
     Ocr,
@@ -177,19 +178,11 @@ pub enum Key {
     DockBounceCount,
     DockBounceStyle,
     DockMotion,
-    DockPack,
-    DockProfile,
     DockWave,
     DockLift,
     DockMagSpeed,
     DockSpeed,
     DockBounceHeight,
-    /// Icon style gallery (Original, Clear, Mono, …).
-    DockStyle,
-    DockLookUndo,
-    DockIconsReset,
-    DockProfileNew,
-    DockProfileDelete,
     DockResetLook,
     DockResetMotion,
     /// Where the dock sits along its edge, and its distance from the edge.
@@ -234,12 +227,12 @@ pub enum SAct {
     Result(u16),
     /// The live notch preview (click: open / close it).
     Preview,
+    /// The pairing QR's dialog: outside it, on it (nothing), its Done button.
+    QrScrim,
+    QrCard,
+    QrDone,
     /// A pop-up button (opens its menu).
     Popup(Key),
-    /// Icon gallery card: (0 styles / 1 packs, index). The card after the last pack adds one.
-    Look(u8, u16),
-    /// Review list: imported image #n (opens its app menu).
-    Review(u16),
 }
 
 enum Row {
@@ -263,10 +256,6 @@ enum Row {
     Preview,
     /// macOS pop-up button: the current value; a click lists the choices.
     Popup(Key, &'static str),
-    /// Icon gallery: (0 styles / 1 packs, cards). Its own cards, like the preview.
-    Looks(u8, u16),
-    /// One imported image to check or give to an app.
-    ReviewItem(u16),
     /// About's header: the app icon, name, version and what Piko is.
     Brand,
 }
@@ -274,7 +263,7 @@ enum Row {
 impl Row {
     /// In a card (vs. headings, footers and the preview, which sit outside one).
     fn carded(&self) -> bool {
-        !matches!(self, Row::Head(_) | Row::Info(_) | Row::Preview | Row::Looks(..) | Row::Brand)
+        !matches!(self, Row::Head(_) | Row::Info(_) | Row::Preview | Row::Brand)
     }
 
     fn key(&self) -> Option<Key> {
@@ -282,8 +271,6 @@ impl Row {
             Row::Toggle(k, ..) | Row::Seg(k, ..) | Row::Slider(k, _) | Row::Step(k, ..) | Row::Button(k, ..) | Row::Search(k, ..) | Row::Text(k, ..) => Some(*k),
             Row::Module(i) => Some(Key::Page(*i)),
             Row::Popup(k, _) => Some(*k),
-            Row::Looks(0, _) => Some(Key::DockStyle),
-            Row::Looks(..) => Some(Key::DockPack),
             _ => None,
         }
     }
@@ -293,8 +280,6 @@ impl Row {
             Row::Toggle(_, t, _) | Row::Seg(_, t, _) | Row::Slider(_, t) | Row::Step(_, t, _) | Row::Button(_, t, ..) | Row::Search(_, t, _) | Row::Text(_, t, _) => Some(t),
             Row::Module(i) => MODULES.get(*i as usize).map(|m| m.label()),
             Row::Popup(_, t) => Some(t),
-            Row::Looks(0, _) => Some("Icon style"),
-            Row::Looks(..) => Some("Icon pack"),
             _ => None,
         }
     }
@@ -307,7 +292,7 @@ struct PageDef {
     icon: char,
 }
 
-const PAGES: [PageDef; 22] = [
+const PAGES: [PageDef; 21] = [
     PageDef { name: "Home", icon: ic::HOME },
     PageDef { name: "Appearance", icon: ic::BRUSH },
     PageDef { name: "Motion", icon: ic::BOLT },
@@ -327,7 +312,6 @@ const PAGES: [PageDef; 22] = [
     PageDef { name: "About", icon: ic::INFO },
     PageDef { name: "Dock", icon: ic::DOCK },
     PageDef { name: "Dock motion", icon: ic::GAUGE },
-    PageDef { name: "Dock icons & items", icon: ic::IMAGE },
     PageDef { name: "Hot corners", icon: ic::MONITOR },
     PageDef { name: "Menu bar", icon: ic::MENU_BAR },
 ];
@@ -351,14 +335,13 @@ pub const SEC_STARTUP: u8 = 15;
 pub const SEC_ABOUT: u8 = 16;
 pub const SEC_DOCK: u8 = 17;
 pub const SEC_DOCK_MOTION: u8 = 18;
-pub const SEC_DOCK_ICONS: u8 = 19;
-pub const SEC_CORNERS: u8 = 20;
-pub const SEC_MENUBAR: u8 = 21;
+pub const SEC_CORNERS: u8 = 19;
+pub const SEC_MENUBAR: u8 = 20;
 
 /// Sidebar groups, ordered by how often people visit them.
 const GROUPS: [(&str, &[u8]); 5] = [
     ("Your notch", &[SEC_APPEARANCE, SEC_MOTION, SEC_BEHAVIOUR, SEC_DISPLAYS]),
-    ("Desktop", &[SEC_DOCK, SEC_DOCK_MOTION, SEC_DOCK_ICONS, SEC_MENUBAR, SEC_CORNERS]),
+    ("Desktop", &[SEC_DOCK, SEC_DOCK_MOTION, SEC_MENUBAR, SEC_CORNERS]),
     ("Live activities", &[SEC_MUSIC, SEC_NOTIFY, SEC_INDICATORS, SEC_FOCUS, SEC_CALENDAR]),
     ("Tools", &[SEC_MODULES, SEC_PHONE, SEC_CLIPBOARD, SEC_ASK, SEC_WIDGETS]),
     ("System", &[SEC_STARTUP]),
@@ -478,6 +461,15 @@ fn apply_theme(hwnd: HWND, light: bool, backdrop: u8) -> bool {
     }
 }
 
+/// The theme changed: the window's frame and backdrop follow, and its content redraws.
+pub fn retheme(a: &mut App) {
+    let (light, backdrop) = (!a.theme_dark(), a.store.settings.settings_backdrop);
+    if let Some(s) = &mut a.settings_win {
+        s.backdrop_ok = apply_theme(s.hwnd, light, backdrop);
+        s.dirty = true;
+    }
+}
+
 pub struct SettingsWin {
     pub hwnd: HWND,
     gfx: Gfx,
@@ -518,23 +510,18 @@ pub struct SettingsWin {
     preview: Spring,
     /// A row to pulse (page, row index, since): where a search result landed.
     pulse: Option<(u8, usize, Instant)>,
+    /// The pairing QR dialog (with the notch off, Settings shows it): open, its code once the
+    /// Android link listens, when it opened (the code is asked for again for a few seconds) and
+    /// its fade.
+    qr_open: bool,
+    qr: Option<(usize, Vec<bool>)>,
+    qr_since: Instant,
+    qr_fade: Spring,
+    /// A button that just copied something, and when: it reads "Copied" for a moment (the
+    /// notch's confirmation isn't seen with the notch off).
+    copied: Option<(Key, Instant)>,
     /// A pop-up menu to run after the current message: (key, anchor x, y in DIPs).
     popup: Option<(Key, f32, f32)>,
-    /// Icon packs as the gallery shows them (None: read them again).
-    packs: Option<Vec<PackInfo>>,
-    /// The look changed: an Undo button until then.
-    undo_until: Option<Instant>,
-    /// The pack whose imported images are listed for review, and the list.
-    review: Option<(String, Vec<crate::dock::icons::Review>)>,
-    /// An import is running; the last import's outcome.
-    importing: bool,
-    import_msg: String,
-    /// Files are being dragged over the window.
-    drop_hover: bool,
-    /// A gallery / review menu to run after the current message, at (x, y) DIPs.
-    look_menu: Option<(SAct, f32, f32)>,
-    /// Open the icon-pack picker after the current message.
-    pick: bool,
     backdrop_ok: bool,
     last: Instant,
     /// One immediate redraw after a surface rebuild (no busy loop if the GPU stays away).
@@ -639,15 +626,12 @@ pub fn open() {
             drag: None,
             preview: Spring::new(0.0, 0.002),
             pulse: None,
+            qr_open: false,
+            qr: None,
+            qr_since: Instant::now(),
+            qr_fade: Spring::new(0.0, 0.002),
+            copied: None,
             popup: None,
-            packs: None,
-            undo_until: None,
-            review: None,
-            importing: false,
-            import_msg: String::new(),
-            drop_hover: false,
-            look_menu: None,
-            pick: false,
             backdrop_ok,
             last: Instant::now(),
             retried: false,
@@ -657,7 +641,6 @@ pub fn open() {
             let _ = DestroyWindow(hwnd);
             return;
         }
-        sys::register_drop_to(hwnd, WM_SET_DROP);
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetForegroundWindow(hwnd);
     }
@@ -685,8 +668,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     }
     let r = crate::with_app_pub(|a| handle(a, msg, wp, lp)).flatten();
     run_popup(hwnd);
-    run_look_menu(hwnd);
-    run_pick(hwnd);
     if let Some(r) = r {
         return r;
     }
@@ -735,17 +716,6 @@ fn popup_opts(a: &App, k: Key) -> (Vec<String>, usize) {
             (v, cur)
         }
         Key::DockMotion => (crate::dock::MOTIONS.iter().map(|m| m.to_string()).collect(), a.store.dock.motion.min(4) as usize),
-        Key::DockPack => {
-            let mut v = vec!["None".to_string()];
-            v.extend(crate::dock::icons::names());
-            let cur = v.iter().position(|n| *n == a.store.dock.icon_pack).filter(|_| !a.store.dock.icon_pack.is_empty()).unwrap_or(0);
-            (v, cur)
-        }
-        Key::DockProfile => {
-            let v = a.store.dock.profile_names();
-            let cur = v.iter().position(|n| *n == a.store.dock.profile).unwrap_or(0);
-            (v, cur)
-        }
         Key::Corner(i) => (crate::corners::ACTIONS.iter().map(|n| n.to_string()).collect(), a.store.corners.actions[(i as usize).min(3)] as usize),
         Key::Slot0 | Key::Slot1 => {
             let cur = a.store.widgets.slots[(k == Key::Slot1) as usize];
@@ -766,14 +736,6 @@ fn popup_set(a: &mut App, k: Key, i: usize) {
             }
         }
         Key::DockMotion => a.store.dock.set_motion(i as u8),
-        Key::DockPack => {
-            a.store.dock.icon_pack = if i == 0 { String::new() } else { crate::dock::icons::names().get(i - 1).cloned().unwrap_or_default() };
-        }
-        Key::DockProfile => {
-            if let Some(n) = a.store.dock.profile_names().get(i) {
-                a.store.dock.switch_profile(n);
-            }
-        }
         Key::Slot0 | Key::Slot1 => {
             if let Some(w) = WIDGETS.get(i) {
                 a.store.widgets.slots[(k == Key::Slot1) as usize] = *w;
@@ -922,7 +884,7 @@ fn rows(a: &App, page: u8) -> Vec<Row> {
                 return v;
             }
             if crate::dock::safe() {
-                v.push(Info("Safe mode: Piko restarted after repeated crashes, so the dock uses the Apple theme with no icon pack or previews until Piko next starts.".into()));
+                v.push(Info("Safe mode: Piko restarted after repeated crashes, so the dock uses the Apple theme with no previews until Piko next starts.".into()));
             }
             v.push(Slider(Key::DockTile, "Dock size"));
             v.push(Slider(Key::DockIcon, "Icon size"));
@@ -973,6 +935,7 @@ fn rows(a: &App, page: u8) -> Vec<Row> {
             v.push(Toggle(Key::DockHotkey, "Keyboard shortcuts", "Ctrl + Alt + D shows or hides, + Shift moves focus to the dock"));
             v.push(Info("The Windows taskbar is off while the dock is on, and comes back when you turn the dock off.".into()));
             v.push(Button(Key::DockResetLook, "This page", "Theme, size and behaviour back to how they started", "Reset"));
+            v.push(Button(Key::DockReset, "Dock items", "Start again from the taskbar's pinned apps", "Reset"));
             v.push(Info("Drag icons to rearrange them, or off the dock to remove them. Drop apps, files and folders on the dock to add them. Scroll down on an app to minimize it, Ctrl + scroll to resize the dock. Right-click for more.".into()));
             v
         }
@@ -1017,40 +980,6 @@ fn rows(a: &App, page: u8) -> Vec<Row> {
             v.push(Info("With Windows' animation effects off, the dock fades instead of sliding and never bounces.".into()));
             v
         }
-        SEC_DOCK_ICONS => {
-            let d = &a.store.dock;
-            if !d.on {
-                return vec![Head("Dock icons & items"), Toggle(Key::DockOn, "Show the dock", "App icons along the edge of the screen")];
-            }
-            let sw = a.settings_win.as_ref();
-            let packs = sw.and_then(|s| s.packs.as_ref()).map_or(0, |p| p.len());
-            let mut v = vec![Head("Icon style"), Looks(0, crate::dock::icons::STYLES.len() as u16), Head("Icon pack"), Looks(1, packs as u16 + 2)];
-            if sw.is_some_and(|s| s.undo_until.is_some()) {
-                v.push(Button(Key::DockLookUndo, "Look changed", "Ctrl + Z also undoes it", "Undo"));
-            }
-            let msg = sw.map(|s| s.import_msg.clone()).unwrap_or_default();
-            v.push(Info(if msg.is_empty() { "Drop a zip of icons (or a folder, or images) on Add icons. Piko matches them to your apps, light and dark; no renaming. Right-click a pack to review, open or delete it.".into() } else { msg }));
-            if let Some((pack, items)) = sw.and_then(|s| s.review.as_ref()).filter(|r| !r.1.is_empty()) {
-                v.push(Head("Review imported icons"));
-                v.extend((0..items.len().min(200)).map(|i| ReviewItem(i as u16)));
-                let man = crate::dock::icons::root_dir().map(|r| crate::dock::icons::manifest(&r.join(pack))).unwrap_or_default();
-                let by = [man.author.map(|x| format!("by {x}")), man.license.map(|x| format!("licence: {x}"))].into_iter().flatten().collect::<Vec<_>>().join(" · ");
-                v.push(Info(format!("{pack}{}{by}. Click an icon to give it to another app, or to stop using it.", if by.is_empty() { "" } else { " · " })));
-            }
-            if !d.icons.is_empty() {
-                v.push(Button(Key::DockIconsReset, "Custom icons", "Right-click an icon ▸ Custom icon… to change one", "Reset all"));
-            }
-            v.push(Head("Profiles"));
-            v.push(Popup(Key::DockProfile, "Profile"));
-            v.push(Button(Key::DockProfileNew, "New profile", "A copy of this one, to change separately", "Add"));
-            if d.profile_names().len() > 1 {
-                v.push(Button(Key::DockProfileDelete, "Delete this profile", "Its items are removed; the others stay", "Delete"));
-            }
-            v.push(Head("Items"));
-            v.push(Button(Key::DockReset, "Dock items", "Start again from the taskbar's pinned apps", "Reset"));
-            v.push(Info("Right-click an app ▸ Add to new group to keep several apps behind one icon. Calendar and Clock show today's date and the time.".into()));
-            v
-        }
         SEC_MENUBAR => {
             let m = &a.store.menubar;
             let mut v = vec![Head("Menu bar"), Toggle(Key::MbOn, "Menu bar", "The app in front, the clock and your status icons along the top")];
@@ -1064,7 +993,8 @@ fn rows(a: &App, page: u8) -> Vec<Row> {
             }
             v.push(Head("On the bar"));
             v.push(Seg(Key::MbClock, "Clock", ""));
-            v.push(Toggle(Key::MbControl, "Control Center", "Wi-Fi, Bluetooth, volume and more"));
+            v.push(Toggle(Key::MbControl, "Control Center", "Wi-Fi, Bluetooth, volume, power saver and more"));
+            v.push(Toggle(Key::MbTheme, "Light and dark mode", "A sun or moon that switches apps and Windows with one click"));
             if a.battery.0 {
                 v.push(Toggle(Key::MbBattery, "Battery", ""));
                 if m.battery {
@@ -1134,16 +1064,17 @@ fn rows(a: &App, page: u8) -> Vec<Row> {
                 v.push(Button(Key::Install, "Install Piko", "Adds it to the Start menu and Settings → Apps. Your data stays", "Install"));
             }
             v.push(Head("Legal"));
-            v.push(Button(Key::Licences, "Open-source licences", "Piko's MIT licence and the notices of the code it includes", "View"));
+            v.push(Button(Key::Licences, "Open-source licences", "Piko's MIT licence and the notices of the open-source code built into it", "View"));
             v
         }
     }
 }
 
-/// Piko's licence and the notices of the code it includes. They ship inside the exe (every copy
-/// carries them, updates included), written out next to its data and opened in the text viewer.
+/// Piko's licence and the notices of the open-source code built into it (release builds; see
+/// build.rs). They ship inside the exe, so every copy carries them, updates included; written out
+/// next to Piko's data and opened in the text viewer.
 fn show_licences() {
-    const TEXT: &str = concat!(include_str!("../LICENSE"), "\n\n", include_str!("../THIRD_PARTY_NOTICES.md"), "\n\n", include_str!("../THIRD_PARTY_LICENSES.md"));
+    const TEXT: &str = concat!(include_str!("../LICENSE"), "\n\n", include_str!(concat!(env!("OUT_DIR"), "/notices.txt")));
     let Some(path) = crate::store::data_dir().map(|d| d.join("Licences.txt")) else { return };
     if std::fs::write(&path, TEXT).is_ok() {
         crate::sys::open_path(&path.to_string_lossy());
@@ -1199,6 +1130,7 @@ fn phone_rows(a: &App) -> Vec<Row> {
 fn disabled(a: &App, k: Key) -> Option<&'static str> {
     let s = &a.store.settings;
     match k {
+        Key::PreviewCompanion | Key::PreviewCharging | Key::PreviewPeeks | Key::PreviewLyrics if !s.notch => Some("Previews play in the notch: turn on Show the notch (Appearance)"),
         Key::LyricsCompact | Key::PreviewLyrics if !s.lyrics => Some("Turn on Synced lyrics to use this"),
         Key::QsVisible if !s.qs_enabled => Some("Turn on Quick Share to use this"),
         Key::QsPublic if !s.qs_enabled || !s.qs_visible => Some("Make this PC visible to use this"),
@@ -1275,9 +1207,6 @@ fn keywords(k: Key) -> &'static str {
         Key::DockSpeed | Key::DockMagSpeed => "speed animation fast slow",
         Key::DockWave => "wave width radius magnification",
         Key::DockLift => "lift raise magnification",
-        Key::DockPack | Key::DockIconsReset => "icon pack icons custom image import zip macos theme gallery",
-        Key::DockStyle | Key::DockLookUndo => "icon style clear glass mono tinted graphite pastel look",
-        Key::DockProfile | Key::DockProfileNew | Key::DockProfileDelete => "profile work personal items set switch",
         Key::DockAlong => "position offset move left right top bottom centre center start end slide",
         Key::DockIcon => "icon size big small large tiny scale",
         Key::DockSpacing => "space spacing gap between icons apart padding tight loose",
@@ -1287,6 +1216,7 @@ fn keywords(k: Key) -> &'static str {
         Key::MbOn | Key::MbHide | Key::MbDisplays => "menu bar top bar status mac macos auto hide appearance glass",
         Key::NotchOn => "notch show hide turn off on disable enable island",
         Key::MbClock | Key::MbTray | Key::MbNotes | Key::MbBluetooth | Key::MbMusic | Key::MbPrivacy | Key::MbMonitor | Key::MbTaskView | Key::MbControl | Key::MbBattery | Key::MbBatteryPct | Key::MbLanguage | Key::MbSearch => "menu bar clock date time battery percentage control center language keyboard search status",
+        Key::MbTheme => "menu bar dark light mode theme appearance night",
         Key::Corner(_) | Key::CornerDelay => "hot corners corner screen edge task view desktop lock start trigger",
         _ => "",
     }
@@ -1356,6 +1286,7 @@ fn flag(a: &mut App, k: Key) -> Option<&mut bool> {
         Key::DockDownloads => &mut s.dock.show_downloads,
         Key::MbOn => &mut s.menubar.on,
         Key::MbControl => &mut s.menubar.control,
+        Key::MbTheme => &mut s.menubar.theme,
         Key::MbBattery => &mut s.menubar.battery,
         Key::MbBatteryPct => &mut s.menubar.battery_pct,
         Key::MbLanguage => &mut s.menubar.language,
@@ -1631,7 +1562,7 @@ fn value(a: &App, k: Key) -> String {
             if s.settings.display == 0 || n < 2 { "Main display".into() } else { format!("Display {}", s.settings.display + 1) }
         }
         // Pop-ups show their current choice.
-        Key::DockTheme | Key::DockMotion | Key::DockPack | Key::DockProfile | Key::DockDisplay | Key::Corner(_) => {
+        Key::DockTheme | Key::DockMotion | Key::DockDisplay | Key::Corner(_) => {
             let (opts, cur) = popup_opts(a, k);
             opts.get(cur).cloned().unwrap_or_default()
         }
@@ -1892,13 +1823,16 @@ fn act(a: &mut App, p: SAct) {
             a.apply_settings();
         }
         SAct::Seg(k, i) => {
+            // Light or dark: Piko's windows cross-fade to it together.
+            let fade = if k == Key::Appearance && a.anim_ok { crate::quick::freeze_screen() } else { None };
             seg_set(a, k, i);
             a.apply_settings();
-            let (light, backdrop) = (!a.theme_dark(), a.store.settings.settings_backdrop);
+            if matches!(k, Key::Appearance | Key::Backdrop) {
+                retheme(a);
+                crate::dock::touch(a);
+            }
+            drop(fade);
             if let Some(s) = &mut a.settings_win {
-                if matches!(k, Key::Appearance | Key::Backdrop) {
-                    s.backdrop_ok = apply_theme(s.hwnd, light, backdrop);
-                }
                 if k == Key::Motion {
                     // Show the new feel right away: the preview opens (or closes) with it.
                     let open = s.preview.target < 0.5;
@@ -1952,14 +1886,31 @@ fn act(a: &mut App, p: SAct) {
         SAct::Button(Key::PreviewCharging) => a.preview_charging(),
         SAct::Button(Key::PreviewPeeks) => a.preview_peeks(),
         SAct::Button(Key::ShareReset) => a.reset_pairing(),
-        SAct::Button(Key::ShareShortcuts) => a.copy_shortcut_setup(),
+        SAct::Button(k @ (Key::ShareShortcuts | Key::SmbCopy)) => {
+            if k == Key::SmbCopy {
+                a.copy_smb_password();
+            } else {
+                a.copy_shortcut_setup();
+            }
+            if let Some(s) = &mut a.settings_win {
+                s.copied = Some((k, Instant::now()));
+            }
+        }
         SAct::Button(Key::SmbSetup) => a.smb_setup(),
         SAct::Button(Key::QsSendTo) => {
             crate::sys::toggle_send_to();
         }
-        SAct::Button(Key::SmbCopy) => a.copy_smb_password(),
         SAct::Button(Key::SmbRemove) => crate::smb::remove(),
-        SAct::Button(Key::KdePairQr) => a.open_pair(),
+        SAct::Button(Key::KdePairQr) if a.store.settings.notch => a.open_pair(),
+        SAct::Button(Key::KdePairQr) => {
+            let code = a.pair_code();
+            if let Some(s) = &mut a.settings_win {
+                (s.qr_open, s.qr, s.qr_since) = (true, code, Instant::now());
+                s.qr_fade.to(1.0, anim::spring(0.28, 0.05));
+            }
+        }
+        SAct::QrScrim | SAct::QrDone => close_qr(a),
+        SAct::QrCard => {}
         SAct::Button(Key::KdeAlwaysOn) => crate::kdeconnect::grant_always_on(),
         SAct::Button(Key::KdeForget) => {
             crate::kdeconnect::unpair_all();
@@ -1981,26 +1932,6 @@ fn act(a: &mut App, p: SAct) {
                 crate::dock::theme::open_folder();
                 a.apply_settings();
             }
-        }
-        SAct::Button(Key::DockLookUndo) => undo_look(a),
-        SAct::Look(kind, i) => pick_look(a, kind, i),
-        SAct::Review(i) => {
-            let at = a.settings_win.as_ref().map(|s| s.mouse).unwrap_or_default();
-            if let Some(s) = &mut a.settings_win {
-                s.look_menu = Some((SAct::Review(i), at.0, at.1));
-            }
-        }
-        SAct::Button(Key::DockIconsReset) => {
-            a.store.dock.icons.clear();
-            a.apply_settings();
-        }
-        SAct::Button(Key::DockProfileNew) => {
-            a.store.dock.new_profile();
-            a.apply_settings();
-        }
-        SAct::Button(Key::DockProfileDelete) => {
-            a.store.dock.delete_profile();
-            a.apply_settings();
         }
         SAct::Button(Key::DockResetLook) => {
             let d = crate::store::DockCfg::default();
@@ -2034,6 +1965,19 @@ fn act(a: &mut App, p: SAct) {
     }
 }
 
+fn close_qr(a: &mut App) {
+    if let Some(s) = &mut a.settings_win {
+        s.qr_open = false;
+        s.qr_fade.to(0.0, anim::spring(0.2, 0.0));
+        s.dirty = true;
+    }
+}
+
+/// The code isn't there yet (the Android link was just turned on): asked for again, briefly.
+fn qr_waiting(s: &SettingsWin) -> bool {
+    s.qr_open && s.qr.is_none() && s.qr_since.elapsed().as_secs_f32() < 4.0
+}
+
 fn p_disabled(a: &App, p: SAct) -> bool {
     match p {
         SAct::Toggle(k) | SAct::Seg(k, _) | SAct::Slide(k) | SAct::Button(k) | SAct::Step(k, _) => disabled(a, k).is_some(),
@@ -2061,13 +2005,20 @@ fn dock_key(k: Key) -> bool {
     matches!(
         k,
         Key::DockOn | Key::DockEdge | Key::DockDisplay | Key::DockMode | Key::DockTheme | Key::DockTile | Key::DockMagnify | Key::DockMax | Key::Appearance | Key::Solid | Key::DockDots | Key::DockLabels | Key::DockBadges | Key::DockOnlyRunning | Key::DockDimMin | Key::DockAutohide | Key::DockReveal | Key::DockHideFs | Key::DockBounceLaunch | Key::DockFront | Key::DockHotkey | Key::DockReset | Key::DockThemeCopy
-            | Key::DockPreviews | Key::DockBounceAttn | Key::DockHideStyle | Key::DockMiddle | Key::DockMagStyle | Key::DockSmoothing | Key::DockBounceCount | Key::DockBounceStyle | Key::DockMotion | Key::DockPack | Key::DockProfile | Key::DockWave | Key::DockLift | Key::DockMagSpeed | Key::DockSpeed | Key::DockBounceHeight | Key::DockIconsReset | Key::DockProfileNew | Key::DockProfileDelete | Key::DockResetLook | Key::DockResetMotion | Key::DockAlong | Key::DockGap | Key::DockSpacing | Key::DockIcon | Key::DockGenie | Key::DockGenieSpeed | Key::DockMagKey | Key::DockMinEffect | Key::DockRecents | Key::DockRecentCount | Key::DockShowMin | Key::DockPerDisplay | Key::DockOtherDesktops | Key::DockDownloads | Key::DockDisplaySize(_)
+            | Key::DockPreviews | Key::DockBounceAttn | Key::DockHideStyle | Key::DockMiddle | Key::DockMagStyle | Key::DockSmoothing | Key::DockBounceCount | Key::DockBounceStyle | Key::DockMotion | Key::DockWave | Key::DockLift | Key::DockMagSpeed | Key::DockSpeed | Key::DockBounceHeight | Key::DockResetLook | Key::DockResetMotion | Key::DockAlong | Key::DockGap | Key::DockSpacing | Key::DockIcon | Key::DockGenie | Key::DockGenieSpeed | Key::DockMagKey | Key::DockMinEffect | Key::DockRecents | Key::DockRecentCount | Key::DockShowMin | Key::DockPerDisplay | Key::DockOtherDesktops | Key::DockDownloads | Key::DockDisplaySize(_)
     )
 }
 
 // ---------------- input ----------------
 
 fn handle(a: &mut App, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+    // The QR dialog is modal: the page under it doesn't scroll or take keys; Esc closes it.
+    if a.settings_win.as_ref().is_some_and(|s| s.qr_open) && matches!(msg, WM_MOUSEWHEEL | WM_CHAR | WM_KEYDOWN) {
+        if msg == WM_CHAR && wp.0 == 0x1b || msg == WM_KEYDOWN && wp.0 == VK_RETURN.0 as usize {
+            close_qr(a);
+        }
+        return Some(LRESULT(0));
+    }
     if msg == WM_MOUSEWHEEL {
         let s = a.settings_win.as_mut()?;
         let notches = (wp.0 >> 16) as u16 as i16 as f32 / 120.0;
@@ -2115,6 +2066,7 @@ fn handle(a: &mut App, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         WM_SETCURSOR if (lp.0 & 0xffff) as u32 == HTCLIENT => {
             let cur = match s.hot {
                 Some(SAct::Field(_) | SAct::Query) => IDC_IBEAM,
+                Some(SAct::QrScrim | SAct::QrCard) => IDC_ARROW,
                 Some(_) => IDC_HAND,
                 None => IDC_ARROW,
             };
@@ -2174,28 +2126,6 @@ fn handle(a: &mut App, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             s.dirty = true;
             if let Some(p) = p.filter(|p| Some(*p) == now) {
                 act(a, p);
-            }
-        }
-        WM_RBUTTONUP => {
-            if let Some(act @ SAct::Look(1, i)) = hit(s, x, y) {
-                if i >= 1 && (i as usize) <= s.packs.as_ref().map_or(0, |p| p.len()) {
-                    s.look_menu = Some((act, x, y));
-                }
-            }
-        }
-        WM_SET_DROP => {
-            let (files, _, _) = *unsafe { sys::take::<(Vec<String>, i32, i32)>(lp) };
-            s.drop_hover = false;
-            s.dirty = true;
-            if s.page == SEC_DOCK_ICONS && a.store.dock.on {
-                start_import(a, files.into_iter().map(std::path::PathBuf::from).collect());
-            }
-        }
-        WM_SET_DROP_HOVER => {
-            let on = wp.0 == 1 && s.page == SEC_DOCK_ICONS;
-            if on != s.drop_hover {
-                s.drop_hover = on;
-                s.dirty = true;
             }
         }
         WM_CHAR => {
@@ -2265,10 +2195,6 @@ fn handle(a: &mut App, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         WM_KEYDOWN => {
             let vk = VIRTUAL_KEY(wp.0 as u16);
             let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
-            if ctrl && vk == VK_Z && s.edit.is_none() && s.query.is_empty() && s.page == SEC_DOCK_ICONS {
-                undo_look(a);
-                return Some(LRESULT(0));
-            }
             if ctrl && matches!(vk, VK_F | VK_E) {
                 commit_edit(a);
                 if let Some(s) = &mut a.settings_win {
@@ -2354,8 +2280,9 @@ pub fn needs_frame(a: &App) -> bool {
             || [&s.pfade, &s.side_sel, &s.side_scroll, &s.scroll, &s.preview].iter().any(|sp| !sp.settled())
             || s.hover.values().chain(s.knobs.values()).chain(s.segs.values()).any(|h| !h.settled())
             || s.pulse.is_some_and(|p| p.2.elapsed().as_secs_f32() < 1.6)
-            || s.undo_until.is_some_and(|t| Instant::now() >= t)
-            || (s.packs.is_none() && s.page == SEC_DOCK_ICONS)
+            || !s.qr_fade.settled()
+            || qr_waiting(s)
+            || s.copied.is_some_and(|c| c.1.elapsed().as_secs_f32() < 1.7)
     })
 }
 
@@ -2363,21 +2290,19 @@ pub fn frame(a: &mut App, _dt: f32) {
     if !needs_frame(a) {
         return;
     }
+    // The pairing code, once the Android link (just turned on) listens: asked for 4 times a second.
+    if a.settings_win.as_ref().is_some_and(|s| qr_waiting(s) && s.qr_since.elapsed().as_millis() % 250 < 20) {
+        let code = crate::kdeconnect::pair_link().as_deref().and_then(crate::app::qr_modules);
+        if let Some(s) = a.settings_win.as_mut().filter(|_| code.is_some()) {
+            s.qr = code;
+        }
+    }
     // Knob and segment targets follow the stored values (also when changed elsewhere).
     let keys: Vec<Key> = a.settings_win.as_ref().map(|s| s.knobs.keys().copied().collect()).unwrap_or_default();
     let vals: Vec<(Key, bool)> = keys.into_iter().map(|k| (k, is_on(a, k))).collect();
     let skeys: Vec<Key> = a.settings_win.as_ref().map(|s| s.segs.keys().copied().collect()).unwrap_or_default();
     let svals: Vec<(Key, usize)> = skeys.into_iter().map(|k| (k, seg_get(a, k))).collect();
-    if a.settings_win.as_ref().is_some_and(|s| s.packs.is_none() && s.page == SEC_DOCK_ICONS) {
-        let packs = read_packs();
-        if let Some(s) = a.settings_win.as_mut() {
-            s.packs = Some(packs);
-        }
-    }
     let Some(s) = a.settings_win.as_mut() else { return };
-    if s.undo_until.is_some_and(|t| Instant::now() >= t) {
-        s.undo_until = None;
-    }
     // The real client size and DPI, every frame: a WM_SIZE that arrived while the app was busy
     // (and fell through to DefWindowProc) must not leave the layout for the old size.
     unsafe {
@@ -2414,7 +2339,7 @@ pub fn frame(a: &mut App, _dt: f32) {
     for sp in s.hover.values_mut().chain(s.knobs.values_mut()).chain(s.segs.values_mut()) {
         sp.step(dt);
     }
-    for sp in [&mut s.pfade, &mut s.side_sel, &mut s.side_scroll, &mut s.scroll, &mut s.preview] {
+    for sp in [&mut s.pfade, &mut s.side_sel, &mut s.side_scroll, &mut s.scroll, &mut s.preview, &mut s.qr_fade] {
         sp.step(dt);
     }
     if s.pulse.is_some_and(|p| p.2.elapsed().as_secs_f32() > 1.6) {
@@ -2450,8 +2375,6 @@ pub fn frame(a: &mut App, _dt: f32) {
         }
         s.retried = false;
         s.hits = hits;
-        let want: Vec<(u64, String)> = out.want.into_iter().filter(|(k, _)| a.icon_req.insert(*k)).collect();
-        crate::sys::spawn_icons(want, crate::dock::icon_px() as i32);
         let Some(s) = a.settings_win.as_mut() else { return };
         s.content_h = out.content_h;
         for (k, on) in out.toggles {
@@ -2465,324 +2388,6 @@ pub fn frame(a: &mut App, _dt: f32) {
             s.sel = s.sel.min(out.results - 1);
         }
     }
-}
-
-// ---------------- icon looks ----------------
-
-/// The window's drop target: dropped files (Box<(Vec<String>, x, y)>), and drag hover (wp 1 / 0).
-const WM_SET_DROP: u32 = WM_APP + 46;
-const WM_SET_DROP_HOVER: u32 = WM_SET_DROP + 1;
-/// Gallery cards: narrowest width, height, gap.
-const LOOK_W: f32 = 150.0;
-const LOOK_H: f32 = 136.0;
-const LOOK_GAP: f32 = 12.0;
-const STYLE_NOTES: [&str; 5] = ["As drawn", "Frosted glass", "One accent tint", "Muted grey", "Soft colours"];
-
-struct PackInfo {
-    name: String,
-    pack: crate::dock::icons::Pack,
-    /// Imported images still to check.
-    review: usize,
-}
-
-fn read_packs() -> Vec<PackInfo> {
-    let root = crate::dock::icons::root_dir();
-    crate::dock::icons::names()
-        .into_iter()
-        .filter_map(|name| {
-            let pack = crate::dock::icons::load(&name)?;
-            let review = root.as_ref().map_or(0, |r| crate::dock::import::review(r, &name).len());
-            Some(PackInfo { name, pack, review })
-        })
-        .collect()
-}
-
-/// Columns and card width for a content column `cw` wide.
-fn look_grid(cw: f32) -> (usize, f32) {
-    let cols = ((cw + LOOK_GAP) / (LOOK_W + LOOK_GAP)).floor().max(1.0) as usize;
-    (cols, (cw - (cols - 1) as f32 * LOOK_GAP) / cols as f32)
-}
-
-/// One gallery card: the first six dock apps drawn in that look, its name, coverage, and a check
-/// on the one in use. The card after the last pack is the drop zone.
-#[allow(clippy::too_many_arguments)]
-fn look_card(a: &App, s: &SettingsWin, g: &Gfx, p: &Pal, (kind, i): (u8, u16), r: [f32; 4], h: f32, pressed: bool, want: &mut Vec<(u64, String)>) {
-    use crate::dock::{icons, Slot, SlotKind};
-    let cfg = &a.store.dock;
-    let packs = s.packs.as_deref().unwrap_or(&[]);
-    let k = if pressed { 0.97 } else { 1.0 };
-    let (x, y, w, hh) = (r[0] + r[2] * (1.0 - k) / 2.0, r[1] + r[3] * (1.0 - k) / 2.0, r[2] * k, r[3] * k);
-    if kind == 1 && i as usize == packs.len() + 1 {
-        let hot = h.max(if s.drop_hover { 1.0 } else { 0.0 });
-        g.fill_rrect(x, y, w, hh, 12.0, mix(p.card, p.ctl_sel, 0.25 + 0.5 * hot));
-        g.stroke_rrect(x + 0.5, y + 0.5, w - 1.0, hh - 1.0, 11.5, 1.0 + hot, mix(p.card_line, p.accent, hot));
-        let (t, sub) = if s.importing {
-            ("Importing…", "Matching icons to your apps")
-        } else if s.drop_hover {
-            ("Drop to import", "A zip, a folder or images")
-        } else {
-            ("Add icons", "Drop a zip here, or click")
-        };
-        g.icon(if s.importing { ic::DOWNLOAD } else { ic::ADD }, x + w / 2.0, y + 50.0, 20.0, mix(p.sub, p.accent, hot));
-        g.text(t, x + 8.0, y + 78.0, w - 16.0, 20.0, 13.5, SEMIBOLD, Align::Center, p.text);
-        g.text(sub, x + 8.0, y + 98.0, w - 16.0, 18.0, 11.5, REGULAR, Align::Center, p.sub);
-        return;
-    }
-    let slots: Vec<&Slot> = a.dock.as_ref().and_then(|ds| ds.wins.first()).map(|d| d.slots.iter().filter(|s| s.kind == SlotKind::App && !s.leaving && s.app.is_some()).collect()).unwrap_or_default();
-    let dark = crate::quick::dark_mode();
-    let cur_pack = packs.iter().find(|pi| pi.name == cfg.icon_pack);
-    let (name, sub, chosen, pack, style): (&str, String, bool, Option<&PackInfo>, u8) = match (kind, i) {
-        (0, _) => (icons::STYLES[i as usize], STYLE_NOTES[i as usize].to_string(), cfg.icon_style == i as u8, cur_pack, i as u8),
-        (_, 0) => ("Windows icons", "The apps' own icons".into(), cur_pack.is_none(), None, cfg.icon_style),
-        _ => {
-            let pi = &packs[i as usize - 1];
-            let n = slots.iter().filter(|sl| pi.pack.find(sl.app.as_deref().unwrap_or(""), &sl.name, dark).is_some()).count();
-            let mut sub = if slots.is_empty() { "Icon pack".to_string() } else { format!("{n} of {} apps", slots.len()) };
-            if pi.review > 0 {
-                sub.push_str(&format!(" · {} to review", pi.review));
-            }
-            (pi.name.as_str(), sub, cur_pack.is_some_and(|c| c.name == pi.name), Some(pi), cfg.icon_style)
-        }
-    };
-    g.fill_rrect(x, y, w, hh, 12.0, mix(p.card, p.ctl_sel, 0.4 * h));
-    g.stroke_rrect(x + 0.5, y + 0.5, w - 1.0, hh - 1.0, 11.5, if chosen { 2.0 } else { 1.0 }, if chosen { p.accent } else { p.card_line });
-    // A plate like the dock's, with up to six apps in a 3 × 2 grid.
-    let (px, py, pw, ph) = (x + 8.0, y + 8.0, w - 16.0, 78.0);
-    g.fill_rrect(px, py, pw, ph, 9.0, if p.light { hex(0xDDE2EA, 1.0) } else { hex(0x1C2029, 1.0) });
-    let (sz, gap) = (28.0, 10.0);
-    let (gx, gy) = (px + (pw - 3.0 * sz - 2.0 * gap) / 2.0, py + (ph - 2.0 * sz - gap) / 2.0);
-    if slots.is_empty() {
-        g.text("No apps on the dock", px, py, pw, ph, 11.5, REGULAR, Align::Center, p.faint);
-    }
-    for (j, sl) in slots.iter().take(6).enumerate() {
-        let q = [gx + (j % 3) as f32 * (sz + gap), gy + (j / 3) as f32 * (sz + gap), sz, sz];
-        let (src, custom) = if kind == 0 {
-            (sl.icon_src().to_string(), !sl.art.is_empty())
-        } else {
-            match pack.and_then(|pi| pi.pack.find(sl.app.as_deref().unwrap_or(""), &sl.name, dark)) {
-                Some(f) => (f.to_string_lossy().to_string(), true),
-                None => (sl.icon.clone(), false),
-            }
-        };
-        if src.is_empty() {
-            continue;
-        }
-        let key = crate::dock::icon_key(&src);
-        match a.thumbs.get(&key) {
-            Some(img) => crate::ui::dock::art(g, img, key, custom, style, q, 1.0),
-            None => {
-                g.fill_rrect(q[0], q[1], sz, sz, 7.0, hex(0xFFFFFF, 0.14));
-                want.push((key, src));
-            }
-        }
-    }
-    if chosen {
-        g.circle(px + pw - 12.0, py + 12.0, 9.0, p.accent);
-        g.icon(ic::CHECK, px + pw - 12.0, py + 12.0, 9.0, WHITE);
-    }
-    g.text(name, x + 12.0, y + 92.0, w - 24.0, 20.0, 13.5, SEMIBOLD, Align::Left, p.text);
-    g.text(&sub, x + 12.0, y + 111.0, w - 24.0, 18.0, 11.5, REGULAR, Align::Left, p.sub);
-}
-
-/// A gallery card was clicked: use that style or pack (or, for the drop zone, pick files).
-fn pick_look(a: &mut App, kind: u8, i: u16) {
-    let packs: Vec<String> = a.settings_win.as_ref().and_then(|s| s.packs.as_ref()).map(|p| p.iter().map(|pi| pi.name.clone()).collect()).unwrap_or_default();
-    let (pack, style) = match (kind, i as usize) {
-        (0, st) => (a.store.dock.icon_pack.clone(), st as u8),
-        (_, 0) => (String::new(), a.store.dock.icon_style),
-        (_, n) if n <= packs.len() => (packs[n - 1].clone(), a.store.dock.icon_style),
-        _ => {
-            if let Some(s) = &mut a.settings_win {
-                s.pick = !s.importing;
-            }
-            return;
-        }
-    };
-    if a.store.dock.apply_look(&pack, style) {
-        look_changed(a);
-    }
-}
-
-fn undo_look(a: &mut App) {
-    if a.store.dock.undo_look() {
-        look_changed(a);
-    }
-}
-
-/// Save, redraw the dock in the new look, and offer Undo for 10 s while there's one to undo.
-fn look_changed(a: &mut App) {
-    a.store.save();
-    crate::dock::relook(a);
-    let more = !a.store.dock.look_undo.is_empty();
-    if let Some(s) = &mut a.settings_win {
-        s.undo_until = more.then(|| Instant::now() + std::time::Duration::from_secs(10));
-        s.dirty = true;
-    }
-}
-
-fn start_import(a: &mut App, paths: Vec<std::path::PathBuf>) {
-    if paths.is_empty() || a.settings_win.as_ref().is_none_or(|s| s.importing) {
-        return;
-    }
-    crate::dock::import::spawn(paths, crate::dock::app_refs(a));
-    if let Some(s) = &mut a.settings_win {
-        s.importing = true;
-        s.import_msg = "Importing icons…".into();
-        s.dirty = true;
-    }
-}
-
-fn load_review(pack: &str) -> Option<(String, Vec<crate::dock::icons::Review>)> {
-    let root = crate::dock::icons::root_dir()?;
-    Some((pack.to_string(), crate::dock::import::review(&root, pack)))
-}
-
-/// An import finished (`sys::WM_APP_ICONPACK`): use the new pack, and list what to check.
-pub fn import_done(a: &mut App, r: Result<crate::dock::import::Report, String>) {
-    let msg = match &r {
-        Ok(rep) => {
-            let mut m = format!("Imported “{}”: {} icon{} matched to your apps", rep.pack, rep.auto + rep.check, if rep.auto + rep.check == 1 { "" } else { "s" });
-            if rep.check > 0 {
-                m.push_str(&format!(", {} to check", rep.check));
-            }
-            if rep.unmatched > 0 {
-                m.push_str(&format!(", {} not matched (kept for review)", rep.unmatched));
-            }
-            m + ". Undo goes back to the previous look."
-        }
-        Err(e) => format!("Couldn't import those icons. {e}"),
-    };
-    if let Ok(rep) = &r {
-        if a.store.dock.apply_look(&rep.pack, a.store.dock.icon_style) {
-            look_changed(a);
-        }
-    }
-    if let Some(s) = &mut a.settings_win {
-        s.importing = false;
-        s.import_msg = msg;
-        s.packs = None;
-        if let Ok(rep) = &r {
-            if rep.check + rep.unmatched > 0 {
-                s.review = load_review(&rep.pack);
-            }
-        }
-        s.dirty = true;
-    }
-}
-
-/// Move a pack to the Recycle Bin (going back to Windows icons if it was in use).
-fn delete_pack(a: &mut App, name: &str) {
-    let Some(dir) = crate::dock::icons::root_dir().map(|r| r.join(name)) else { return };
-    if name.is_empty() || name.contains(['\\', '/']) || name.contains("..") || !dir.is_dir() {
-        return;
-    }
-    if a.store.dock.icon_pack == name && a.store.dock.apply_look("", a.store.dock.icon_style) {
-        look_changed(a);
-    }
-    sys::recycle(&dir.to_string_lossy());
-    if let Some(s) = &mut a.settings_win {
-        s.packs = None;
-        if s.review.as_ref().is_some_and(|r| r.0 == name) {
-            s.review = None;
-        }
-        s.dirty = true;
-    }
-}
-
-/// A pack card's or a review row's menu. Runs outside the app borrow (its own message loop).
-fn run_look_menu(hwnd: HWND) {
-    use crate::dock::import::{self, AppRef};
-    use crate::menu::Entry;
-    let Some(Some((act, x, y, scale))) = crate::with_app_pub(|a| a.settings_win.as_mut().and_then(|s| s.look_menu.take().map(|(act, x, y)| (act, x, y, s.scale)))) else { return };
-    let mut pt = POINT { x: (x * scale) as i32, y: (y * scale) as i32 };
-    unsafe {
-        let _ = windows::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut pt);
-    }
-    match act {
-        SAct::Look(_, i) if i >= 1 => {
-            let Some(Some((name, review))) = crate::with_app_pub(|a| a.settings_win.as_ref().and_then(|s| s.packs.as_ref()?.get(i as usize - 1).map(|pi| (pi.name.clone(), pi.review)))) else { return };
-            let e = vec![
-                if review > 0 { Entry::item(1, format!("Review {review} icon{}", if review == 1 { "" } else { "s" })) } else { Entry::note("Nothing to review") },
-                Entry::item(2, "Open folder"),
-                Entry::Sep,
-                Entry::item(3, "Move to Recycle Bin"),
-            ];
-            let id = crate::menu::show_at(hwnd, e, pt);
-            crate::with_app_pub(|a| match id {
-                1 => {
-                    if let Some(s) = &mut a.settings_win {
-                        s.review = load_review(&name);
-                        s.dirty = true;
-                    }
-                }
-                2 => crate::dock::icons::open_folder(&name),
-                3 => delete_pack(a, &name),
-                _ => {}
-            });
-        }
-        SAct::Review(i) => {
-            let Some(Some((pack, r, sugg, dock))) = crate::with_app_pub(|a| {
-                let (pack, items) = a.settings_win.as_ref()?.review.clone()?;
-                let r = items.get(i as usize)?.clone();
-                let sugg = import::suggestions(&r.label, &crate::dock::app_refs(a), 5);
-                let dock: Vec<AppRef> = crate::dock::dock_apps(a).into_iter().filter(|d| !sugg.iter().any(|s| s.id == d.id)).take(16).collect();
-                Some((pack, r, sugg, dock))
-            }) else { return };
-            let mut e = Vec::new();
-            if !sugg.is_empty() {
-                e.push(Entry::note("Likely apps"));
-                e.extend(sugg.iter().enumerate().map(|(j, ap)| Entry::check(1 + j as u32, ap.name.clone(), ap.id == r.app)));
-            }
-            if !dock.is_empty() {
-                e.push(Entry::Sep);
-                e.push(Entry::note("On the dock"));
-                e.extend(dock.iter().enumerate().map(|(j, ap)| Entry::check(100 + j as u32, ap.name.clone(), ap.id == r.app)));
-            }
-            if !r.app.is_empty() {
-                e.push(Entry::Sep);
-                e.push(Entry::item(999, "Don't use this icon"));
-            }
-            let id = crate::menu::show_at(hwnd, e, pt);
-            let app = match id {
-                0 => return,
-                999 => None,
-                n if n >= 100 => dock.get(n as usize - 100).cloned(),
-                n => sugg.get(n as usize - 1).cloned(),
-            };
-            if id != 999 && app.is_none() {
-                return;
-            }
-            crate::with_app_pub(|a| {
-                let Some(root) = crate::dock::icons::root_dir() else { return };
-                let Some(new) = import::assign(&root, &pack, &r.file, app.as_ref()) else { return };
-                // Same file names now hold other art: forget what was drawn from them.
-                for f in [&r.file, &new] {
-                    let k = crate::dock::icon_key(&root.join(&pack).join(f).to_string_lossy());
-                    a.thumbs.remove(&k);
-                    a.icon_req.remove(&k);
-                    crate::ui::dock::forget(k);
-                }
-                if a.store.dock.icon_pack == pack {
-                    crate::dock::relook(a);
-                }
-                if let Some(s) = &mut a.settings_win {
-                    s.review = load_review(&pack);
-                    s.packs = None;
-                    s.dirty = true;
-                }
-            });
-        }
-        _ => {}
-    }
-}
-
-/// The drop zone was clicked: the Open dialog for icon packs (modal, outside the app borrow).
-fn run_pick(hwnd: HWND) {
-    if !crate::with_app_pub(|a| a.settings_win.as_mut().is_some_and(|s| std::mem::take(&mut s.pick))).unwrap_or(false) {
-        return;
-    }
-    let paths = sys::pick_pack(hwnd);
-    crate::with_app_pub(|a| start_import(a, paths));
 }
 
 // ---------------- layout ----------------
@@ -2813,12 +2418,6 @@ fn row_height(g: &Gfx, r: &Row, cw: f32) -> f32 {
             }
         }
         Row::Module(_) => 56.0,
-        Row::Looks(_, n) => {
-            let (cols, _) = look_grid(cw);
-            let rows = (*n as usize).div_ceil(cols).max(1) as f32;
-            rows * LOOK_H + (rows - 1.0) * LOOK_GAP
-        }
-        Row::ReviewItem(_) => 56.0,
     }
 }
 
@@ -2847,7 +2446,7 @@ fn layout(g: &Gfx, rows: &[Row], cw: f32) -> (Vec<(f32, f32)>, Vec<(f32, f32)>, 
         if let (true, Some(c)) = (r.carded(), cards.last_mut()) {
             c.1 = y - c.0;
         }
-        if matches!(r, Row::Preview | Row::Looks(..)) {
+        if matches!(r, Row::Preview) {
             y += 12.0;
         }
     }
@@ -2857,8 +2456,6 @@ fn layout(g: &Gfx, rows: &[Row], cw: f32) -> (Vec<(f32, f32)>, Vec<(f32, f32)>, 
 // ---------------- drawing ----------------
 
 struct Drawn {
-    /// Icons the gallery wants loaded (thumbnail key, source).
-    want: Vec<(u64, String)>,
     toggles: Vec<(Key, bool)>,
     segs: Vec<(Key, usize)>,
     content_h: f32,
@@ -2982,7 +2579,7 @@ fn draw(a: &mut App, hits: &mut Vec<([f32; 4], SAct)>) -> Drawn {
     }
     let a: &App = a;
     let segs: Vec<(Key, usize)> = rows.iter().filter_map(|r| if let Row::Seg(k, ..) = r { Some((*k, seg_get(a, *k))) } else { None }).collect();
-    let mut out = Drawn { want: Vec::new(), toggles, segs, content_h: 0.0, results: found.len(), lost: false };
+    let mut out = Drawn { toggles, segs, content_h: 0.0, results: found.len(), lost: false };
     let Some(s) = a.settings_win.as_ref() else { return out };
     let g = &s.gfx;
     if !g.begin(s.scale) {
@@ -3189,54 +2786,6 @@ fn draw(a: &mut App, hits: &mut Vec<([f32; 4], SAct)>) -> Drawn {
                 Row::Info(t) => {
                     g.text_wrapped(t, cx0 + 4.0, y + 4.0, cw - 8.0, 12.5, REGULAR, p.sub, true);
                 }
-                Row::Looks(kind, n) => {
-                    let (cols, cwid) = look_grid(cw);
-                    for i in 0..*n {
-                        let (c, r) = (i as usize % cols, i as usize / cols);
-                        let (x, yy) = (cx0 + c as f32 * (cwid + LOOK_GAP), y + r as f32 * (LOOK_H + LOOK_GAP));
-                        if yy + LOOK_H < HEAD || yy > wh {
-                            continue;
-                        }
-                        let act = SAct::Look(*kind, i);
-                        look_card(a, s, g, &p, (*kind, i), [x, yy, cwid, LOOK_H], hov(act), pressed(act), &mut out.want);
-                        hitv([x, yy, cwid, LOOK_H], act);
-                    }
-                }
-                Row::ReviewItem(i) => {
-                    let act = SAct::Review(*i);
-                    let h = hov(act);
-                    if h > 0.01 {
-                        g.fill_rrect(cx0 + 4.0, y + 4.0, cw - 8.0, rh - 8.0, 8.0, alpha(p.hover, h * 1.5));
-                    }
-                    if let Some((pack, items)) = &s.review {
-                        if let (Some(r), Some(root)) = (items.get(*i as usize), crate::dock::icons::root_dir()) {
-                            let path = root.join(pack).join(&r.file).to_string_lossy().to_string();
-                            let key = crate::dock::icon_key(&path);
-                            match a.thumbs.get(&key) {
-                                Some(img) => crate::ui::dock::art(g, img, key, true, 0, [cx0 + 14.0, cy - 18.0, 36.0, 36.0], 1.0),
-                                None => {
-                                    g.fill_rrect(cx0 + 18.0, cy - 14.0, 28.0, 28.0, 7.0, p.ctl);
-                                    out.want.push((key, path));
-                                }
-                            }
-                            let name = if r.label.is_empty() { r.from.clone() } else { r.label.split(' ').map(|w| { let mut c = w.chars(); c.next().map(|f| f.to_uppercase().chain(c).collect::<String>()).unwrap_or_default() }).collect::<Vec<_>>().join(" ") };
-                            g.text(&name, cx0 + 62.0, y + 9.0, cw * 0.5, 20.0, 13.5, REGULAR, Align::Left, p.text);
-                            let note = match (r.app.is_empty(), r.dark) {
-                                (true, _) => "Not used: matched no app".to_string(),
-                                (false, d) => format!("Best guess ({}% sure){}", r.score, if d { " · dark mode" } else { "" }),
-                            };
-                            g.text(&note, cx0 + 62.0, y + 29.0, cw * 0.5, 18.0, 12.0, REGULAR, Align::Left, p.sub);
-                            let v = if r.app.is_empty() { "Choose an app".to_string() } else { r.app_name.clone() };
-                            let (bw, bh) = ((g.measure(&v, 13.0, MEDIUM) + 44.0).clamp(140.0, cw * 0.4), 28.0);
-                            let bx = right - bw;
-                            g.fill_rrect(bx, cy - bh / 2.0, bw, bh, 7.0, mix(p.ctl, p.ctl_sel, 0.35 + 0.65 * h));
-                            g.text(&v, bx + 12.0, cy - bh / 2.0, bw - 40.0, bh, 13.0, MEDIUM, Align::Left, if r.app.is_empty() { p.sub } else { p.text });
-                            g.icon(ic::CHEVRON_UP, bx + bw - 16.0, cy - 3.5, 7.0, p.sub);
-                            g.icon(ic::CHEVRON_DOWN, bx + bw - 16.0, cy + 3.5, 7.0, p.sub);
-                        }
-                    }
-                    hitv([cx0, y, cw, rh], act);
-                }
                 Row::Brand => {
                     let (ix, iy) = (cx0 + 2.0, y + (rh - BRAND_ICON) / 2.0 - 6.0);
                     if let Some((_, img)) = &s.logo {
@@ -3368,6 +2917,7 @@ fn draw(a: &mut App, hits: &mut Vec<([f32; 4], SAct)>) -> Drawn {
                 }
                 Row::Button(k, t, sub, btn) => {
                     label(t, sub);
+                    let btn = if s.copied.is_some_and(|c| c.0 == *k && c.1.elapsed().as_secs_f32() < 1.6) { "Copied" } else { *btn };
                     let act = SAct::Button(*k);
                     let bw = (g.measure(btn, 13.0, MEDIUM) + 32.0).max(88.0);
                     let h = hov(act);
@@ -3432,8 +2982,58 @@ fn draw(a: &mut App, hits: &mut Vec<([f32; 4], SAct)>) -> Drawn {
     }
     g.set_xf(base);
     g.alpha.set(1.0);
+    draw_qr_dialog(s, &p, hov, hits);
     out.lost = g.end().is_err();
     out
+}
+
+/// The pairing QR, over the page: a dimmed window, a card that settles in, the code and Done.
+fn draw_qr_dialog(s: &SettingsWin, p: &Pal, hov: impl Fn(SAct) -> f32, hits: &mut Vec<([f32; 4], SAct)>) {
+    let f = s.qr_fade.value.clamp(0.0, 1.0);
+    if f < 0.01 {
+        return;
+    }
+    let g = &s.gfx;
+    let (ww, wh) = (s.w, s.h);
+    g.fill_rect(0.0, 0.0, ww, wh, hex(0x000000, (if p.light { 0.28 } else { 0.45 }) * f));
+    let (cw, ch) = (360.0_f32.min(ww - 32.0), 448.0_f32.min(wh - 32.0));
+    let (x, y) = ((ww - cw) / 2.0, (wh - ch) / 2.0);
+    // Settles in from slightly smaller (and back out), like a sheet.
+    let base = g.push_xf(0.96 + 0.04 * f, ww / 2.0, wh / 2.0, 0.0, 0.0);
+    g.alpha.set(f);
+    g.fill_rrect(x - 1.0, y + 6.0, cw + 2.0, ch + 4.0, 14.0, hex(0x000000, if p.light { 0.10 } else { 0.32 }));
+    let card = if p.light { hex(0xFBFBFC, 1.0) } else { hex(0x2B2B2F, 1.0) };
+    g.fill_rrect(x, y, cw, ch, 12.0, card);
+    g.stroke_rrect(x + 0.5, y + 0.5, cw - 1.0, ch - 1.0, 11.5, 1.0, p.card_line);
+    g.text("Pair a phone", x + 24.0, y + 20.0, cw - 48.0, 26.0, 18.0, SEMIBOLD, Align::Left, p.text);
+    g.text_wrapped("Scan it with your Android phone’s camera: it gets Piko Companion and pairs with this PC.", x + 24.0, y + 50.0, cw - 48.0, 12.5, REGULAR, p.sub, true);
+    let (qy, qh) = (y + 96.0, ch - 96.0 - 72.0);
+    match &s.qr {
+        Some(code) => {
+            let side = qh.min(cw - 48.0);
+            let n = code.0 as f32 + 4.0;
+            let full = ((side * s.scale) / n).floor().max(1.0) * n / s.scale;
+            crate::ui::draw_qr(g, s.scale, code, x + (cw - full) / 2.0, qy + qh / 2.0, side);
+        }
+        None => {
+            let msg = if qr_waiting(s) { "Getting the code ready…" } else { "No network to pair over. Connect this PC to Wi-Fi or a cable, then try again." };
+            let th = g.text_wrapped(msg, x + 32.0, 0.0, cw - 64.0, 13.0, MEDIUM, p.sub, false);
+            g.text_wrapped(msg, x + 32.0, qy + (qh - th) / 2.0, cw - 64.0, 13.0, MEDIUM, p.sub, true);
+        }
+    }
+    let (bw, bh) = (96.0, 32.0);
+    let (bx, by) = (x + cw - 24.0 - bw, y + ch - 20.0 - bh);
+    let h = hov(SAct::QrDone);
+    g.fill_rrect(bx, by, bw, bh, 6.0, mix(p.accent, hex(0xFFFFFF, 1.0), 0.12 * h));
+    g.text("Done", bx, by, bw, bh, 13.0, SEMIBOLD, Align::Center, hex(0xFFFFFF, 1.0));
+    g.set_xf(base);
+    g.alpha.set(1.0);
+    if s.qr_open {
+        // Pushed last, so they win over the page beneath.
+        hits.push(([0.0, 0.0, ww, wh], SAct::QrScrim));
+        hits.push(([x, y, cw, ch], SAct::QrCard));
+        hits.push(([bx, by, bw, bh], SAct::QrDone));
+    }
 }
 
 /// Countdown events: (title, next date) from today, nearest first.

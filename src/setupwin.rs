@@ -521,7 +521,7 @@ mod tests {
                 let _ = unsafe { DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as _, std::mem::size_of::<RECT>() as u32) };
                 let (w, h2) = (r.right - r.left, r.bottom - r.top);
                 if let Some(mut px) = crate::ocr::grab(r.left, r.top, w, h2) {
-                    px.chunks_exact_mut(4).for_each(|p| p[3] = 255);
+                    px.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = 255);
                     let _ = std::fs::write(&path, crate::sys::png_bytes(w as u32, h2 as u32, &px).unwrap());
                 }
                 let _ = unsafe { PostMessageW(Some(h), WM_KEYDOWN, WPARAM(VK_ESCAPE.0 as usize), LPARAM(0)) };

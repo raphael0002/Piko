@@ -137,7 +137,8 @@ pub const BUILTIN: [(&str, Tokens); 11] = [
     ("Glass", GLASS),
     ("Apple", APPLE),
     ("Clear Glass", Tokens { tint: [[1.0, 1.0, 1.0, 0.05], [0.0, 0.0, 0.0, 0.12]], outline: 0.10, highlight: 1.6, shadow: 0.06, tile: None, magnify: None, ..APPLE }),
-    ("Graphite", Tokens { tint: [rgba(0x1C1C1E, 0.66), rgba(0x1C1C1E, 0.66)], dot: Some([WHITE, WHITE]), outline: 0.35, shadow: 0.22, tile: None, magnify: None, ..APPLE }),
+    // Solid grey: light grey in light mode, near-black in dark.
+    ("Graphite", Tokens { tint: [rgba(0xE5E5EA, 0.78), rgba(0x1C1C1E, 0.66)], dot: Some([rgba(0x1C1C1E, 1.0), WHITE]), outline: 0.35, shadow: 0.22, tile: None, magnify: None, ..APPLE }),
     // Black like the notch, solid everywhere.
     ("Black", Tokens { glass: 0.0, tint: [rgba(0x000000, 0.96), rgba(0x000000, 0.96)], dot: Some([WHITE, WHITE]), outline: 0.5, highlight: 0.5, shadow: 0.3, tile: None, magnify: None, ..GLASS }),
     ("Accent", Tokens { accent: true, tile: None, magnify: None, ..GLASS }),
@@ -565,6 +566,14 @@ mod tests {
         let back = parse(&to_file("Copy", &t)).expect("exported file loads");
         assert_eq!(back.indicator, t.indicator);
         assert!((back.tint[0][3] - t.tint[0][3]).abs() < 0.01);
+    }
+
+    #[test]
+    fn light_mode_lightens_every_theme_but_black() {
+        for (name, tk) in BUILTIN.iter().filter(|(n, _)| !matches!(*n, "Black" | "Accent" | "Wallpaper")) {
+            let (light, dark) = (surface(tk, false, false, false, true), surface(tk, true, false, false, true));
+            assert!(light.ink[0] < 0.5 && dark.ink[0] > 0.5, "{name}: dark ink on light, light ink on dark");
+        }
     }
 
     #[test]

@@ -46,7 +46,7 @@ const T_LEAVE: usize = 2;
 const T_PEEK: usize = 3;
 const T_TICK: usize = 4;
 const T_SCHED: usize = 5;
-const T_LANG: usize = 6;
+pub const T_LANG: usize = 6;
 const T_CLOCK: usize = 7;
 const T_LYRIC: usize = 9;
 const T_REST: usize = 10;
@@ -800,6 +800,8 @@ pub struct App {
     /// Sound mixer: apps playing audio, and the one whose slider is being dragged.
     pub mixer: Vec<sys::MixerApp>,
     pub awake: bool,
+    /// Power saver (Windows' best power efficiency mode), as last read or set.
+    pub power_saver: bool,
     /// Focus page mode (0 Pomodoro, 1 Timer, 2 Stopwatch), the timer and the stopwatch.
     pub focus_mode: u8,
     pub timer: store::Countdown,
@@ -1058,6 +1060,7 @@ impl App {
             panel_scroll: 0.0,
             mixer: Vec::new(),
             awake: false,
+            power_saver: crate::quick::power_saver(),
             focus_mode: 0,
             timer: Default::default(),
             stopwatch: Default::default(),
@@ -1863,7 +1866,7 @@ impl App {
             if let Some(a) = self.art.take() {
                 self.art = Some(Image::new(a.w, a.h, a.px));
             }
-            for (_, img) in self.thumbs.iter_mut() {
+            for img in self.thumbs.values_mut() {
                 *img = Image::new(img.w, img.h, std::mem::take(&mut img.px));
             }
             self.dirty = true;
@@ -1891,7 +1894,7 @@ impl App {
 
     /// Repaint cadence while something time-based is visible. Off otherwise.
     fn update_tick(&mut self) {
-        let decorative = self.anim_ok && !self.saver;
+        let decorative = self.anim_ok && !self.saver && !self.power_saver;
         let want = if self.expanded {
             if self.page == Page::Media && decorative && self.playing() {
                 16 // the progress wave flows at display rate
@@ -2428,13 +2431,12 @@ impl App {
                 self.store.save();
             }
             Act::OpenSettings => crate::defer(crate::Deferred::OpenSettings),
-            Act::TodoDelete(i) => {
-                if i < self.store.todos.len() {
+            Act::TodoDelete(i)
+                if i < self.store.todos.len() => {
                     self.store.todos.remove(i);
                     self.store.save();
                     self.schedule();
                 }
-            }
             _ => {} // module actions are handled by `activate_module`
         }
         self.update_tick();
@@ -2831,12 +2833,18 @@ impl App {
                 crate::quick::set_keep_awake(self.awake);
             }
             4 => {
-                self.dark = !self.dark;
-                crate::quick::set_dark_mode(self.dark);
+                // Under a cross-fade; Piko's own look follows Windows' notice (WM_SETTINGCHANGE).
+                let fade = if self.anim_ok { crate::quick::freeze_screen() } else { None };
+                crate::quick::set_dark_mode(!crate::quick::dark_mode());
+                drop(fade);
             }
             5 => {
                 self.collapse();
                 crate::quick::snip();
+            }
+            6 => {
+                self.power_saver = !crate::quick::power_saver();
+                crate::quick::set_power_saver(self.power_saver);
             }
             _ => {}
         }
@@ -2858,14 +2866,21 @@ impl App {
         self.dirty = true;
     }
 
-    /// Show the QR that pairs Piko Companion (turns the Android link on if needed).
-    pub fn open_pair(&mut self) {
+    /// The QR that pairs Piko Companion, turning the Android link on if needed (None until it
+    /// listens, or with no network).
+    pub fn pair_code(&mut self) -> Option<(usize, Vec<bool>)> {
         if !self.store.settings.kde_enabled {
             self.store.settings.kde_enabled = true;
             self.store.save();
             self.sync_nearby();
         }
-        self.pair_qr = crate::kdeconnect::pair_link().as_deref().and_then(qr_modules);
+        crate::kdeconnect::pair_link().as_deref().and_then(qr_modules)
+    }
+
+    /// Show the QR that pairs Piko Companion in the notch.
+    pub fn open_pair(&mut self) {
+        self.pair_qr = self.pair_code();
+        self.summon();
         self.pinned = true;
         if !self.expanded {
             self.expand();
@@ -2953,6 +2968,7 @@ impl App {
 
     /// The Quick Share picker: look for phones (BLE beacon + mDNS) while it's open.
     pub fn open_send_to(&mut self, what: crate::quickshare::What) {
+        self.summon();
         if !self.qs_on {
             return;
         }
@@ -2971,6 +2987,7 @@ impl App {
 
     /// Something to ask about in the notch (a phone's send or pair request): open the prompt, pinned.
     fn open_prompt(&mut self) {
+        self.summon();
         self.pinned = true;
         if !self.expanded {
             self.expand();
@@ -3060,17 +3077,23 @@ impl App {
         self.apply_settings();
     }
 
+    /// Something the user asked to see (a panel, the pairing QR, a phone's request) shows even with
+    /// the notch turned off: it drops down for it, then goes again once closed. False while a
+    /// full-screen app has the screen.
+    fn summon(&mut self) -> bool {
+        if self.hidden && !self.store.settings.notch && !self.summoned {
+            self.summoned = true;
+            self.check_fullscreen();
+        }
+        !self.hidden
+    }
+
     /// Opens one of the notch's panels from the menu bar: 0 Control Center, 1 its Wi-Fi list,
     /// 2 the app launcher with its search field ready, 3 the calendar, 4 notifications. Again on the same panel
     /// closes it. Works with the notch turned off too (shown for the panel only). `false` while a
     /// full-screen app hides it (the caller uses Windows' own).
     pub fn open_from_bar(&mut self, what: u8) -> bool {
-        if self.hidden && !self.store.settings.notch && !self.summoned {
-            // Turned off: the panel still drops down from the top, then the notch goes again.
-            self.summoned = true;
-            self.check_fullscreen();
-        }
-        if self.hidden {
+        if !self.summon() {
             return false; // a full-screen app has the screen
         }
         let page = match what {
@@ -3189,6 +3212,7 @@ impl App {
 
     /// Ctrl+Alt+Space: open the Ask bar with the cursor in it (again closes it).
     pub fn open_ask(&mut self) {
+        self.summon();
         if self.expanded && self.page == Page::Ask {
             self.collapse();
             return;
@@ -3921,8 +3945,13 @@ impl App {
                 self.apply_motion();
                 self.high_contrast = sys::high_contrast();
                 self.transparency = sys::transparency_enabled();
-                // Light or dark switched in Settings: the bar and its panels follow.
-                self.dark = crate::quick::dark_mode();
+                // Light or dark switched (here or in Windows' Settings): every Piko window follows.
+                let dark = crate::quick::dark_mode();
+                if dark != self.dark {
+                    self.dark = dark;
+                    crate::settings::retheme(self);
+                    crate::dock::touch(self);
+                }
                 // The taskbar switched light or dark: the tray mark follows.
                 if lp.0 != 0 && unsafe { windows::core::PCWSTR(lp.0 as *const u16).to_string() }.is_ok_and(|t| t == "ImmersiveColorSet") {
                     sys::set_tray_icon(self.hwnd, self.store.settings.tray_icon);
@@ -3956,17 +3985,10 @@ impl App {
                     self.retarget();
                 }
             }
-            WM_APP_ICONPACK => {
-                let r = unsafe { take::<Result<crate::dock::import::Report, String>>(lp) };
-                crate::settings::import_done(self, *r);
-            }
             WM_APP_THUMB => {
                 let d = unsafe { take::<Decoded>(lp) };
                 self.thumbs.insert(d.key, Image::new(d.w, d.h, d.px));
                 crate::dock::touch(self);
-                if let Some(s) = &mut self.settings_win {
-                    s.dirty = true; // the icon gallery shows dock icons too
-                }
                 if self.thumbs.len() > 320 {
                     self.prune_thumbs();
                 }
@@ -4621,6 +4643,67 @@ pub(crate) fn monitor_scale(mon: HMONITOR) -> f32 {
     x as f32 / 96.0
 }
 
+/// `PIKO_TRACE=1`: log frame interval / draw cost / height to %TEMP%\piko-trace.txt,
+/// flushed whenever an animation settles. Off (one env lookup) otherwise.
+fn tracing() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("PIKO_TRACE").is_some())
+}
+
+/// Message handlers that block the UI thread long enough to drop a frame.
+pub fn trace_slow(msg: u32, wp: usize, secs: f32) {
+    if tracing() {
+        // Histogram of handled messages (timers by id), written every 10 s to piko-msgs.txt:
+        // shows what keeps the UI thread busy when nothing is drawn.
+        thread_local!(static H: std::cell::RefCell<(Instant, HashMap<(u32, usize), (u32, f32)>)> = std::cell::RefCell::new((Instant::now(), HashMap::new())));
+        H.with(|h| {
+            let mut h = h.borrow_mut();
+            let e = h.1.entry((msg, if msg == WM_TIMER || msg >= 0xFFFE { wp } else { 0 })).or_insert((0, 0.0));
+            e.0 += 1;
+            e.1 += secs;
+            if h.0.elapsed().as_secs() >= 10 {
+                let mut rows: Vec<_> = h.1.drain().collect();
+                rows.sort_by(|a, b| b.1 .1.total_cmp(&a.1 .1));
+                let text: String = rows.iter().map(|((m, w), (n, s))| format!("0x{m:04X} wp {w}: {n} msgs, {:.1} ms\n", s * 1000.0)).collect();
+                let _ = std::fs::write(std::env::temp_dir().join("piko-msgs.txt"), text);
+                h.0 = Instant::now();
+            }
+        });
+    }
+    if secs > 0.004 && tracing() {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(std::env::temp_dir().join("piko-slow.txt")) {
+            let _ = writeln!(f, "msg 0x{msg:04X} wp {wp} took {:.1} ms", secs * 1000.0);
+        }
+    }
+}
+
+fn trace_frame(dt: f32, cost: f32, h: f32, moving: bool) {
+    if !tracing() {
+        return;
+    }
+    thread_local!(static BUF: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) });
+    BUF.with(|b| {
+        let mut b = b.borrow_mut();
+        b.push_str(&format!("{:.2} {:.2} {:.1}
+", dt * 1000.0, cost * 1000.0, h));
+        if !moving && !b.is_empty() {
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(std::env::temp_dir().join("piko-trace.txt")) {
+                let _ = writeln!(f, "{b}--");
+            }
+            b.clear();
+        }
+    });
+}
+
+/// QR modules (row-major) for the pairing URL.
+pub(crate) fn qr_modules(url: &str) -> Option<(usize, Vec<bool>)> {
+    let q = qrcodegen::QrCode::encode_text(url, qrcodegen::QrCodeEcc::Medium).ok()?;
+    let n = q.size() as usize;
+    Some((n, (0..n * n).map(|i| q.get_module((i % n) as i32, (i / n) as i32)).collect()))
+}
+
 /// Integration: the real `App` on a hidden window, driven by the exact messages
 /// Windows events produce, checking which overlay results. Isolated from the
 /// user's data by pointing %APPDATA% at a temp folder.
@@ -4988,65 +5071,4 @@ mod tests {
             let _ = DestroyWindow(hwnd);
         }
     }
-}
-
-/// `PIKO_TRACE=1`: log frame interval / draw cost / height to %TEMP%\piko-trace.txt,
-/// flushed whenever an animation settles. Off (one env lookup) otherwise.
-fn tracing() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("PIKO_TRACE").is_some())
-}
-
-/// Message handlers that block the UI thread long enough to drop a frame.
-pub fn trace_slow(msg: u32, wp: usize, secs: f32) {
-    if tracing() {
-        // Histogram of handled messages (timers by id), written every 10 s to piko-msgs.txt:
-        // shows what keeps the UI thread busy when nothing is drawn.
-        thread_local!(static H: std::cell::RefCell<(Instant, HashMap<(u32, usize), (u32, f32)>)> = std::cell::RefCell::new((Instant::now(), HashMap::new())));
-        H.with(|h| {
-            let mut h = h.borrow_mut();
-            let e = h.1.entry((msg, if msg == WM_TIMER || msg >= 0xFFFE { wp } else { 0 })).or_insert((0, 0.0));
-            e.0 += 1;
-            e.1 += secs;
-            if h.0.elapsed().as_secs() >= 10 {
-                let mut rows: Vec<_> = h.1.drain().collect();
-                rows.sort_by(|a, b| b.1 .1.total_cmp(&a.1 .1));
-                let text: String = rows.iter().take(12).map(|((m, w), (n, s))| format!("0x{m:04X} wp {w}: {n} msgs, {:.1} ms\n", s * 1000.0)).collect();
-                let _ = std::fs::write(std::env::temp_dir().join("piko-msgs.txt"), text);
-                h.0 = Instant::now();
-            }
-        });
-    }
-    if secs > 0.004 && tracing() {
-        use std::io::Write;
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(std::env::temp_dir().join("piko-slow.txt")) {
-            let _ = writeln!(f, "msg 0x{msg:04X} wp {wp} took {:.1} ms", secs * 1000.0);
-        }
-    }
-}
-
-fn trace_frame(dt: f32, cost: f32, h: f32, moving: bool) {
-    if !tracing() {
-        return;
-    }
-    thread_local!(static BUF: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) });
-    BUF.with(|b| {
-        let mut b = b.borrow_mut();
-        b.push_str(&format!("{:.2} {:.2} {:.1}
-", dt * 1000.0, cost * 1000.0, h));
-        if !moving && !b.is_empty() {
-            use std::io::Write;
-            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(std::env::temp_dir().join("piko-trace.txt")) {
-                let _ = writeln!(f, "{b}--");
-            }
-            b.clear();
-        }
-    });
-}
-
-/// QR modules (row-major) for the pairing URL.
-fn qr_modules(url: &str) -> Option<(usize, Vec<bool>)> {
-    let q = qrcodegen::QrCode::encode_text(url, qrcodegen::QrCodeEcc::Medium).ok()?;
-    let n = q.size() as usize;
-    Some((n, (0..n * n).map(|i| q.get_module((i % n) as i32, (i / n) as i32)).collect()))
 }

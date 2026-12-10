@@ -104,6 +104,7 @@ pub mod ic {
     pub const DOC: char = '\u{E7C3}';
     pub const SCISSORS: char = '\u{E8C6}';
     pub const DARK: char = '\u{E793}';
+    pub const LEAF: char = '\u{E8BE}';
     pub const TRAY: char = '\u{E70E}';
 
     pub const CLOSE: char = '\u{E711}';

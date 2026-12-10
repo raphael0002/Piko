@@ -1,3 +1,5 @@
+// Adapted from Muelle (https://github.com/crafter-station/Muelle, commit c7ab0b7),
+// Copyright (c) 2026 Muelle contributors, used under the MIT License (the same terms as LICENSE).
 //! Genie: a window is sucked into its dock icon when it is minimized, and flies back out when it
 //! is restored from the dock.
 //!
@@ -181,7 +183,7 @@ fn capture(r: RECT, layered: bool) -> Option<Px> {
     }
     let mut bgra = crate::ocr::grab_with(r.left, r.top, w, h, layered)?;
     // GDI leaves the alpha byte undefined; the compositor would treat it as transparency.
-    bgra.chunks_exact_mut(4).for_each(|p| p[3] = 255);
+    bgra.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = 255);
     Some(Px { w: w as u32, h: h as u32, bgra })
 }
 
@@ -1026,7 +1028,7 @@ fn fading() -> bool {
 fn last_input() -> u32 {
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
     let mut li = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
-    unsafe { GetLastInputInfo(&mut li) }.as_bool().then_some(li.dwTime).unwrap_or(0)
+    if unsafe { GetLastInputInfo(&mut li) }.as_bool() { li.dwTime } else { 0 }
 }
 
 /// What is drawn of `h`, without its invisible resize borders.
@@ -1824,7 +1826,7 @@ mod tests {
             keep(HWND(i as *mut _), snap(4));
         }
         assert_eq!(SNAPS.with(|s| s.borrow().len()), MAX_SNAPS);
-        assert!(has_snapshot(HWND(10 as *mut _)) && !has_snapshot(HWND(1 as *mut _)), "the oldest go first");
+        assert!(has_snapshot(HWND(10 as *mut _)) && !has_snapshot(HWND(std::ptr::dangling_mut())), "the oldest go first");
         keep(HWND(11 as *mut _), snap(SNAP_BUDGET));
         assert_eq!(SNAPS.with(|s| s.borrow().len()), 1, "one huge copy pushes the others out");
         forget(HWND(11 as *mut _));

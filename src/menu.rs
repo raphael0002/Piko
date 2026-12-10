@@ -916,7 +916,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(300));
             let (w, hh) = (r.right - r.left + 40, r.bottom - r.top + 40);
             if let Some(mut px) = crate::ocr::grab(r.left - 20, r.top - 20, w, hh) {
-                px.chunks_exact_mut(4).for_each(|p| p[3] = 255);
+                px.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = 255);
                 let _ = std::fs::write(std::path::PathBuf::from(dir).join("menu.png"), crate::sys::png_bytes(w as u32, hh as u32, &px).unwrap());
             }
             let _ = unsafe { PostMessageW(Some(h), WM_KEYDOWN, WPARAM(VK_ESCAPE.0 as usize), LPARAM(0)) };

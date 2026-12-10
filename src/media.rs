@@ -80,7 +80,7 @@ fn rebind() {
         let Some(mut st) = state() else { return };
         let picked = st.picked.clone().and_then(|id| {
             let all = st.mgr.GetSessions().ok()?;
-            (0..all.Size().ok()?).filter_map(|i| all.GetAt(i).ok()).find(|s| s.SourceAppUserModelId().is_ok_and(|a| a.to_string() == id))
+            (0..all.Size().ok()?).filter_map(|i| all.GetAt(i).ok()).find(|s| s.SourceAppUserModelId().is_ok_and(|a| a == id))
         });
         if picked.is_none() {
             st.picked = None; // the picked app closed its session: follow Windows again

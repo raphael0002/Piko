@@ -1,3 +1,5 @@
+// Adapted from Muelle (https://github.com/crafter-station/Muelle, commit c7ab0b7),
+// Copyright (c) 2026 Muelle contributors, used under the MIT License (the same terms as LICENSE).
 //! Apps' taskbar progress bars (a browser download, a file copy) on their dock icons, while Piko
 //! hides the taskbar. Adapted from Muelle (`crates/muelle-shell/src/taskband.rs`,
 //! `apps/dock/src/overlays.rs`; MIT, see THIRD_PARTY_NOTICES.md).

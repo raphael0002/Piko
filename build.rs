@@ -1,6 +1,7 @@
 //! App and tray icons (resources 1-3), manifest (Common Controls 6 for the setup dialogs,
 //! per-monitor DPI) and version details (Task Manager, Settings → Apps, file properties), from
-//! Cargo.toml's version.
+//! Cargo.toml's version. Also the open-source notices Settings ▸ About shows: the release build
+//! generates them (cargo-about, into `PIKO_NOTICES`); other builds go without.
 fn main() {
     let dir = std::env::var("CARGO_MANIFEST_DIR").unwrap().replace('\\', "/");
     let ver = env!("CARGO_PKG_VERSION");
@@ -25,7 +26,7 @@ BEGIN
       VALUE "FileDescription", "Piko"
       VALUE "FileVersion", "{ver}"
       VALUE "InternalName", "piko"
-      VALUE "LegalCopyright", "Copyright (c) Piko"
+      VALUE "LegalCopyright", "Copyright (c) 2026 raphael0002. MIT License"
       VALUE "OriginalFilename", "piko.exe"
       VALUE "ProductName", "Piko"
       VALUE "ProductVersion", "{ver}"
@@ -38,7 +39,11 @@ BEGIN
 END
 "#
     );
-    let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("piko.rc");
+    let out_dir = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
+    let notices = std::env::var("PIKO_NOTICES").ok().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+    std::fs::write(out_dir.join("notices.txt"), notices).unwrap();
+    println!("cargo:rerun-if-env-changed=PIKO_NOTICES");
+    let out = out_dir.join("piko.rc");
     std::fs::write(&out, rc).unwrap();
     println!("cargo:rerun-if-changed=piko.manifest");
     println!("cargo:rerun-if-changed=brand/piko-logo/03-windows-icons");

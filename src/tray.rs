@@ -109,7 +109,7 @@ fn icons(promoted_too: bool, max: usize) -> Vec<TrayIcon> {
                 Some(buf)
             };
             let text = |b: Vec<u8>| {
-                let w: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
+                let w: Vec<u16> = b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
                 String::from_utf16_lossy(&w)
             };
             let promoted = read("IsPromoted").is_some_and(|b| b.first().copied().unwrap_or(0) != 0);

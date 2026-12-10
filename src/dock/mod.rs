@@ -18,8 +18,6 @@ pub mod flight;
 pub mod jumplist;
 pub mod taskband;
 pub mod geom;
-pub mod icons;
-pub mod import;
 pub mod preview;
 pub mod theme;
 pub mod uia;
@@ -100,7 +98,7 @@ const FACE_EVERY_MS: u32 = 4000;
 const PREVIEW_MS: u32 = 600;
 
 /// Safe Mode: after a crash loop (or Shift held at launch) the dock starts plain: Apple theme, no
-/// icon pack, no previews, until Piko next starts normally.
+/// previews, until Piko next starts normally.
 static SAFE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn set_safe(on: bool) {
@@ -260,10 +258,6 @@ pub struct Slot {
     pub badge: u32,
     /// Removed: shrinking away, dropped once gone.
     pub leaving: bool,
-    /// A custom or icon-pack image drawn instead of `icon` ("" = none); normalised when drawn.
-    pub art: String,
-    /// The icon pack doesn't cover this app and asks for it to be drawn in one tint.
-    pub conform: bool,
     /// Group tiles: the apps inside.
     pub members: Vec<Member>,
     /// Live tile: 1 Calendar (today's date), 2 Clock (the time); drawn instead of the icon.
@@ -272,21 +266,7 @@ pub struct Slot {
 
 impl Slot {
     fn blank(key: String, kind: SlotKind) -> Self {
-        Self { key, item: None, kind, name: String::new(), icon: String::new(), app: None, windows: Vec::new(), minimized: false, badge: 0, leaving: false, art: String::new(), conform: false, members: Vec::new(), live: 0 }
-    }
-
-    /// Where the drawn icon comes from: the custom / pack image, else the shell's icon.
-    pub fn icon_src(&self) -> &str {
-        if self.art.is_empty() { &self.icon } else { &self.art }
-    }
-
-    /// What a custom icon is stored under: the app id, else the path (lower case).
-    pub fn ident(&self) -> Option<String> {
-        match self.kind {
-            SlotKind::App => self.app.as_ref().map(|a| a.to_lowercase()),
-            SlotKind::File | SlotKind::Folder | SlotKind::Bin => (!self.icon.is_empty()).then(|| self.icon.to_lowercase()),
-            _ => None,
-        }
+        Self { key, item: None, kind, name: String::new(), icon: String::new(), app: None, windows: Vec::new(), minimized: false, badge: 0, leaving: false, members: Vec::new(), live: 0 }
     }
 
     /// Width in tiles, before magnification.
@@ -671,8 +651,6 @@ pub struct Docks {
     job: Option<Job>,
     /// The theme's design tokens (`theme::resolve(cfg.theme)`).
     pub tk: theme::Tokens,
-    /// The chosen icon pack, loaded.
-    pack: Option<icons::Pack>,
     /// Window previews, while shown.
     pub preview: Option<preview::Preview>,
     /// The jump list in the open app menu (`M_JUMP` + index).
@@ -794,7 +772,7 @@ impl Dock {
 
 impl Docks {
     fn new() -> Self {
-        Self { wins: Vec::new(), running: Vec::new(), ids: HashMap::new(), order: Vec::new(), expanded: HashMap::new(), attention: HashSet::new(), bin_full: None, user_hidden: false, focus: None, shellhook: unsafe { RegisterWindowMessageW(windows::core::w!("SHELLHOOK")) }, job: None, tk: theme::APPLE, pack: None, preview: None, jump: Vec::new(), flights: Vec::new(), closings: Vec::new(), switching: false, follow: None, last_front: HWND::default() }
+        Self { wins: Vec::new(), running: Vec::new(), ids: HashMap::new(), order: Vec::new(), expanded: HashMap::new(), attention: HashSet::new(), bin_full: None, user_hidden: false, focus: None, shellhook: unsafe { RegisterWindowMessageW(windows::core::w!("SHELLHOOK")) }, job: None, tk: theme::APPLE, preview: None, jump: Vec::new(), flights: Vec::new(), closings: Vec::new(), switching: false, follow: None, last_front: HWND::default() }
     }
 
     fn win_of(&self, hwnd: HWND) -> Option<usize> {
@@ -810,29 +788,7 @@ pub fn icon_key(path: &str) -> u64 {
 /// Every icon key the dock may draw (kept when the shared thumbnail cache is pruned).
 pub fn icon_keys(a: &App) -> Vec<u64> {
     let Some(ds) = &a.dock else { return Vec::new() };
-    ds.wins.iter().flat_map(|d| d.slots.iter()).flat_map(|s| std::iter::once(s.icon_src()).chain(s.members.iter().map(|m| m.icon.as_str()))).filter(|p| !p.is_empty()).map(icon_key).collect()
-}
-
-/// The icon pack or style changed: reload the pack and redraw, without moving any window.
-pub fn relook(a: &mut App) {
-    let pack = if safe() { None } else { icons::load(&a.store.dock.icon_pack) };
-    let Some(ds) = a.dock.as_mut() else { return };
-    ds.pack = pack;
-    rebuild(a);
-    touch(a);
-}
-
-/// Apps an imported pack can be matched to: everything on the dock, then the Start menu's.
-pub fn app_refs(a: &App) -> Vec<import::AppRef> {
-    let mut v = dock_apps(a);
-    v.extend(a.apps.iter().map(|e| import::AppRef { id: e.id.clone(), name: e.name.clone() }));
-    v
-}
-
-/// The apps on the dock (pinned and running).
-pub fn dock_apps(a: &App) -> Vec<import::AppRef> {
-    let Some(d) = a.dock.as_ref().and_then(|ds| ds.wins.first()) else { return Vec::new() };
-    d.slots.iter().filter(|s| s.kind == SlotKind::App && !s.leaving).filter_map(|s| Some(import::AppRef { id: s.app.clone()?, name: s.name.clone() })).collect()
+    ds.wins.iter().flat_map(|d| d.slots.iter()).flat_map(|s| std::iter::once(s.icon.as_str()).chain(s.members.iter().map(|m| m.icon.as_str()))).filter(|p| !p.is_empty()).map(icon_key).collect()
 }
 
 /// Something the dock draws changed (a thumbnail arrived).
@@ -933,7 +889,6 @@ pub fn sync(a: &mut App) {
         preview::close(p);
     }
     ds.tk = if safe() { theme::APPLE } else { theme::resolve(&cfg.theme) };
-    ds.pack = if safe() { None } else { icons::load(&cfg.icon_pack) };
     if ds.tk.wallpaper {
         theme::refresh_wallpaper();
     }
@@ -1817,20 +1772,7 @@ fn compute_slots(ds: &mut Docks, cfg: &DockCfg, names: &[crate::launcher::AppEnt
     for s in extra.iter_mut() {
         s.minimized = minimized(&s.windows);
     }
-    // Custom icons, then the icon pack (its dark art in dark mode), then live tiles for apps
-    // still on their own icon. The style pack is applied over whichever answered, when drawn.
-    let dark = crate::quick::dark_mode();
     for s in slots.iter_mut().chain(extra.iter_mut()) {
-        if let Some(id) = s.ident() {
-            if let Some(p) = cfg.icons.get(&id) {
-                s.art = p.clone();
-            } else if let (Some(pack), SlotKind::App) = (&ds.pack, s.kind) {
-                match pack.find(&id, &s.name, dark) {
-                    Some(p) => s.art = p.to_string_lossy().to_string(),
-                    None => s.conform = pack.conform,
-                }
-            }
-        }
         s.live = live_kind(s);
     }
     ds.order.retain(|k| extra.iter().any(|s| &s.key == k));
@@ -1899,7 +1841,7 @@ fn add_minimized(slots: &mut Vec<Slot>, running: &[apps::WinApp]) {
             if s.name.is_empty() {
                 s.name = owner.map(|o| o.name.clone()).unwrap_or_default();
             }
-            s.icon = owner.map(|o| o.icon_src().to_string()).unwrap_or_else(|| w.exe.clone());
+            s.icon = owner.map(|o| o.icon.clone()).unwrap_or_else(|| w.exe.clone());
             s.app = owner.and_then(|o| o.app.clone());
             s.windows.push(w.hwnd);
             s
@@ -2030,7 +1972,7 @@ fn request_icons(a: &mut App) {
         a.prune_thumbs(); // the icons at the old size
     }
     let Some(d) = a.dock.as_ref().and_then(|ds| ds.wins.first()) else { return };
-    let srcs = d.slots.iter().flat_map(|s| std::iter::once(s.icon_src()).chain(s.members.iter().map(|m| m.icon.as_str())));
+    let srcs = d.slots.iter().flat_map(|s| std::iter::once(s.icon.as_str()).chain(s.members.iter().map(|m| m.icon.as_str())));
     let want: Vec<(u64, String)> = srcs.filter(|p| !p.is_empty()).map(|p| (icon_key(p), p.to_string())).filter(|(k, _)| !a.thumbs.contains_key(k) && a.icon_req.insert(*k)).collect();
     crate::sys::spawn_icons(want, icon_px() as i32);
 }
@@ -2406,17 +2348,7 @@ fn run_one(hwnd: HWND, job: Job) {
                     crate::with_app_pub(|a| on_msg(a, h, WM_MOUSELEAVE, WPARAM(0), LPARAM(0)));
                 }
             }
-            if cmd == M_ICON {
-                // The picker is modal: chosen with the app released, then stored per app.
-                let id = crate::with_app_pub(|a| a.dock.as_ref().and_then(|ds| ds.wins.get(win)).and_then(|d| d.slots.iter().find(|s| s.key == key)).and_then(|s| s.ident())).flatten();
-                if let (Some(id), Some(path)) = (id, crate::sys::pick_image(hwnd)) {
-                    crate::with_app_pub(|a| {
-                        a.store.dock.icons.insert(id, path);
-                        a.store.save();
-                        rebuild(a);
-                    });
-                }
-            } else if crate::with_app_pub(|a| menu_cmd(a, win, &key, cmd)) == Some(true) {
+            if crate::with_app_pub(|a| menu_cmd(a, win, &key, cmd)) == Some(true) {
                 crate::settings::open_at(crate::settings::SEC_DOCK);
             }
         }
@@ -2831,7 +2763,7 @@ fn set_hot(d: &mut Dock, hot: Option<String>, labels: bool) {
 /// Which live tile an app gets: Calendar shows today's date, Clock (Alarms & Clock) the time.
 fn live_kind(s: &Slot) -> u8 {
     let id = s.app.as_deref().unwrap_or("").to_lowercase();
-    if s.kind != SlotKind::App || !s.art.is_empty() {
+    if s.kind != SlotKind::App {
         0
     } else if id == START {
         3
@@ -3490,21 +3422,36 @@ fn start_hook(on: bool) {
 }
 
 /// Ends the processes behind `windows`, like Task Manager's End task: for an app that no longer
-/// answers. Never the shared hosts (a UWP app's frame host or Explorer, which run other windows too)
-/// and never Piko.
+/// answers. A Store app's window belongs to the shared frame host: its own process is the one
+/// behind the window inside it. Never the shared hosts themselves, and never Piko
+/// (`sys::end_processes`).
 pub fn end_task(windows: &[HWND]) {
+    unsafe extern "system" fn inner(c: HWND, lp: LPARAM) -> windows::core::BOOL {
+        let (host, found) = unsafe { &mut *(lp.0 as *mut (u32, u32)) };
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(c, Some(&mut pid)) };
+        if pid != 0 && pid != *host {
+            *found = pid;
+            return false.into();
+        }
+        true.into()
+    }
     let mut pids = HashSet::new();
     for h in windows {
         let mut pid = 0u32;
         unsafe { GetWindowThreadProcessId(*h, Some(&mut pid)) };
-        let host = crate::sys::window_exe(*h).is_some_and(|e| shared_host(&e));
-        if pid != 0 && pid != std::process::id() && !host {
+        if crate::sys::window_exe(*h).is_some_and(|e| shared_host(&e)) {
+            let mut seek = (pid, 0u32);
+            unsafe {
+                let _ = EnumChildWindows(Some(*h), Some(inner), LPARAM(&mut seek as *mut _ as isize));
+            }
+            pid = seek.1;
+        }
+        if pid != 0 {
             pids.insert(pid);
         }
     }
-    for pid in pids {
-        crate::sysmon::stop(pid);
-    }
+    crate::sys::end_processes(&pids.into_iter().collect::<Vec<_>>());
 }
 
 fn shared_host(exe: &str) -> bool {
@@ -3741,11 +3688,8 @@ const M_ADD_BIN: u32 = 10;
 const M_EMPTY_BIN: u32 = 11;
 const M_LEFT: u32 = 12;
 const M_RIGHT: u32 = 13;
-const M_ICON: u32 = 14;
-const M_ICON_RESET: u32 = 15;
 const M_GROUP_NEW: u32 = 16;
 const M_UNGROUP: u32 = 17;
-const M_PROFILE_NEW: u32 = 18;
 const M_END_TASK: u32 = 19;
 const M_ADD_START: u32 = 20;
 /// "All apps" on a page of "Add apps".
@@ -3753,9 +3697,8 @@ const M_APPS_BACK: u32 = 22;
 const M_ADD_APPS: u32 = 21;
 /// The Start button tile's app id: a drawn tile that opens the Start menu.
 pub const START: &str = "piko:start";
-/// "Add to group n" and "Profile n" entries.
+/// "Add to group n" entries.
 const M_GROUP: u32 = 300;
-const M_PROFILE: u32 = 400;
 const M_WINDOW: u32 = 100;
 /// The app's own jump list entries (`Docks::jump`).
 const M_JUMP: u32 = 500;
@@ -3781,10 +3724,9 @@ fn jump_list(ds: &Docks, s: &Slot) -> Vec<jumplist::Task> {
 }
 
 /// Segoe Fluent Icons for the dock's menu beyond the shared set: a window (Task View), End task
-/// (a blocked sign), a profile (a person), a separator (a bar) and a spacer (an empty square).
+/// (a blocked sign), a separator (a bar) and a spacer (an empty square).
 const WINDOW_GLYPH: char = '\u{E7C4}';
 const END_GLYPH: char = '\u{E733}';
-const PROFILE_GLYPH: char = '\u{E77B}';
 const SEPARATOR_GLYPH: char = '\u{E76F}';
 const SPACER_GLYPH: char = '\u{E739}';
 
@@ -3797,7 +3739,7 @@ fn menu_for(a: &mut App, wi: usize, key: &str) -> Vec<Entry> {
     let mut jump = Vec::new();
     if let Some(s) = d.slots.iter().find(|s| s.key == key) {
         // On top: what the menu is about, with its icon.
-        let image = a.thumbs.get(&icon_key(s.icon_src())).filter(|_| s.live == 0).map(|i| crate::gfx::Image::new(i.w, i.h, i.px.clone()));
+        let image = a.thumbs.get(&icon_key(&s.icon)).filter(|_| s.live == 0).map(|i| crate::gfx::Image::new(i.w, i.h, i.px.clone()));
         let sub = match s.kind {
             SlotKind::App if s.windows.len() > 1 => format!("{} windows open", s.windows.len()),
             SlotKind::App if !s.windows.is_empty() => "Open".to_string(),
@@ -3878,13 +3820,6 @@ fn menu_for(a: &mut App, wi: usize, key: &str) -> Vec<Entry> {
             e.push(Entry::item(M_UNGROUP, "Ungroup").icon(ic::APPS));
             e.push(Entry::item(M_REMOVE, "Remove from dock").icon(ic::REMOVE));
         }
-        if s.ident().is_some() {
-            e.push(Entry::Sep);
-            e.push(Entry::item(M_ICON, "Custom icon…").icon(ic::IMAGE));
-            if s.ident().is_some_and(|id| a.store.dock.icons.contains_key(&id)) {
-                e.push(Entry::item(M_ICON_RESET, "Original icon").icon(ic::REFRESH));
-            }
-        }
         // Moving without dragging (keyboard and screen-reader users).
         if s.item.is_some() {
             e.push(Entry::Sep);
@@ -3895,15 +3830,6 @@ fn menu_for(a: &mut App, wi: usize, key: &str) -> Vec<Entry> {
     if !e.is_empty() {
         e.push(Entry::Sep);
     }
-    // Profiles: separate item sets, one click apart.
-    let profiles = a.store.dock.profile_names();
-    if profiles.len() > 1 {
-        for (n, p) in profiles.iter().enumerate().take(50) {
-            e.push(Entry::check(M_PROFILE + n as u32, format!("Profile: {p}"), *p == a.store.dock.profile).icon(PROFILE_GLYPH));
-        }
-    }
-    e.push(Entry::item(M_PROFILE_NEW, "New profile").icon(PROFILE_GLYPH));
-    e.push(Entry::Sep);
     e.push(Entry::item(M_ADD_APPS, "Add apps…").icon(ic::ADD));
     e.push(Entry::item(M_ADD_SEP, "Add separator").icon(SEPARATOR_GLYPH));
     e.push(Entry::item(M_ADD_SPACE, "Add spacer").icon(SPACER_GLYPH));
@@ -3938,12 +3864,6 @@ fn menu_cmd(a: &mut App, wi: usize, key: &str, cmd: u32) -> bool {
                 jumplist::run(t);
             }
             false
-        }
-        M_ICON_RESET => {
-            if let Some(id) = slot.as_ref().and_then(|s| s.ident()) {
-                a.store.dock.icons.remove(&id);
-            }
-            true
         }
         M_LOCATION => {
             if let Some(s) = slot.as_ref().filter(|s| matches!(s.kind, SlotKind::File | SlotKind::Folder)) {
@@ -4013,7 +3933,7 @@ fn menu_cmd(a: &mut App, wi: usize, key: &str, cmd: u32) -> bool {
             });
             false
         }
-        M_GROUP_NEW | M_GROUP..M_PROFILE => {
+        M_GROUP_NEW | M_GROUP..M_JUMP => {
             let (Some(p), Some(app)) = (pos, slot.as_ref().and_then(|s| s.app.clone())) else { return false };
             if cmd == M_GROUP_NEW {
                 let id = a.store.dock.items[p].id;
@@ -4036,16 +3956,6 @@ fn menu_cmd(a: &mut App, wi: usize, key: &str, cmd: u32) -> bool {
                 for (n, app) in apps.into_iter().enumerate() {
                     a.store.dock.add(p + n, DockKind::App { app });
                 }
-            }
-            true
-        }
-        M_PROFILE_NEW => {
-            a.store.dock.new_profile();
-            true
-        }
-        c if (M_PROFILE..M_PROFILE + 100).contains(&c) => {
-            if let Some(n) = a.store.dock.profile_names().get((c - M_PROFILE) as usize) {
-                a.store.dock.switch_profile(n);
             }
             true
         }
@@ -4861,7 +4771,7 @@ otes.txt".into() }, DockKind::Separator, DockKind::RecycleBin]);
                 let (gx, gy, gw, gh) = (240, 270, (sr[2] * s) as i32 + 40, (sr[3] * s) as i32 + 60);
                 let px = crate::ocr::grab(gx, gy, gw, gh).expect("grab");
                 let mut px = px;
-                px.chunks_exact_mut(4).for_each(|p| p[3] = 255);
+                px.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = 255);
                 let png = crate::sys::png_bytes(gw as u32, gh as u32, &px).expect("png");
                 let file = std::path::PathBuf::from(&dir).join(format!("{}-{}.png", name.replace(' ', "_"), if appearance == 1 { "light" } else { "dark" }));
                 std::fs::write(file, png).expect("write");
@@ -5055,9 +4965,6 @@ otepad.exe".into() }, DockKind::Separator, DockKind::File { path: r"C:\Windows".
         assert_eq!(slots[0].members.len(), 2);
         assert_eq!(slots[0].windows, [HWND(7 as _)], "the group shows the dot of its open app");
         assert_eq!(slots[1].live, 2, "Alarms & Clock is a live clock");
-        // A custom icon turns the live tile off (the user chose that look).
-        cfg.icons.insert("microsoft.windowsalarms_8wekyb3d8bbwe!app".into(), r"C:\x.png".into());
-        assert_eq!(compute_slots(&mut ds, &cfg, &[], &HashMap::new())[1].live, 0);
     }
 
     /// Frame cost while the wave follows a pointer sweeping the row (a frame must fit well inside

@@ -760,7 +760,7 @@ mod tests {
                     let mut s = s.lock().unwrap();
                     s.pin = Some(o.pin.clone());
                     s.offer = Some(o);
-                    let _ = handle.as_ref().unwrap().decide(accept);
+                    handle.as_ref().unwrap().decide(accept);
                 }
                 Note::File(p) => s.lock().unwrap().files.push(p),
                 Note::Text(t) => s.lock().unwrap().texts.push(t),
@@ -847,7 +847,7 @@ mod tests {
             receive(tcp, &d, &mut |n| match n {
                 Note::Handle(h) => handle = Some(h),
                 Note::Ask(_) => {
-                    let _ = handle.as_ref().unwrap().decide(true);
+                    handle.as_ref().unwrap().decide(true);
                 }
                 _ => {}
             })
@@ -856,7 +856,7 @@ mod tests {
         let sent = send(&[addr], &me(), &What::Files(vec![src.join("big.bin")]), &mut |n| match n {
             Note::Handle(h) => handle = Some(h),
             Note::Progress { done, .. } if done > 1 << 20 => {
-                let _ = handle.as_ref().unwrap().cancel();
+                handle.as_ref().unwrap().cancel();
             }
             _ => {}
         });
@@ -880,10 +880,10 @@ mod tests {
             receive(tcp, &d, &mut |n| match n {
                 Note::Handle(h) => handle = Some(h),
                 Note::Ask(_) => {
-                    let _ = handle.as_ref().unwrap().decide(true);
+                    handle.as_ref().unwrap().decide(true);
                 }
                 Note::Progress { done, .. } if done > 1 << 20 => {
-                    let _ = handle.as_ref().unwrap().cancel();
+                    handle.as_ref().unwrap().cancel();
                 }
                 _ => {}
             })

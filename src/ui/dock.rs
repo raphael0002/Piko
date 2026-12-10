@@ -12,7 +12,7 @@ use windows::core::Interface;
 use windows::Win32::Graphics::Direct2D::ID2D1Geometry;
 
 use crate::dock::{icon_key, Dock, Slot, SlotKind};
-use crate::gfx::{hex, Align, Gfx, Image, Rgba, BOLD, MEDIUM, SEMIBOLD};
+use crate::gfx::{hex, Align, Image, Rgba, BOLD, MEDIUM, SEMIBOLD};
 use crate::dock::theme::{self, Indicator, Tokens};
 use crate::store::DockCfg;
 use crate::theme::{BLUE, ORANGE, RED, WHITE};
@@ -134,8 +134,7 @@ pub fn draw(d: &Dock, cfg: &DockCfg, tk: &Tokens, thumbs: &HashMap<u64, Image>, 
         }
     }
     let t = l.t;
-    // The style pack over every icon; the Mono theme is the Mono style.
-    let look_style = if tk.mono { crate::dock::icons::STYLE_MONO } else { cfg.icon_style };
+    let mono = tk.mono;
     // Lens: icons overlap, so the bigger ones are drawn last (on top).
     let mut order: Vec<usize> = (0..d.slots.len()).collect();
     if cfg.mag_style == 3 {
@@ -183,9 +182,9 @@ pub fn draw(d: &Dock, cfg: &DockCfg, tk: &Tokens, thumbs: &HashMap<u64, Image>, 
                         // `sync_window_thumbs`); a soft backing, and its app's icon at the corner.
                         g.fill_rrect(r[0], r[1], r[2], r[3], art * 0.14, hex(0xFFFFFF, 0.08 * a));
                         let b = art * 0.38;
-                        icon(d, slot, thumbs, look_style, [r[0] + r[2] - b * 0.8, r[1] + r[3] - b * 0.8, b, b], a);
+                        icon(d, slot, thumbs, mono, [r[0] + r[2] - b * 0.8, r[1] + r[3] - b * 0.8, b, b], a);
                     } else {
-                        icon(d, slot, thumbs, look_style, r, a * dim);
+                        icon(d, slot, thumbs, mono, r, a * dim);
                     }
                     // Pressed: the Mac darkens the icon rather than fading it.
                     let press = d.fx_press(&slot.key);
@@ -260,7 +259,7 @@ pub fn draw(d: &Dock, cfg: &DockCfg, tk: &Tokens, thumbs: &HashMap<u64, Image>, 
             let r = d.rect(gh.m - art / 2.0, gh.c - art / 2.0, art, art);
             let op = if gh.remove { 0.5 } else { 0.95 };
             if slot.icon_like() {
-                icon(d, slot, thumbs, look_style, r, op);
+                icon(d, slot, thumbs, mono, r, op);
             } else {
                 g.fill_rrect(r[0] + r[2] * 0.45, r[1], r[2] * 0.1, r[3], 1.0, hex(0xFFFFFF, 0.5));
             }
@@ -336,16 +335,13 @@ fn indicator(d: &Dock, tk: &Tokens, cx: f32, c: f32, size: f32, k: f32, col: Rgb
 }
 
 thread_local! {
-    /// Style packs: each icon restyled once (keyed by its thumbnail key and the style).
-    static STYLED: std::cell::RefCell<HashMap<(u64, u8), Image>> = std::cell::RefCell::new(HashMap::new());
-    /// Custom icons' visible bounds (keyed like the thumbnails).
-    static NORM: std::cell::RefCell<HashMap<u64, crate::dock::icons::Norm>> = std::cell::RefCell::new(HashMap::new());
+    /// The Mono theme's icons: each tinted once (keyed by its thumbnail key).
+    static MONO: std::cell::RefCell<HashMap<u64, Image>> = std::cell::RefCell::new(HashMap::new());
 }
 
 /// One icon in `r` (DIPs), from its 256 px source (high-quality cubic downscale), else a tile
-/// with the name's initial while the icon loads. Custom and icon-pack art is normalised: trimmed
-/// to its visible part and sized like a system icon, square full-bleed art rounded like one.
-fn icon(d: &Dock, slot: &Slot, thumbs: &HashMap<u64, Image>, style: u8, r: [f32; 4], op: f32) {
+/// with the name's initial while the icon loads. `mono`: in one accent tint (the Mono theme).
+fn icon(d: &Dock, slot: &Slot, thumbs: &HashMap<u64, Image>, mono: bool, r: [f32; 4], op: f32) {
     let g = &d.gfx;
     if slot.kind == SlotKind::Group {
         group_tile(d, slot, thumbs, r, op);
@@ -355,47 +351,45 @@ fn icon(d: &Dock, slot: &Slot, thumbs: &HashMap<u64, Image>, style: u8, r: [f32;
         live_tile(d, slot.live, r, op);
         return;
     }
-    let key = icon_key(slot.icon_src());
+    let key = icon_key(&slot.icon);
     let Some(img) = thumbs.get(&key) else {
         g.fill_rrect(r[0], r[1], r[2], r[3], r[2] * 0.22, hex(0xFFFFFF, 0.18 * op));
         let ch: String = slot.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
         g.text(&ch, r[0], r[1] + r[3] * 0.25, r[2], r[3] * 0.5, r[2] * 0.42, SEMIBOLD, Align::Center, hex(0xFFFFFF, 0.85 * op));
         return;
     };
-    // A "conform" pack draws the apps it doesn't cover in one tint, so mixed docks match.
-    let style = if slot.conform && style == 0 { crate::dock::icons::STYLE_MONO } else { style };
-    art(g, img, key, !slot.art.is_empty(), style, r, op);
-}
-
-/// Forget what was drawn from thumbnail `key` (its file now holds other art).
-pub fn forget(key: u64) {
-    STYLED.with(|m| m.borrow_mut().retain(|k, _| k.0 != key));
-    NORM.with(|m| m.borrow_mut().remove(&key));
-}
-
-/// An icon image in `r`, in a style pack's look. `custom` art (packs, custom icons) is
-/// normalised: trimmed to its visible part and sized like a system icon. Also used by Settings'
-/// icon gallery.
-pub fn art(g: &Gfx, img: &Image, key: u64, custom: bool, style: u8, r: [f32; 4], op: f32) {
-    let (q, round) = if custom {
-        let n = NORM.with(|m| *m.borrow_mut().entry(key).or_insert_with(|| crate::dock::icons::norm(img.w, img.h, &img.px)));
-        let q = crate::dock::icons::place(&n, r, 0.84);
-        (q, if n.full_bleed { r[2] * 0.84 * 0.225 } else { 0.0 })
-    } else {
-        (r, 0.0)
-    };
-    if style > 0 {
-        STYLED.with(|m| {
-            let mut m = m.borrow_mut();
-            if m.len() > 240 {
-                m.clear();
-            }
-            let styled = m.entry((key, style)).or_insert_with(|| Image::new(img.w, img.h, crate::dock::icons::style_px(img.w as usize, &img.px, style, theme::accent())));
-            g.image(styled, q[0], q[1], q[2], q[3], round, op);
-        });
-    } else {
-        g.image(img, q[0], q[1], q[2], q[3], round, op);
+    if !mono {
+        g.image(img, r[0], r[1], r[2], r[3], 0.0, op);
+        return;
     }
+    MONO.with(|m| {
+        let mut m = m.borrow_mut();
+        if m.len() > 240 {
+            m.clear();
+        }
+        let tinted = m.entry(key).or_insert_with(|| Image::new(img.w, img.h, mono_px(&img.px, theme::accent())));
+        g.image(tinted, r[0], r[1], r[2], r[3], 0.0, op);
+    });
+}
+
+/// Premultiplied BGRA pixels with their brightness mapped onto a ramp of `accent`. Done once per
+/// icon and cached by the caller, so it costs nothing per frame.
+fn mono_px(px: &[u8], accent: [f32; 3]) -> Vec<u8> {
+    let mut out = px.to_vec();
+    for p in out.as_chunks_mut::<4>().0 {
+        let a = p[3] as f32 / 255.0;
+        if a <= 0.0 {
+            continue;
+        }
+        // Premultiplied BGRA → straight RGB.
+        let c = [p[2] as f32 / 255.0 / a, p[1] as f32 / 255.0 / a, p[0] as f32 / 255.0 / a].map(|v| v.clamp(0.0, 1.0));
+        let l = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        let rgb = [0, 1, 2].map(|k| accent[k] * (0.35 + 0.65 * l) + (1.0 - accent[k]) * 0.55 * l * l);
+        for (k, ch) in [2usize, 1, 0].into_iter().enumerate() {
+            p[ch] = (rgb[k].clamp(0.0, 1.0) * a * 255.0).round() as u8;
+        }
+    }
+    out
 }
 
 /// A group: its first four apps in a 2 × 2 grid on a soft plate.
@@ -466,5 +460,27 @@ fn live_tile(d: &Dock, kind: u8, r: [f32; 4], op: f32) {
             g.line(cx, cy, cx + s * rad * len, cy - c * rad * len, (side * w).max(1.2), ink);
         }
         g.circle(cx, cy, side * 0.04, [ORANGE[0], ORANGE[1], ORANGE[2], op]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// One straight-colour RGBA pixel → premultiplied BGRA.
+    fn px(c: [u8; 4]) -> Vec<u8> {
+        let a = c[3] as f32 / 255.0;
+        vec![(c[2] as f32 * a) as u8, (c[1] as f32 * a) as u8, (c[0] as f32 * a) as u8, c[3]]
+    }
+
+    #[test]
+    fn mono_tints_by_brightness_and_keeps_alpha() {
+        let accent = [0.0, 0.47, 0.84];
+        // Two different hues of equal brightness come out the same colour.
+        let a = super::mono_px(&px([200, 0, 0, 255]), accent);
+        let g_eq: f32 = 0.2126 * 200.0 / 0.7152; // green as bright as that red
+        let b = super::mono_px(&px([0, g_eq.round() as u8, 0, 255]), accent);
+        assert!(a.iter().zip(&b).all(|(x, y)| x.abs_diff(*y) <= 2), "{a:?} vs {b:?}");
+        assert_eq!(a[3], 255);
+        // Transparent pixels stay transparent.
+        assert_eq!(super::mono_px(&[0, 0, 0, 0], accent), vec![0, 0, 0, 0]);
     }
 }

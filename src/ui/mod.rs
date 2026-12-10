@@ -94,8 +94,9 @@ fn ago(at_ms: i64, now: i64) -> String {
 
 /// A QR code on white, pixel-snapped so phones read it instantly. `cy` is its vertical centre;
 /// returns (left, size).
-fn draw_qr(g: &Gfx, s: f32, (n, mods): &(usize, Vec<bool>), x: f32, cy: f32, side: f32) -> (f32, f32) {
+pub(crate) fn draw_qr(g: &Gfx, s: f32, (n, mods): &(usize, Vec<bool>), x: f32, cy: f32, side: f32) -> (f32, f32) {
     let n = *n;
+    let light = g.light.replace(0.0); // scanners want dark modules on white, in either mode
     let px = ((side * s) / (n as f32 + 4.0)).floor().max(1.0); // whole physical pixels per module
     let full = px * (n as f32 + 4.0) / s;
     let (qx, qy) = ((x * s).round() / s, ((cy - full / 2.0) * s).round() / s);
@@ -115,6 +116,7 @@ fn draw_qr(g: &Gfx, s: f32, (n, mods): &(usize, Vec<bool>), x: f32, cy: f32, sid
             }
         }
     }
+    g.light.set(light);
     (qx, full)
 }
 
@@ -419,9 +421,11 @@ pub fn draw(app: &mut App) -> bool {
             let squash = if a.anim_ok && a.w.target > 1.0 { ((a.w.value - a.w.target) / a.w.target).clamp(0.0, 0.03) } else { 0.0 };
             let h = h * (1.0 - squash);
             let floating = a.store.settings.floating;
+            // Light mode lightens the open notch; closed it stays black, like the hardware.
+            g.light.set(if a.theme_dark() { 0.0 } else { smooth(rev) });
             let (tint, glass) = material(a, rev);
             // (the sign of the scale slot keys the shape cache on the style too)
-            if let Some(key) = g.shape_changed([x0, w, h, a.r.value, if floating { -a.scale } else { a.scale }, 0.0, 0.0], tint) {
+            if let Some(key) = g.shape_changed([x0, w, h, a.r.value, if floating { -a.scale } else { a.scale }, 0.0, 0.0], g.ink(tint)) {
                 // Composition edges are aliased: the glass clip sits 1 px inside the outline and the
                 // content clip 1.5 px outside, so the visible edge is the Direct2D fill below.
                 let px = |pad: f32| outline_pad(g, a.scale, x0, w, h, a.r.value, floating, pad / a.scale).and_then(|p| p.cast::<ID2D1Geometry>().ok());
@@ -610,7 +614,7 @@ fn line_swap(a: &App, g: &Gfx, key: &'static str, s: &str, x: f32, y: f32, w: f3
 /// eased by the compositor); static while the live waveform is off, motion is reduced, or
 /// battery saver is on.
 fn waveform(a: &App, g: &Gfx, x: f32, cy: f32, scale: f32) {
-    if a.store.settings.live_waveform && a.anim_ok && !a.saver {
+    if a.store.settings.live_waveform && a.anim_ok && !a.saver && !a.power_saver {
         g.bars_at.set(Some(([x, cy, 16.0 * scale, g.alpha.get()], a.accent)));
         return;
     }
@@ -624,7 +628,7 @@ fn waveform(a: &App, g: &Gfx, x: f32, cy: f32, scale: f32) {
 fn sweep(a: &App, g: &Gfx, x: f32, y: f32, w: f32, h: f32, c: Rgba) {
     g.fill_rrect(x, y, w, h, h / 2.0, with_alpha(c, 0.2));
     let seg = w * 0.32;
-    let t = if a.anim_ok && !a.saver { (clock() * 0.7).fract() } else { 0.34 };
+    let t = if a.anim_ok && !a.saver && !a.power_saver { (clock() * 0.7).fract() } else { 0.34 };
     let sx = x - seg + (w + seg) * t;
     let (l, r) = (sx.max(x), (sx + seg).min(x + w));
     if r > l {
@@ -770,7 +774,7 @@ fn art(a: &App, g: &Gfx, x: f32, y: f32, s: f32, r: f32, pop: f32) {
 /// A progress ring with a breathing core (focus, timer) at the pill's left.
 #[allow(clippy::too_many_arguments)]
 fn ring_pill(a: &App, g: &Gfx, x0: f32, cy: f32, progress: f32, col: Rgba, running: bool, pop: f32) {
-    let breath = if running && a.anim_ok && !a.saver { 0.55 + 0.45 * ((now_ms() % 4000) as f32 / 4000.0 * std::f32::consts::TAU).sin().abs() } else { 0.6 };
+    let breath = if running && a.anim_ok && !a.saver && !a.power_saver { 0.55 + 0.45 * ((now_ms() % 4000) as f32 / 4000.0 * std::f32::consts::TAU).sin().abs() } else { 0.6 };
     let ix = x0 + 24.0;
     scaled(g, pop, ix, cy, || {
         g.stroke_circle(ix, cy, 8.5, 2.8, hex(0xFFFFFF, 0.16));

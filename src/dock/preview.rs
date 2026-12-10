@@ -1,3 +1,5 @@
+// Adapted from Muelle (https://github.com/crafter-station/Muelle, commit c7ab0b7),
+// Copyright (c) 2026 Muelle contributors, used under the MIT License (the same terms as LICENSE).
 //! Window previews: hold the pointer on an open app (or scroll up on it) and its windows appear
 //! above the icon as live thumbnails. Click one to bring it forward, its × (or a middle-click)
 //! to close it. The thumbnails are DWM's own (`DwmRegisterThumbnail`): composited by the system,

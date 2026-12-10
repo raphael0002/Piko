@@ -19,3 +19,22 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+--------------------------------------------------------------------------------
+
+Third-party code
+
+The dock's genie animation (src/dock/flight.rs), window previews
+(src/dock/preview.rs) and progress bars on dock icons (src/dock/taskband.rs)
+are adapted from Muelle (https://github.com/crafter-station/Muelle, commit
+c7ab0b7), used under the same MIT License:
+
+    Copyright (c) 2026 Muelle contributors
+
+    The above MIT permission notice and warranty disclaimer apply to it.
+
+The Rust crates built into piko.exe carry their own permissive licences (MIT,
+Apache 2.0, ISC, BSD 3-Clause, Unicode v3). Release builds embed their notices;
+Piko shows them under Settings > About > Open-source licences. The Android
+companion uses AndroidX and Jetpack Compose (Apache 2.0) and Google Play
+services libraries (Android SDK License Agreement).

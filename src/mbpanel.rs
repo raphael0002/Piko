@@ -196,6 +196,7 @@ fn refresh(a: &mut App, kind: Kind) {
             a.mic_muted = crate::quick::mic_muted();
             // Changed in Settings meanwhile, or never read yet.
             a.dark = crate::quick::dark_mode();
+            a.power_saver = crate::quick::power_saver();
             if let Some(b) = crate::quick::read_brightness() {
                 a.brightness = b as f32 / 100.0;
             }
@@ -407,7 +408,7 @@ fn signature(a: &App, p: &Panel) -> u64 {
     std::mem::discriminant(&p.kind).hash(&mut s);
     match p.kind {
         Kind::Control => {
-            (a.radios.wifi, a.radios.bluetooth, a.dark, a.awake, a.mic_muted, a.muted).hash(&mut s);
+            (a.radios.wifi, a.radios.bluetooth, a.power_saver, a.awake, a.mic_muted, a.muted).hash(&mut s);
             ((a.brightness * 100.0) as i32, (a.volume_level() * 100.0) as i32).hash(&mut s);
             a.net.as_ref().map(|n| (n.online, n.wifi, n.name.clone())).hash(&mut s);
             a.bt.iter().filter(|d| d.connected).count().hash(&mut s);
@@ -748,7 +749,7 @@ fn control(a: &App, dc: &mut Dc) -> f32 {
     y += th + 8.0;
     // ---- quick switches ----
     let mic_off = a.mic_muted == Some(true);
-    let tiles = [(4u8, ic::DARK, "Dark mode", a.dark), (3, ic::SUN, "Keep awake", a.awake), (2, if mic_off { ic::MIC_OFF } else { ic::MIC }, "Mic off", mic_off), (5, ic::SCISSORS, "Snip", false)];
+    let tiles = [(6u8, ic::LEAF, "Power saver", a.power_saver), (3, ic::SUN, "Keep awake", a.awake), (2, if mic_off { ic::MIC_OFF } else { ic::MIC }, "Mic off", mic_off), (5, ic::SCISSORS, "Snip", false)];
     let sw = (W - PAD * 2.0 - 8.0 * 3.0) / 4.0;
     let sh = 66.0;
     for (i, (q, glyph, label, on)) in tiles.into_iter().enumerate() {
@@ -1462,7 +1463,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 }
 
 /// A background app right-clicked: its actions in a menu beside the panel, which stays open.
-/// A click back on the panel goes on to it; a choice closes both.
+/// Open and the like close both; Close and End task close only the menu. The click that closes
+/// the menu (the menu takes it) goes on: to the panel or the bar (the same bar item closes the
+/// panel, another switches it); anywhere else it closes the panel too.
 fn run_pending(hwnd: HWND) {
     let Some((i, row)) = PANEL.with(|p| p.try_borrow_mut().ok()?.as_mut()?.pending.take()) else { return };
     let Some(Some(app)) = crate::with_app_pub(|a| crate::menubar::tray_apps(a).into_iter().nth(i)) else { return };
@@ -1470,23 +1473,36 @@ fn run_pending(hwnd: HWND) {
     let _ = unsafe { GetWindowRect(hwnd, &mut wr) };
     let chosen = crate::menubar::tray_actions(hwnd, app, wr, row);
     with_panel(|p| p.press = None);
-    if chosen {
-        close();
-    } else if let crate::menu::Closed::Outside(pt, right) = crate::menu::closed() {
-        if pt.x >= wr.left && pt.x < wr.right && pt.y >= wr.top && pt.y < wr.bottom {
-            let mut c = pt;
-            unsafe {
-                let _ = ScreenToClient(hwnd, &mut c);
-                let lp = LPARAM(((c.y as isize & 0xffff) << 16) | (c.x as isize & 0xffff));
-                let _ = PostMessageW(Some(hwnd), WM_MOUSEMOVE, WPARAM(0), lp);
-                if !right {
-                    let _ = PostMessageW(Some(hwnd), WM_LBUTTONDOWN, WPARAM(0), lp);
+    match chosen {
+        Some(true) => close(),
+        Some(false) => {}
+        None => {
+            if let crate::menu::Closed::Outside(pt, right) = crate::menu::closed() {
+                let inside = pt.x >= wr.left && pt.x < wr.right && pt.y >= wr.top && pt.y < wr.bottom;
+                let target = if inside { hwnd } else { unsafe { WindowFromPoint(pt) } };
+                if inside || crate::menubar::is_bar(target) {
+                    click(target, pt, right);
+                } else {
+                    close();
                 }
-                let _ = PostMessageW(Some(hwnd), if right { WM_RBUTTONUP } else { WM_LBUTTONUP }, WPARAM(0), lp);
             }
         }
     }
     crate::with_app_pub(frame);
+}
+
+/// Replays a click at screen point `pt` on window `h` (one of Piko's).
+fn click(h: HWND, pt: POINT, right: bool) {
+    let mut c = pt;
+    unsafe {
+        let _ = ScreenToClient(h, &mut c);
+        let lp = LPARAM(((c.y as isize & 0xffff) << 16) | (c.x as isize & 0xffff));
+        let _ = PostMessageW(Some(h), WM_MOUSEMOVE, WPARAM(0), lp);
+        if !right {
+            let _ = PostMessageW(Some(h), WM_LBUTTONDOWN, WPARAM(1), lp);
+        }
+        let _ = PostMessageW(Some(h), if right { WM_RBUTTONUP } else { WM_LBUTTONUP }, WPARAM(0), lp);
+    }
 }
 
 fn on_input(a: &mut App, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
@@ -1679,7 +1695,7 @@ mod tests {
             let px = crate::ocr::grab(r.left, r.top, w, h).expect("screen pixels");
             if let Some(dir) = std::env::var_os("PIKO_SHOTS") {
                 let mut png = px.clone();
-                png.chunks_exact_mut(4).for_each(|p| p[3] = 255);
+                png.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = 255);
                 let _ = std::fs::write(std::path::PathBuf::from(dir).join("panel.png"), crate::sys::png_bytes(w as u32, h as u32, &png).unwrap());
             }
             // Empty padding along the bottom, a quarter in from each side (BGRA).

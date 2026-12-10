@@ -101,7 +101,7 @@ pub fn parse(bytes: &[u8]) -> Vec<Task> {
             Some(0) => {
                 let Some(len) = read(&s, 2).map(|b| u16::from_le_bytes([b[0], b[1]]) as usize) else { break };
                 let Some(raw) = read(&s, len * 2) else { break };
-                let w: Vec<u16> = raw.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+                let w: Vec<u16> = raw.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
                 let Some(n) = read_u32(&s) else { break };
                 (Some(indirect(&String::from_utf16_lossy(&w))), n)
             }

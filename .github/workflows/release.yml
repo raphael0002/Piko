@@ -3,8 +3,12 @@
 #   piko-companion.apk   the Android companion, signed with the release keystore
 #   latest.json           the in-app updater's feed: version, URL, SHA-256 and Ed25519 signature
 #   SHA256SUMS.txt        checksums of the three above
-#   LICENSE, THIRD_PARTY_NOTICES.md, THIRD_PARTY_LICENSES.md   the licence and the notices of included code
+#   LICENSE               the licence (the crates' notices are built into piko.exe)
 # On a public repository, piko.exe and the APK also get a signed build-provenance attestation (`gh attestation verify <file> -R <repo>`).
+#
+# Releases go to this repository, or, with the repository variable RELEASES_REPO set (owner/name
+# of a public repository) and the secret RELEASES_TOKEN (a fine-grained token with Contents:
+# write on it), to that one: the source can stay private while anyone can download updates.
 #
 # Repository secrets it needs (Settings → Secrets and variables → Actions):
 #   PIKO_UPDATE_KEY                Ed25519 private key (PEM) whose public half is in src/setup.rs
@@ -53,14 +57,38 @@ jobs:
       # No build cache here: a release is built from scratch, from the tagged source only.
       - name: Test
         run: cargo test --locked
+      - name: Gather the crates' licences
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo install cargo-about --locked --features cli
+          cat > "$RUNNER_TEMP/about.toml" <<'TOML'
+          accepted = ["MIT", "Apache-2.0", "ISC", "BSD-3-Clause", "Unicode-3.0", "Unlicense"]
+          targets = ["x86_64-pc-windows-msvc"]
+          ignore-build-dependencies = true
+          ignore-dev-dependencies = true
+          TOML
+          cat > "$RUNNER_TEMP/about.hbs" <<'HBS'
+          Open-source Rust crates built into piko.exe, with their licences.
+          {{#each licenses}}
+
+          ================================================================================
+          {{{name}}}
+          Used by: {{#each used_by}}{{crate.name}} {{crate.version}}{{#unless @last}}, {{/unless}}{{/each}}
+
+          {{{text}}}
+          {{/each}}
+          HBS
+          cargo about generate -c "$RUNNER_TEMP/about.toml" "$RUNNER_TEMP/about.hbs" -o "$RUNNER_TEMP/notices.txt"
+          echo "PIKO_NOTICES=$RUNNER_TEMP/notices.txt" >> "$GITHUB_ENV"
       - name: Build
         env:
           # The in-app updater reads the feed of the repository it was built from.
-          PIKO_FEED: https://github.com/${{ github.repository }}/releases/latest/download/latest.json
+          PIKO_FEED: https://github.com/${{ vars.RELEASES_REPO || github.repository }}/releases/latest/download/latest.json
         run: cargo build --release --locked
-      - name: Gather the exe and its licences
+      - name: Gather the exe and its licence
         shell: bash
-        run: mkdir out && cp target/release/piko.exe LICENSE THIRD_PARTY_NOTICES.md THIRD_PARTY_LICENSES.md out/
+        run: mkdir out && cp target/release/piko.exe LICENSE out/
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows
@@ -145,7 +173,7 @@ jobs:
         env:
           PIKO_UPDATE_KEY: ${{ secrets.PIKO_UPDATE_KEY }}
           VERSION: ${{ needs.windows.outputs.version }}
-          REPO: ${{ github.repository }}
+          REPO: ${{ vars.RELEASES_REPO || github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
@@ -176,15 +204,17 @@ jobs:
             dist/piko-companion.apk
       - name: Create the release
         env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
+          # A separate public releases repository needs a token that can write to it.
+          GH_TOKEN: ${{ vars.RELEASES_REPO && secrets.RELEASES_TOKEN || github.token }}
+          REPO: ${{ vars.RELEASES_REPO || github.repository }}
           TAG: ${{ github.ref_name }}
           VERSION: ${{ needs.windows.outputs.version }}
         run: |
           set -euo pipefail
-          flags=(--verify-tag --generate-notes --title "Piko $VERSION")
+          flags=(--generate-notes --title "Piko $VERSION")
+          # In this repository the tag already exists; a separate releases repository gets it made.
+          if [ "$REPO" = "$GITHUB_REPOSITORY" ]; then flags+=(--verify-tag); fi
           # v1.2.0-beta.1 and the like are pre-releases: the updater's "latest" feed skips them.
           case "$TAG" in *-*) flags+=(--prerelease) ;; esac
           gh release create "$TAG" --repo "$REPO" "${flags[@]}" \
-            dist/piko.exe dist/piko-companion.apk dist/latest.json dist/SHA256SUMS.txt \
-            dist/LICENSE dist/THIRD_PARTY_NOTICES.md dist/THIRD_PARTY_LICENSES.md
+            dist/piko.exe dist/piko-companion.apk dist/latest.json dist/SHA256SUMS.txt dist/LICENSE

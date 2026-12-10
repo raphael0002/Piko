@@ -70,7 +70,6 @@ pub const WM_APP_RUN: u32 = WM_APP + 42; // Box<runner::Finished>
 pub const WM_APP_UPDATE: u32 = WM_APP + 96; // setup::state() changed
 pub const WM_APP_MIXER: u32 = WM_APP + 43; // Box<Vec<MixerApp>>
 pub const WM_APP_PICKED: u32 = WM_APP + 44; // Box<Vec<String>>: files chosen in the Open dialog
-pub const WM_APP_ICONPACK: u32 = WM_APP + 45; // Box<Result<dock::import::Report, String>>: an icon pack import finished
 
 pub fn hwnd() -> HWND {
     HWND(HWND_RAW.load(Ordering::Relaxed) as *mut _)
@@ -235,33 +234,6 @@ pub fn decode_largest(bytes: &[u8], max: u32) -> Option<(u32, u32, Pixels)> {
     }
 }
 
-/// Write premultiplied BGRA pixels as a PNG.
-pub fn save_png(path: &std::path::Path, w: u32, h: u32, px: &[u8]) -> bool {
-    let Some(f) = wic() else { return false };
-    (|| -> Option<()> {
-        unsafe {
-            let bmp = f.CreateBitmapFromMemory(w, h, &GUID_WICPixelFormat32bppPBGRA, w * 4, px).ok()?;
-            let conv = f.CreateFormatConverter().ok()?;
-            conv.Initialize(&bmp, &GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
-            let stream = f.CreateStream().ok()?;
-            stream.InitializeFromFilename(&HSTRING::from(path.as_os_str()), GENERIC_WRITE.0).ok()?;
-            let enc = f.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null()).ok()?;
-            enc.Initialize(&stream, WICBitmapEncoderNoCache).ok()?;
-            let (mut fe, mut props) = (None, None);
-            enc.CreateNewFrame(&mut fe, &mut props).ok()?;
-            let fe = fe?;
-            fe.Initialize(props.as_ref()).ok()?;
-            fe.SetSize(w, h).ok()?;
-            let mut pf = GUID_WICPixelFormat32bppBGRA;
-            fe.SetPixelFormat(&mut pf).ok()?;
-            fe.WriteSource(&conv, std::ptr::null()).ok()?;
-            fe.Commit().ok()?;
-            enc.Commit().ok()
-        }
-    })()
-    .is_some()
-}
-
 /// Opaque BGRA pixels as PNG bytes (lossless), in memory. Decode with `decode_largest`.
 pub fn png_bytes(w: u32, h: u32, px: &[u8]) -> Option<Vec<u8>> {
     use windows::Win32::System::Com::{STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET};
@@ -321,7 +293,7 @@ pub fn spawn_icons(items: Vec<(u64, String)>, size: i32) {
     std::thread::spawn(move || {
         com_mta();
         for (key, path) in items {
-            // Image files (custom and icon-pack icons) are drawn as themselves, not as their file-type icon.
+            // Image files (a picture kept on the dock) are drawn as themselves, not as their file-type icon.
             let image = std::path::Path::new(&path).extension().is_some_and(|x| ["png", "jpg", "jpeg", "bmp", "ico"].iter().any(|e| x.eq_ignore_ascii_case(e)));
             let flags = if image { SIIGBF_BIGGERSIZEOK } else { SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK };
             if let Some((w, h, px)) = thumb_flags(&path, size, flags) {
@@ -363,8 +335,8 @@ fn thumb_flags(path: &str, size: i32, flags: SIIGBF) -> Option<(u32, u32, Vec<u8
         let _ = DeleteObject(hbmp.into());
         let (w, h, mut px) = out?;
         // Opaque thumbnails often come back with alpha = 0 everywhere.
-        if px.chunks_exact(4).all(|p| p[3] == 0) {
-            px.chunks_exact_mut(4).for_each(|p| p[3] = 255);
+        if px.as_chunks::<4>().0.iter().all(|p| p[3] == 0) {
+            px.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = 255);
         }
         Some((w, h, px))
     }
@@ -383,7 +355,7 @@ pub fn icon_pixels(icon: HICON, max: u32) -> Option<(u32, u32, Vec<u8>)> {
 /// Dominant, slightly saturated color of an image, for tinting UI.
 pub fn accent(px: &[u8]) -> [f32; 3] {
     let (mut r, mut g, mut b, mut wsum) = (0f32, 0f32, 0f32, 0f32);
-    for p in px.chunks_exact(4).step_by(7) {
+    for p in px.as_chunks::<4>().0.iter().step_by(7) {
         let (pb, pg, pr) = (p[0] as f32, p[1] as f32, p[2] as f32);
         let mx = pr.max(pg).max(pb);
         let mn = pr.min(pg).min(pb);
@@ -760,7 +732,7 @@ pub fn refresh_shell_icon(path: &std::path::Path) {
 pub fn app_icon() -> Option<HICON> {
     unsafe {
         let inst = GetModuleHandleW(None).ok()?;
-        LoadIconW(Some(inst.into()), PCWSTR::from_raw(1 as *const u16)).ok()
+        LoadIconW(Some(inst.into()), PCWSTR::from_raw(std::ptr::dangling::<u16>())).ok()
     }
 }
 
@@ -857,6 +829,28 @@ pub fn fg_layout() -> isize {
         let fg = GetForegroundWindow();
         let tid = GetWindowThreadProcessId(fg, None);
         GetKeyboardLayout(tid).0 as isize
+    }
+}
+
+/// Switches the app in front to the next keyboard layout at once (Win+Space's flyout is slow
+/// and takes a second press). Returns the new layout, None if there is no other one.
+pub fn next_layout() -> Option<isize> {
+    unsafe {
+        let mut list = [HKL::default(); 32];
+        let n = GetKeyboardLayoutList(Some(&mut list)).clamp(0, 32) as usize;
+        let list = &list[..n];
+        let fg = GetForegroundWindow();
+        if list.len() < 2 || fg.is_invalid() {
+            return None;
+        }
+        let now = fg_layout();
+        let next = list[list.iter().position(|h| h.0 as isize == now).map_or(0, |i| (i + 1) % list.len())];
+        // The focused control of the app in front takes the request (its window passes it on).
+        let mut gui = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+        let tid = GetWindowThreadProcessId(fg, None);
+        let target = if GetGUIThreadInfo(tid, &mut gui).is_ok() && !gui.hwndFocus.is_invalid() { gui.hwndFocus } else { fg };
+        PostMessageW(Some(target), WM_INPUTLANGCHANGEREQUEST, WPARAM(0), LPARAM(next.0 as isize)).ok()?;
+        Some(next.0 as isize)
     }
 }
 
@@ -1684,6 +1678,77 @@ pub fn running_exes() -> Vec<String> {
     out
 }
 
+/// When process `pid` started (100 ns ticks), if it can be asked.
+fn started(pid: u32) -> Option<u64> {
+    use windows::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let (mut c, mut e, mut k, mut u) = Default::default();
+        let ok = GetProcessTimes(h, &mut c, &mut e, &mut k, &mut u).is_ok();
+        let _ = CloseHandle(h);
+        ok.then_some(((c.dwHighDateTime as u64) << 32) | c.dwLowDateTime as u64)
+    }
+}
+
+/// Programs End task never touches: Windows itself, and the shell every app shares.
+const PROTECTED: [&str; 9] = ["explorer.exe", "dwm.exe", "csrss.exe", "svchost.exe", "winlogon.exe", "services.exe", "lsass.exe", "wininit.exe", "applicationframehost.exe"];
+
+/// Ends processes `pids` and everything they started (helpers, renderers, watchdogs that would
+/// bring the app back), like Task Manager's End process tree. A child counts only if it started
+/// after its parent, so a reused process id is never hit. What Windows refuses (an app running as
+/// administrator) goes to one elevated `taskkill`, which asks first.
+pub fn end_processes(pids: &[u32]) {
+    use windows::Win32::System::Diagnostics::ToolHelp::*;
+    use windows::Win32::System::Threading::{OpenProcess, TerminateProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE};
+    let mut procs: Vec<(u32, u32, String)> = Vec::new();
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return };
+        let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut more = Process32FirstW(snap, &mut e).is_ok();
+        while more {
+            let n = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
+            procs.push((e.th32ProcessID, e.th32ParentProcessID, String::from_utf16_lossy(&e.szExeFile[..n]).to_ascii_lowercase()));
+            more = Process32NextW(snap, &mut e).is_ok();
+        }
+        let _ = CloseHandle(snap);
+    }
+    let me = std::process::id();
+    let ok = |pid: u32| pid > 4 && pid != me && procs.iter().find(|p| p.0 == pid).is_some_and(|p| !PROTECTED.contains(&p.2.as_str()));
+    let mut tree: Vec<u32> = pids.iter().copied().filter(|&p| ok(p)).collect();
+    let mut i = 0;
+    while i < tree.len() {
+        let parent = tree[i];
+        let born = started(parent);
+        for &(pid, ppid, _) in &procs {
+            if ppid == parent && ok(pid) && !tree.contains(&pid) && born.is_some_and(|b| started(pid).is_some_and(|c| c >= b)) {
+                tree.push(pid);
+            }
+        }
+        i += 1;
+    }
+    let refused: Vec<u32> = tree
+        .into_iter()
+        .filter(|&pid| unsafe {
+            match OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, false, pid) {
+                Ok(h) => {
+                    // One that ended by itself meanwhile also refuses: it needs no elevation.
+                    let ended = TerminateProcess(h, 1).is_ok() || WaitForSingleObject(h, 0) == WAIT_OBJECT_0;
+                    let _ = CloseHandle(h);
+                    !ended
+                }
+                Err(e) => e.code() == ERROR_ACCESS_DENIED.to_hresult(),
+            }
+        })
+        .collect();
+    if !refused.is_empty() {
+        let args: String = refused.iter().map(|p| format!(" /PID {p}")).collect();
+        let params = HSTRING::from(format!("/F /T{args}"));
+        unsafe {
+            let _ = windows::Win32::UI::Shell::ShellExecuteW(None, windows::core::w!("runas"), windows::core::w!("taskkill.exe"), &params, None, SW_HIDE);
+        }
+    }
+}
+
 // ---------------- files ----------------
 
 /// Put files on the clipboard the way Explorer's Copy does (paste into chats, mail, folders).
@@ -1761,53 +1826,6 @@ pub fn pick_files(owner: HWND) {
         if !out.is_empty() {
             post(WM_APP_PICKED, out);
         }
-    }
-}
-
-/// The Open dialog for one image (custom dock icons). Modal: call only while the app isn't borrowed.
-pub fn pick_image(owner: HWND) -> Option<String> {
-    unsafe {
-        let d = CoCreateInstance::<_, IFileOpenDialog>(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
-        let _ = d.SetOptions(FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM);
-        let _ = d.SetTitle(&HSTRING::from("Choose an icon"));
-        let types = [
-            windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC { pszName: windows::core::w!("Images"), pszSpec: windows::core::w!("*.png;*.ico;*.jpg;*.jpeg;*.bmp") },
-            windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC { pszName: windows::core::w!("All files"), pszSpec: windows::core::w!("*.*") },
-        ];
-        let _ = d.SetFileTypes(&types);
-        d.Show(Some(owner)).ok()?;
-        let item = d.GetResult().ok()?;
-        let p = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
-        let s = p.to_string().ok();
-        CoTaskMemFree(Some(p.0 as _));
-        s
-    }
-}
-
-/// The Open dialog for icon packs: zips or images, several at once. Modal: call only while the
-/// app isn't borrowed.
-pub fn pick_pack(owner: HWND) -> Vec<std::path::PathBuf> {
-    unsafe {
-        let Ok(d) = CoCreateInstance::<_, IFileOpenDialog>(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) else { return Vec::new() };
-        let _ = d.SetOptions(FOS_ALLOWMULTISELECT | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM);
-        let _ = d.SetTitle(&HSTRING::from("Choose an icon pack (a zip, or icon images)"));
-        let types = [
-            windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC { pszName: windows::core::w!("Icon packs and icons"), pszSpec: windows::core::w!("*.zip;*.png;*.ico;*.icns;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff;*.webp;*.heic") },
-            windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC { pszName: windows::core::w!("All files"), pszSpec: windows::core::w!("*.*") },
-        ];
-        let _ = d.SetFileTypes(&types);
-        if d.Show(Some(owner)).is_err() {
-            return Vec::new();
-        }
-        let Ok(items) = d.GetResults() else { return Vec::new() };
-        let mut out = Vec::new();
-        for i in 0..items.GetCount().unwrap_or(0) {
-            if let Ok(p) = items.GetItemAt(i).and_then(|it| it.GetDisplayName(SIGDN_FILESYSPATH)) {
-                out.push(std::path::PathBuf::from(p.to_string().unwrap_or_default()));
-                CoTaskMemFree(Some(p.0 as _));
-            }
-        }
-        out
     }
 }
 
@@ -1996,7 +2014,7 @@ pub fn protect(s: &str) -> String {
 pub fn unprotect(hex: &str) -> Option<String> {
     use windows::Win32::Security::Cryptography::*;
     // ASCII only: byte-pair slicing below would split a multibyte char of a corrupt config and panic.
-    if hex.is_empty() || hex.len() % 2 != 0 || !hex.is_ascii() {
+    if hex.is_empty() || !hex.len().is_multiple_of(2) || !hex.is_ascii() {
         return None;
     }
     let bytes: Vec<u8> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16)).collect::<std::result::Result<_, _>>().ok()?;
@@ -2034,6 +2052,46 @@ pub fn set_hotkey(hwnd: HWND, on: bool) {
             let _ = RegisterHotKey(Some(hwnd), HOTKEY_ID, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, b'N' as u32);
         }
     }
+}
+
+/// A program's own name from its version info ("Windows Terminal" for WindowsTerminal.exe), as
+/// Task Manager shows it. Cached: the bar asks on every change of the app in front.
+pub fn file_description(path: &str) -> Option<String> {
+    use std::collections::HashMap;
+    use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
+    thread_local! {
+        static CACHE: std::cell::RefCell<HashMap<String, Option<String>>> = std::cell::RefCell::new(HashMap::new());
+    }
+    if let Some(hit) = CACHE.with(|c| c.borrow().get(path).cloned()) {
+        return hit;
+    }
+    let found = (|| unsafe {
+        let p = HSTRING::from(path);
+        let size = GetFileVersionInfoSizeW(&p, None);
+        if size == 0 {
+            return None;
+        }
+        let mut buf = vec![0u8; size as usize];
+        GetFileVersionInfoW(&p, None, size, buf.as_mut_ptr() as _).ok()?;
+        let query = |key: &str| -> Option<(*const u8, u32)> {
+            let (mut ptr, mut len) = (std::ptr::null_mut(), 0u32);
+            VerQueryValueW(buf.as_ptr() as _, &HSTRING::from(key), &mut ptr, &mut len).as_bool().then_some((ptr as *const u8, len))
+        };
+        // The first language the file has, else US English in Unicode.
+        let lang = match query(r"\VarFileInfo\Translation") {
+            Some((t, n)) if n >= 4 => {
+                let w = std::slice::from_raw_parts(t as *const u16, 2);
+                format!("{:04x}{:04x}", w[0], w[1])
+            }
+            _ => "040904b0".to_string(),
+        };
+        let (s, n) = query(&format!(r"\StringFileInfo\{lang}\FileDescription"))?;
+        let w = std::slice::from_raw_parts(s as *const u16, n as usize);
+        let text = String::from_utf16_lossy(w).trim_end_matches('\0').trim().to_string();
+        (!text.is_empty()).then_some(text)
+    })();
+    CACHE.with(|c| c.borrow_mut().insert(path.to_string(), found.clone()));
+    found
 }
 
 #[cfg(test)]
@@ -2105,7 +2163,7 @@ mod tests {
             }
         }
         // On grey, so the icons' own edges show.
-        for p in sheet.chunks_exact_mut(4) {
+        for p in sheet.as_chunks_mut::<4>().0 {
             let a = p[3] as u32;
             for c in &mut p[..3] {
                 *c = (*c as u32 + 70 * (255 - a) / 255) as u8;
@@ -2226,7 +2284,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         // 3x2 24-bit BMP, rows padded to 4 bytes, bottom-up.
         let (w, h) = (3u32, 2u32);
-        let row = ((w * 3 + 3) / 4) * 4;
+        let row = (w * 3).div_ceil(4) * 4;
         let mut b = Vec::new();
         b.extend_from_slice(b"BM");
         b.extend_from_slice(&(54 + row * h).to_le_bytes());
@@ -2295,44 +2353,4 @@ mod tests {
         assert_eq!(super::consent_app_name("Microsoft.WindowsCamera_8wekyb3d8bbwe"), "WindowsCamera");
         assert_eq!(super::consent_app_name("Discord"), "Discord");
     }
-}
-
-/// A program's own name from its version info ("Windows Terminal" for WindowsTerminal.exe), as
-/// Task Manager shows it. Cached: the bar asks on every change of the app in front.
-pub fn file_description(path: &str) -> Option<String> {
-    use std::collections::HashMap;
-    use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
-    thread_local! {
-        static CACHE: std::cell::RefCell<HashMap<String, Option<String>>> = std::cell::RefCell::new(HashMap::new());
-    }
-    if let Some(hit) = CACHE.with(|c| c.borrow().get(path).cloned()) {
-        return hit;
-    }
-    let found = (|| unsafe {
-        let p = HSTRING::from(path);
-        let size = GetFileVersionInfoSizeW(&p, None);
-        if size == 0 {
-            return None;
-        }
-        let mut buf = vec![0u8; size as usize];
-        GetFileVersionInfoW(&p, None, size, buf.as_mut_ptr() as _).ok()?;
-        let query = |key: &str| -> Option<(*const u8, u32)> {
-            let (mut ptr, mut len) = (std::ptr::null_mut(), 0u32);
-            VerQueryValueW(buf.as_ptr() as _, &HSTRING::from(key), &mut ptr, &mut len).as_bool().then_some((ptr as *const u8, len))
-        };
-        // The first language the file has, else US English in Unicode.
-        let lang = match query(r"\VarFileInfo\Translation") {
-            Some((t, n)) if n >= 4 => {
-                let w = std::slice::from_raw_parts(t as *const u16, 2);
-                format!("{:04x}{:04x}", w[0], w[1])
-            }
-            _ => "040904b0".to_string(),
-        };
-        let (s, n) = query(&format!(r"\StringFileInfo\{lang}\FileDescription"))?;
-        let w = std::slice::from_raw_parts(s as *const u16, n as usize);
-        let text = String::from_utf16_lossy(w).trim_end_matches('\0').trim().to_string();
-        (!text.is_empty()).then_some(text)
-    })();
-    CACHE.with(|c| c.borrow_mut().insert(path.to_string(), found.clone()));
-    found
 }

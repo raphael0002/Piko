@@ -359,16 +359,21 @@ pub fn check(hwnd: isize) {
     }
     set(Update::Checking, hwnd);
     std::thread::spawn(move || {
+        let offline = || "Couldn't reach the update server. Check the connection and try again.".to_string();
         let body = (|| {
-            let uri = windows::Foundation::Uri::CreateUri(&HSTRING::from(FEED)).ok()?;
-            Some(http()?.GetStringAsync(&uri).ok()?.join().ok()?.to_string())
+            let uri = windows::Foundation::Uri::CreateUri(&HSTRING::from(FEED)).map_err(|_| offline())?;
+            let resp = http().ok_or_else(offline)?.GetAsync(&uri).and_then(|op| op.join()).map_err(|_| offline())?;
+            match resp.StatusCode().map_err(|_| offline())?.0 {
+                200..=299 => resp.Content().and_then(|c| c.ReadAsStringAsync()).and_then(|op| op.join()).map(|s| s.to_string()).map_err(|_| offline()),
+                404 => Err("No update has been published yet. Try again later.".into()),
+                code => Err(format!("The update server had a problem (error {code}). Try again later.")),
+            }
         })();
         set(
-            match body.map(|b| parse_feed(&b)) {
-                None => Update::Failed("Couldn't reach the update server. Check the connection and try again.".into()),
-                Some(Err(e)) => Update::Failed(e),
-                Some(Ok(r)) if newer(&r.version, VERSION) => Update::Ready(r),
-                Some(Ok(_)) => Update::Current,
+            match body.and_then(|b| parse_feed(&b)) {
+                Err(e) => Update::Failed(e),
+                Ok(r) if newer(&r.version, VERSION) => Update::Ready(r),
+                Ok(_) => Update::Current,
             },
             hwnd,
         );

@@ -275,6 +275,6 @@ It needs these repository secrets (Settings → Secrets and variables → Action
 
 ## License
 
-Piko is released under the [MIT License](LICENSE), Copyright (c) 2026 raphael0002. It includes code from other open-source projects, each under its own licence: the notices are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md), ship with every release, and show in the app under Settings ▸ About ▸ Open-source licences.
+Piko is released under the [MIT License](LICENSE), Copyright (c) 2026 raphael0002. LICENSE also carries the notice for the dock code adapted from [Muelle](https://github.com/crafter-station/Muelle) (MIT). The Rust crates' notices are built into release builds and show under Settings ▸ About ▸ Open-source licences.
 
-Quick Share message layouts follow the protocol buffer definitions Google publishes in Chromium and [google/nearby](https://github.com/google/nearby) (Apache License 2.0); the protocol notes come from [NearDrop](https://github.com/grishka/NearDrop) (Unlicense). Piko's implementation is its own; no code from those projects is included. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Quick Share follows the protocol definitions Google publishes in Chromium and [google/nearby](https://github.com/google/nearby), with notes from [NearDrop](https://github.com/grishka/NearDrop); the implementation is Piko's own.

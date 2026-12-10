@@ -89,7 +89,7 @@ pub(crate) fn hex(b: &[u8]) -> String {
 }
 
 pub(crate) fn hex_decode(s: &str) -> Option<Vec<u8>> {
-    if s.len() % 2 != 0 || !s.is_ascii() {
+    if !s.len().is_multiple_of(2) || !s.is_ascii() {
         return None;
     }
     (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok()).collect()
@@ -480,7 +480,7 @@ fn prepare(v: &serde_json::Value, peer: IpAddr, cert_fp: Option<String>) -> (&'s
         .filter_map(|f| Some((f["id"].as_str()?.to_string(), crate::share::safe_name(f["fileName"].as_str()?), f["size"].as_u64().unwrap_or(0), f["sha256"].as_str().map(|s| s.to_ascii_lowercase()))))
         .collect();
     // Ask unless this device is trusted.
-    let trusted = proven && with(|s| s.trusted.iter().any(|t| *t == fp)).unwrap_or(false);
+    let trusted = proven && with(|s| s.trusted.contains(&fp)).unwrap_or(false);
     if !trusted {
         let id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = mpsc::channel();

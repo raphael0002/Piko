@@ -451,17 +451,6 @@ pub struct DockItem {
 pub struct DockCfg {
     pub on: bool,
     pub items: Vec<DockItem>,
-    /// Icon pack folder name in `icons\` ("" = none).
-    pub icon_pack: String,
-    /// Custom icons: lower-case app id or path → image file.
-    pub icons: BTreeMap<String, String>,
-    /// Style pack drawn over every icon (`dock::icons::STYLES`: 0 Original … 4 Pastel).
-    pub icon_style: u8,
-    /// Earlier (icon pack, style) choices, newest last: Undo in the icon gallery.
-    pub look_undo: Vec<(String, u8)>,
-    /// The item set in use, and the others (profiles: Work, Personal …) by name.
-    pub profile: String,
-    pub profiles: BTreeMap<String, Vec<DockItem>>,
     pub next_id: u32,
     /// Taskbar pins were imported once (first time the dock is turned on).
     pub seeded: bool,
@@ -618,11 +607,13 @@ pub struct MenuBarCfg {
     pub monitor: bool,
     /// Task View, next to Start.
     pub taskview: bool,
+    /// Light and dark mode, one click to switch.
+    pub theme: bool,
 }
 
 impl Default for MenuBarCfg {
     fn default() -> Self {
-        Self { on: true, hide: 0, displays: 0, clock: 2, control: true, battery: true, battery_pct: true, language: true, search: true, tray: true, bluetooth: false, notes: true, music: true, privacy: true, monitor: false, taskview: false }
+        Self { on: true, hide: 0, displays: 0, clock: 2, control: true, battery: true, battery_pct: true, language: true, search: true, tray: true, bluetooth: false, notes: true, music: true, privacy: true, monitor: false, taskview: false, theme: true }
     }
 }
 
@@ -653,12 +644,6 @@ impl Default for DockCfg {
         let mut c = Self {
             on: false,
             items: Vec::new(),
-            icon_pack: String::new(),
-            icons: BTreeMap::new(),
-            icon_style: 0,
-            look_undo: Vec::new(),
-            profile: "Main".into(),
-            profiles: BTreeMap::new(),
             next_id: 1,
             seeded: false,
             edge: 0,
@@ -735,44 +720,6 @@ impl DockCfg {
         id
     }
 
-    /// Every profile name, the current one included.
-    pub fn profile_names(&self) -> Vec<String> {
-        let mut v: Vec<String> = self.profiles.keys().cloned().collect();
-        if !v.contains(&self.profile) {
-            v.push(self.profile.clone());
-        }
-        v.sort_by_key(|n| n.to_lowercase());
-        v
-    }
-
-    /// Switch to profile `name`: the current items are kept under the current name, and a new
-    /// profile starts as a copy of them.
-    pub fn switch_profile(&mut self, name: &str) {
-        if name == self.profile || name.trim().is_empty() {
-            return;
-        }
-        let items = self.profiles.remove(name).unwrap_or_else(|| self.items.clone());
-        let old = std::mem::replace(&mut self.items, items);
-        self.profiles.insert(std::mem::replace(&mut self.profile, name.to_string()), old);
-        self.next_id = self.next_id.max(self.items.iter().map(|i| i.id + 1).max().unwrap_or(1));
-    }
-
-    /// A new profile (a copy of this one) with the first free "Profile N" name; switches to it.
-    pub fn new_profile(&mut self) -> String {
-        let names = self.profile_names();
-        let name = (2..100).map(|n| format!("Profile {n}")).find(|n| !names.contains(n)).unwrap_or_else(|| "Profile".into());
-        self.switch_profile(&name);
-        name
-    }
-
-    /// Delete the current profile (never the last one) and switch to another.
-    pub fn delete_profile(&mut self) {
-        let Some(next) = self.profile_names().into_iter().find(|n| *n != self.profile) else { return };
-        let items = self.profiles.remove(&next).unwrap_or_default();
-        self.items = items;
-        self.profile = next;
-    }
-
     /// Choose motion profile `i`: its timing, plus the magnification and bounce styles that go with it.
     pub fn set_motion(&mut self, i: u8) {
         self.motion = i.min(4);
@@ -820,27 +767,6 @@ impl DockCfg {
         if self.icon > self.tile {
             self.set_tile(self.icon);
         }
-    }
-
-    /// Use icon pack `pack` ("" = none) with style `style`, remembering the old look for Undo.
-    /// False if nothing changed.
-    pub fn apply_look(&mut self, pack: &str, style: u8) -> bool {
-        let style = style.min(4);
-        if self.icon_pack == pack && self.icon_style == style {
-            return false;
-        }
-        self.look_undo.push((std::mem::replace(&mut self.icon_pack, pack.to_string()), std::mem::replace(&mut self.icon_style, style)));
-        if self.look_undo.len() > 20 {
-            self.look_undo.remove(0);
-        }
-        true
-    }
-
-    /// Back to the look before the last `apply_look`. False if there's nothing to undo.
-    pub fn undo_look(&mut self) -> bool {
-        let Some((pack, style)) = self.look_undo.pop() else { return false };
-        (self.icon_pack, self.icon_style) = (pack, style);
-        true
     }
 
     /// Muelle's dock (crafter-station/Muelle, MIT): its theme, 48 px icons that fill their cell,
@@ -899,8 +825,6 @@ impl DockCfg {
         self.edge = self.edge.min(2);
         self.front_click = self.front_click.min(2);
         self.mode = self.mode.min(2);
-        self.icon_style = self.icon_style.min(4);
-        self.look_undo.truncate(20);
         self.next_id = self.next_id.max(self.items.iter().map(|i| i.id + 1).max().unwrap_or(1));
     }
 }
@@ -995,6 +919,14 @@ impl Store {
                 // Removed themes (Muelle's materials) become the one that replaced them.
                 if let Some(n) = crate::dock::theme::renamed(&s.dock.theme) {
                     s.dock.theme = n.into();
+                }
+                // The app's own tiles (`piko:start`) saved under a former name.
+                for item in &mut s.dock.items {
+                    if let DockKind::App { app } = &mut item.kind {
+                        if let Some(rest) = crate::LEGACY_NAMES.iter().find_map(|n| app.strip_prefix(&format!("{}:", n.to_ascii_lowercase()))) {
+                            *app = format!("{}:{rest}", crate::APP_NAME.to_ascii_lowercase());
+                        }
+                    }
                 }
                 // iPhone folder set up under the old name: offer the setup again (it moves it over).
                 if s.settings.smb_on && crate::smb::legacy_setup() {
@@ -1124,7 +1056,7 @@ impl Focus {
     pub fn advance(&mut self, cfg: &FocusCfg, now: i64) -> Option<FocusEvent> {
         match self.phase {
             Phase::Focus => {
-                let long = self.round % cfg.rounds.max(1) == 0;
+                let long = self.round.is_multiple_of(cfg.rounds.max(1));
                 self.begin(if long { Phase::Long } else { Phase::Short }, cfg, now);
                 Some(FocusEvent::FocusDone { long })
             }
@@ -1364,25 +1296,6 @@ pub fn parse_due(input: &str, now_sec_of_day: i64) -> (String, Option<i64>) {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn icon_looks_undo_in_order_and_survive_a_reload() {
-        let mut d = super::DockCfg::default();
-        assert!(!d.undo_look(), "nothing to undo yet");
-        assert!(d.apply_look("", 2));
-        assert!(d.apply_look("Neon", 2));
-        assert!(!d.apply_look("Neon", 2), "same look: no undo step");
-        // A restart keeps the history.
-        let mut d: super::DockCfg = serde_json::from_str(&serde_json::to_string(&d).unwrap()).unwrap();
-        assert!(d.undo_look());
-        assert_eq!((d.icon_pack.as_str(), d.icon_style), ("", 2));
-        assert!(d.undo_look());
-        assert_eq!((d.icon_pack.as_str(), d.icon_style), ("", 0), "back to the original icons");
-        for i in 0..30 {
-            d.apply_look("", (i % 4 + 1) as u8);
-        }
-        assert_eq!(d.look_undo.len(), 20, "history is capped");
-    }
-
-    #[test]
     fn month_grid_matches_real_calendars() {
         assert_eq!(super::month_grid(2026, 11), (6, 30), "Nov 2026 starts on a Sunday");
         assert_eq!(super::month_grid(2024, 2), (3, 29), "Feb 2024: Thursday, leap year");
@@ -1559,26 +1472,22 @@ mod tests {
         assert!(Store::from_text(&format!("\u{feff}{good}")).is_some(), "a BOM is fine");
     }
 
+    /// Files from before icon packs, custom icons and dock profiles were removed still load, and
+    /// the profile that was in use keeps its items.
     #[test]
-    fn dock_profiles_keep_their_own_items() {
-        let mut d = DockCfg::default();
-        d.add(0, DockKind::App { app: "a".into() });
-        let main = d.items.clone();
-        assert_eq!(d.new_profile(), "Profile 2");
-        assert_eq!(d.items, main, "a new profile starts as a copy");
-        d.add(1, DockKind::App { app: "b".into() });
-        d.switch_profile("Main");
-        assert_eq!(d.items, main);
-        d.switch_profile("Profile 2");
-        assert_eq!(d.items.len(), 2);
-        assert_eq!(d.profile_names(), ["Main", "Profile 2"]);
-        d.delete_profile();
-        assert_eq!((d.profile.as_str(), d.items.clone()), ("Main", main));
-        assert_eq!(d.profile_names(), ["Main"]);
-        d.delete_profile();
-        assert_eq!(d.profile, "Main", "the last profile stays");
+    fn old_dock_icon_and_profile_settings_load_with_the_current_items() {
+        let old = r#"{"dock":{"items":[{"id":3,"kind":"app","app":"a"}],"icon_pack":"Neon","icons":{"a":"C:\\x.png"},"icon_style":2,"look_undo":[["",0]],"profile":"Work","profiles":{"Main":[{"id":1,"kind":"app","app":"b"}]},"next_id":4}}"#;
+        let s = Store::from_text(old).expect("loads");
+        assert_eq!(s.dock.items, [DockItem { id: 3, kind: DockKind::App { app: "a".into() }, label: None }]);
         let g = serde_json::to_string(&DockKind::Group { name: "Dev".into(), apps: vec!["x".into()] }).unwrap();
         assert!(serde_json::from_str::<DockKind>(&g).is_ok(), "{g}");
+    }
+
+    #[test]
+    fn start_tiles_saved_under_a_former_name_become_piko_s() {
+        let s = Store::from_text(r#"{"dock":{"items":[{"id":1,"kind":"app","app":"perch:start"},{"id":2,"kind":"app","app":"islet:start"},{"id":3,"kind":"app","app":"notepad.exe"}],"next_id":4}}"#).expect("loads");
+        let apps: Vec<_> = s.dock.items.iter().map(|i| match &i.kind { DockKind::App { app } => app.as_str(), _ => "" }).collect();
+        assert_eq!(apps, [crate::dock::START, crate::dock::START, "notepad.exe"]);
     }
 
     #[test]
