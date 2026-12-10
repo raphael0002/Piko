@@ -135,17 +135,17 @@ impl Ui<'_> {
             let (qx, full) = draw_qr(g, a.scale, qr, x + pad, y + h / 2.0, h - pad * 2.0);
             let tx = qx + full + 24.0;
             let tw = x + w - tx - pad - 6.0;
-            let mut ty = y + pad + 2.0;
-            // Live badge, then what it is.
-            g.fill_rrect(tx, ty, 62.0, 22.0, 11.0, with_alpha(GREEN, 0.16));
-            g.circle(tx + 12.0, ty + 11.0, 3.5, GREEN);
-            g.text("Live", tx + 21.0, ty, 40.0, 22.0, 11.5, SEMIBOLD, Align::Left, GREEN);
-            ty += 32.0;
-            g.text("Open Perch on your phone", tx, ty, tw, 26.0, 19.0, SEMIBOLD, Align::Left, WHITE);
-            ty += 30.0;
-            ty += g.text_wrapped("Scan it with the camera: it opens in the browser, no app.", tx, ty, tw, 12.5, MEDIUM, DIM, true) + 12.0;
-            // What the phone gets, one line each.
-            for (icon, line) in [(ic::CLIPBOARD, "Clipboard and shelf, live both ways"), (ic::HOME, "Add to Home Screen to open it like an app"), (ic::WIFI, "Works on this Wi-Fi only, nothing leaves it")] {
+            let mut ty = y + pad;
+            // What it is, with a live badge at the end of the line.
+            let title = "Open Piko on your phone";
+            g.text(title, tx, ty, tw, 26.0, 17.0, SEMIBOLD, Align::Left, WHITE);
+            let bx = tx + g.measure(title, 17.0, SEMIBOLD) + 12.0;
+            g.fill_rrect(bx, ty + 3.0, 54.0, 20.0, 10.0, with_alpha(GREEN, 0.16));
+            g.circle(bx + 11.0, ty + 13.0, 3.0, GREEN);
+            g.text("Live", bx + 19.0, ty + 3.0, 34.0, 20.0, 11.0, SEMIBOLD, Align::Left, GREEN);
+            ty += 36.0;
+            // How, and what the phone gets, one line each.
+            for (icon, line) in [(ic::CAMERA, "Scan with the camera: it opens in the browser, no app"), (ic::CLIPBOARD, "Clipboard and shelf, live both ways"), (ic::HOME, "Add to Home Screen to open it like an app")] {
                 if ty + 20.0 > y + h - pad - 40.0 {
                     break; // a short card keeps room for the buttons
                 }

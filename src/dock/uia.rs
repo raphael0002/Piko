@@ -75,7 +75,7 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
             return Ok(match id {
                 UIA_NamePropertyId => VARIANT::from("Dock"),
                 UIA_ControlTypePropertyId => VARIANT::from(UIA_ToolBarControlTypeId.0),
-                UIA_AutomationIdPropertyId => VARIANT::from("PerchDock"),
+                UIA_AutomationIdPropertyId => VARIANT::from("PikoDock"),
                 _ => VARIANT::default(),
             });
         }

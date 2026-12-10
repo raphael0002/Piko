@@ -452,7 +452,7 @@ pub fn spawn(paths: Vec<PathBuf>, apps: Vec<AppRef>) {
         crate::sys::com_mta();
         let r = match super::icons::root_dir() {
             Some(root) => run(&paths, &apps, &root),
-            None => Err("Perch's data folder isn't available.".to_string()),
+            None => Err("Piko's data folder isn't available.".to_string()),
         };
         crate::sys::post(crate::sys::WM_APP_ICONPACK, r);
     });
@@ -461,7 +461,7 @@ pub fn spawn(paths: Vec<PathBuf>, apps: Vec<AppRef>) {
 /// Import `sources` (zips, folders, image files) as a new pack in `root`, matched against `apps`.
 pub fn run(sources: &[PathBuf], apps: &[AppRef], root: &Path) -> Result<Report, String> {
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    let work = std::env::temp_dir().join(format!("perch-import-{}-{nanos}", std::process::id()));
+    let work = std::env::temp_dir().join(format!("piko-import-{}-{nanos}", std::process::id()));
     let r = run_in(sources, apps, root, &work);
     let _ = std::fs::remove_dir_all(&work);
     r
@@ -763,7 +763,7 @@ mod tests {
 
     #[test]
     fn unsafe_zips_are_refused_before_unpacking() {
-        let dir = std::env::temp_dir().join(format!("perch-zipcheck-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("piko-zipcheck-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let z = dir.join("evil.zip");
         std::fs::write(&z, make_zip(&[("ok.png", vec![1]), ("../../evil.png", vec![2])])).unwrap();
@@ -796,8 +796,8 @@ mod tests {
         assert_eq!(icns_png(b"nope"), None);
     }
 
-    /// Live check: import a demo pack into `%APPDATA%\Perch\icons` for apps named in
-    /// PERCH_DEMO_APPS ("id=name;…"). Run only with an isolated APPDATA:
+    /// Live check: import a demo pack into `%APPDATA%\Piko\icons` for apps named in
+    /// PIKO_DEMO_APPS ("id=name;…"). Run only with an isolated APPDATA:
     /// `cargo test --release demo_pack_into_appdata -- --ignored`.
     #[test]
     #[ignore]
@@ -806,9 +806,9 @@ mod tests {
             let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
         }
         let appdata = std::env::var("APPDATA").unwrap();
-        assert!(appdata.to_lowercase().contains("perch-live"), "refusing to write outside an isolated APPDATA: {appdata}");
-        let apps: Vec<AppRef> = std::env::var("PERCH_DEMO_APPS").unwrap_or_default().split(';').filter_map(|p| p.split_once('=')).map(|(id, name)| AppRef { id: id.into(), name: name.into() }).collect();
-        let base = std::env::temp_dir().join("perch-demo-pack");
+        assert!(appdata.to_lowercase().contains("piko-live"), "refusing to write outside an isolated APPDATA: {appdata}");
+        let apps: Vec<AppRef> = std::env::var("PIKO_DEMO_APPS").unwrap_or_default().split(';').filter_map(|p| p.split_once('=')).map(|(id, name)| AppRef { id: id.into(), name: name.into() }).collect();
+        let base = std::env::temp_dir().join("piko-demo-pack");
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
         // Rounded-square art in a few colours, named the way downloads name them.
@@ -850,7 +850,7 @@ mod tests {
         unsafe {
             let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
         }
-        let base = std::env::temp_dir().join(format!("perch-import-test-{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("piko-import-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
         let icon = png(256, 1, &base);

@@ -1,4 +1,4 @@
-//! Apps' taskbar progress bars (a browser download, a file copy) on their dock icons, while Perch
+//! Apps' taskbar progress bars (a browser download, a file copy) on their dock icons, while Piko
 //! hides the taskbar. Adapted from Muelle (`crates/muelle-shell/src/taskband.rs`,
 //! `apps/dock/src/overlays.rs`; MIT, see THIRD_PARTY_NOTICES.md).
 //!
@@ -7,9 +7,9 @@
 //! of `Shell_TrayWnd`, normally Explorer's task band. Pointing that property at a window of ours
 //! brings us the calls (as RetroBar and Cairo do). Only while "Hide Windows taskbar" is on —
 //! otherwise the real taskbar would lose them — and it goes back to Explorer when that stops, when
-//! Perch quits, and from the watchdog if Perch dies.
+//! Piko quits, and from the watchdog if Piko dies.
 //!
-//! An app reads the property when it creates its `ITaskbarList`: apps started after Perch reach
+//! An app reads the property when it creates its `ITaskbarList`: apps started after Piko reach
 //! it; one already running may keep talking to Explorer until restarted.
 //!
 //! Overlay icons (`SetOverlayIcon`: Slack's or Teams' red dot, an unread count) come the same
@@ -28,8 +28,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 const PROPERTY: PCWSTR = w!("TaskbandHWND");
 /// The class of the window that takes the calls, so the watchdog can tell a property left behind
-/// by a Perch that died.
-const WINDOW_CLASS: PCWSTR = w!("PerchTaskband");
+/// by a Piko that died.
+const WINDOW_CLASS: PCWSTR = w!("PikoTaskband");
 /// `ITaskbarList3::SetOverlayIcon`: the button's window in `wParam`, the icon in `lParam` (null
 /// removes it). The app may destroy the icon once the message returns: it is copied at once.
 const SET_OVERLAY_ICON: u32 = WM_USER + 79;
@@ -248,7 +248,7 @@ pub fn painted() {
     PAINT_PENDING.store(false, Ordering::Relaxed);
 }
 
-/// From the watchdog: gives the property back to Explorer if a Perch left it pointing at a window
+/// From the watchdog: gives the property back to Explorer if a Piko left it pointing at a window
 /// that is gone or is ours; another taskbar replacement holding it is left alone.
 pub fn restore_after_exit() {
     let Some(tray) = tray() else { return };
@@ -256,7 +256,7 @@ pub fn restore_after_exit() {
     let stale = held.is_invalid() || !unsafe { IsWindow(Some(held)) }.as_bool() || {
         let mut class = [0u16; 32];
         let n = unsafe { GetClassNameW(held, &mut class) };
-        String::from_utf16_lossy(&class[..n.max(0) as usize]) == "PerchTaskband"
+        String::from_utf16_lossy(&class[..n.max(0) as usize]) == "PikoTaskband"
     };
     if stale {
         give_back(tray);
@@ -282,7 +282,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "gives the live taskbar's property back to Explorer if a Perch left it"]
+    #[ignore = "gives the live taskbar's property back to Explorer if a Piko left it"]
     fn native_give_back() {
         restore_after_exit();
         let tray = tray().expect("a taskbar");
@@ -293,7 +293,7 @@ mod tests {
     /// The real path: an app's ITaskbarList3 reaches our window through the property, and the
     /// property goes back to Explorer after.
     #[test]
-    #[ignore = "points the live taskbar's calls at Perch for a moment and back"]
+    #[ignore = "points the live taskbar's calls at Piko for a moment and back"]
     fn native_an_apps_progress_reaches_us_and_the_taskbar_gets_it_back() {
         use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
         use windows::Win32::UI::Shell::{ITaskbarList3, TaskbarList, TBPF_NOPROGRESS, TBPF_PAUSED};
@@ -302,7 +302,7 @@ mod tests {
             let tray = tray().expect("a taskbar");
             let before = GetPropW(tray, PROPERTY);
             // An app's window with a taskbar button, far off screen.
-            let app = CreateWindowExW(WS_EX_APPWINDOW, w!("STATIC"), w!("Perch progress test"), WS_OVERLAPPEDWINDOW, -4000, -4000, 200, 100, None, None, None, None).expect("window");
+            let app = CreateWindowExW(WS_EX_APPWINDOW, w!("STATIC"), w!("Piko progress test"), WS_OVERLAPPEDWINDOW, -4000, -4000, 200, 100, None, None, None, None).expect("window");
             let _ = ShowWindow(app, SW_SHOWNOACTIVATE);
             let pump = || {
                 let mut m = MSG::default();
@@ -311,7 +311,7 @@ mod tests {
                 }
             };
             claim();
-            // As a browser does: a taskbar list made after Perch took the calls.
+            // As a browser does: a taskbar list made after Piko took the calls.
             let list: ITaskbarList3 = CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER).expect("taskbar list");
             let _ = list.HrInit();
             let _ = list.SetProgressValue(app, 30, 100);

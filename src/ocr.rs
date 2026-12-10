@@ -43,12 +43,12 @@ pub fn start() {
         let wc = WNDCLASSW {
             lpfnWndProc: Some(wndproc),
             hInstance: inst.into(),
-            lpszClassName: w!("PerchOcr"),
+            lpszClassName: w!("PikoOcr"),
             hCursor: LoadCursorW(None, IDC_CROSS).unwrap_or_default(),
             ..Default::default()
         };
         RegisterClassW(&wc);
-        let Ok(hwnd) = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, w!("PerchOcr"), w!("Perch text capture"), WS_POPUP, r.left, r.top, w, h, None, None, Some(inst.into()), None) else {
+        let Ok(hwnd) = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, w!("PikoOcr"), w!("Piko text capture"), WS_POPUP, r.left, r.top, w, h, None, None, Some(inst.into()), None) else {
             return;
         };
         SHOT.with(|s| *s.borrow_mut() = Some(Shot { hwnd, mon: r, px, dim, drag: None }));
@@ -300,7 +300,7 @@ mod tests {
             let font = CreateFontW(36, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, windows::core::w!("Segoe UI"));
             let oldf = SelectObject(mem, font.into());
             SetBkMode(mem, TRANSPARENT);
-            let mut t: Vec<u16> = "Hello Perch 2026".encode_utf16().collect();
+            let mut t: Vec<u16> = "Hello Piko 2026".encode_utf16().collect();
             let mut rc = windows::Win32::Foundation::RECT { left: 10, top: 8, right: w, bottom: h };
             DrawTextW(mem, &mut t, &mut rc, DT_LEFT | DT_SINGLELINE);
             let mut px = vec![0u8; (w * h * 4) as usize];
@@ -319,6 +319,6 @@ mod tests {
             px
         };
         let text = super::recognize(px, w as u32, h as u32).expect("ocr engine");
-        assert!(text.contains("Hello") && text.contains("Perch"), "got {text:?}");
+        assert!(text.contains("Hello") && text.contains("Piko"), "got {text:?}");
     }
 }

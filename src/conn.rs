@@ -1,7 +1,7 @@
 //! Wi-Fi and Bluetooth lists for the quick panel, through Windows' own APIs
 //! (Windows.Devices.WiFi, Windows.Devices.Bluetooth / Enumeration). Everything runs on worker
 //! threads; results come back as `WM_APP_CONN` (Box<ConnEvent>). A Wi-Fi password typed in the
-//! notch goes straight to Windows (which stores it in the network profile); Perch keeps nothing.
+//! notch goes straight to Windows (which stores it in the network profile); Piko keeps nothing.
 
 use windows::core::{Error, IInspectable, Interface, Result as WinResult, GUID, HSTRING};
 use windows::Devices::Enumeration::{

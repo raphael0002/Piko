@@ -1,6 +1,6 @@
 //! Icon packs and custom icons, for the dock only (Windows' own icons are never changed).
 //!
-//! A pack is a folder in `%APPDATA%\Perch\icons\`: image files named after the app they replace,
+//! A pack is a folder in `%APPDATA%\Piko\icons\`: image files named after the app they replace,
 //! plus an optional `manifest.json`:
 //! `{"name": "Neon", "author": "…", "aliases": {"jetbrains*": "jetbrains.png"}, "unmatched": "keep"}`.
 //! An app is matched by, in order: its full id (AUMID), its package name (the AUMID before `_`),
@@ -278,7 +278,7 @@ mod tests {
 
     #[test]
     fn packs_match_by_id_package_program_name_and_alias() {
-        let dir = std::env::temp_dir().join(format!("perch-pack-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("piko-pack-{}", std::process::id()));
         let icons = dir.join("icons");
         std::fs::create_dir_all(&icons).unwrap();
         for f in ["msedge.png", "microsoft.windowscalculator.png", "notepad++.png", "jetbrains.png", "huge.txt"] {

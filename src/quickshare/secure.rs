@@ -318,7 +318,7 @@ mod tests {
         t.join().unwrap();
     }
 
-    /// Garbage never panics (release builds abort on panic: one bad packet must not kill Perch).
+    /// Garbage never panics (release builds abort on panic: one bad packet must not kill Piko).
     #[test]
     fn garbage_is_an_error_not_a_panic() {
         let (mut s, ..) = pair();

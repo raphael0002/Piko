@@ -23,7 +23,7 @@ fn post(gen: u64, text: String, append: bool, done: bool, err: bool) {
 fn client() -> Option<windows::Web::Http::HttpClient> {
     let c = windows::Web::Http::HttpClient::new().ok()?;
     if let Ok(h) = c.DefaultRequestHeaders() {
-        let _ = h.UserAgent().and_then(|ua| ua.TryParseAdd(&HSTRING::from(format!("Perch/{} (Windows)", env!("CARGO_PKG_VERSION")))));
+        let _ = h.UserAgent().and_then(|ua| ua.TryParseAdd(&HSTRING::from(format!("Piko/{} (Windows)", env!("CARGO_PKG_VERSION")))));
     }
     Some(c)
 }
@@ -34,7 +34,7 @@ fn vertex(key: &str) -> bool {
 }
 
 fn vertex_base() -> String {
-    std::env::var("PERCH_VERTEX_BASE").unwrap_or_else(|_| "https://aiplatform.googleapis.com".into())
+    std::env::var("PIKO_VERTEX_BASE").unwrap_or_else(|_| "https://aiplatform.googleapis.com".into())
 }
 
 /// "100 USD" → "1,612,345 IDR" (rates published daily by the European Central Bank).
@@ -90,12 +90,12 @@ impl Provider {
             Provider::Claude => "claude-opus-5-5",
         }
     }
-    /// ponytail: dev-only knobs (PERCH_GEMINI_BASE / PERCH_OPENAI_BASE / PERCH_CLAUDE_BASE) point Ask at local stand-ins for tests.
+    /// ponytail: dev-only knobs (PIKO_GEMINI_BASE / PIKO_OPENAI_BASE / PIKO_CLAUDE_BASE) point Ask at local stand-ins for tests.
     fn base(self) -> String {
         let (var, real) = match self {
-            Provider::Gemini => ("PERCH_GEMINI_BASE", "https://generativelanguage.googleapis.com"),
-            Provider::OpenAi => ("PERCH_OPENAI_BASE", "https://api.openai.com"),
-            Provider::Claude => ("PERCH_CLAUDE_BASE", "https://api.anthropic.com"),
+            Provider::Gemini => ("PIKO_GEMINI_BASE", "https://generativelanguage.googleapis.com"),
+            Provider::OpenAi => ("PIKO_OPENAI_BASE", "https://api.openai.com"),
+            Provider::Claude => ("PIKO_CLAUDE_BASE", "https://api.anthropic.com"),
         };
         std::env::var(var).unwrap_or_else(|_| real.into())
     }

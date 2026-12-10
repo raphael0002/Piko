@@ -224,7 +224,7 @@ fn refresh(a: &mut App, kind: Kind) {
 fn open(kind: Kind, anchor: RECT) {
     unsafe {
         let Ok(inst) = GetModuleHandleW(None) else { return };
-        let class = w!("PerchBarPanel");
+        let class = w!("PikoBarPanel");
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(wndproc),
@@ -250,7 +250,7 @@ fn open(kind: Kind, anchor: RECT) {
                 let Ok(hwnd) = CreateWindowExW(
                     WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP,
                     class,
-                    w!("Perch panel"),
+                    w!("Piko panel"),
                     WS_POPUP,
                     0,
                     0,
@@ -1617,7 +1617,7 @@ mod tests {
     /// The Control Center over a window half red, half blue, and never activated (panels don't
     /// take focus): the theme's glass must let both colours through. Windows' acrylic, which
     /// panels used before, turns flat grey on inactive windows, so both halves came out the same.
-    /// Saves `panel.png` in `PERCH_SHOTS` when set.
+    /// Saves `panel.png` in `PIKO_SHOTS` when set.
     #[test]
     #[ignore = "shows a backdrop and a panel for a second"]
     fn native_panel_glass_shows_through_while_inactive() {
@@ -1644,7 +1644,7 @@ mod tests {
         unsafe {
             let _ = windows::Win32::System::Ole::OleInitialize(None);
             let inst = GetModuleHandleW(None).expect("module");
-            let class = w!("PerchPanelBackdrop");
+            let class = w!("PikoPanelBackdrop");
             RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(paint), hInstance: inst.into(), lpszClassName: class, ..Default::default() });
             let bg = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST, class, w!(""), WS_POPUP, 100, 100, 1200, 900, None, None, Some(inst.into()), None).expect("backdrop");
             let _ = ShowWindow(bg, SW_SHOWNOACTIVATE);
@@ -1659,11 +1659,11 @@ mod tests {
                     DispatchMessageW(&m);
                 }
             };
-            // As in real use, where Windows often refuses Perch the foreground: the panel opens
+            // As in real use, where Windows often refuses Piko the foreground: the panel opens
             // inactive.
             let _ = LockSetForegroundWindow(LSFW_LOCK);
             toggle(&mut a, Kind::Control, RECT { left: 680, top: 100, right: 720, bottom: 130 });
-            let p = FindWindowW(w!("PerchBarPanel"), None).expect("panel");
+            let p = FindWindowW(w!("PikoBarPanel"), None).expect("panel");
             let mut r = RECT::default();
             for _ in 0..60 {
                 frame(&mut a);
@@ -1677,7 +1677,7 @@ mod tests {
             assert_ne!(GetForegroundWindow(), p, "the panel must not be the active window");
             let (w, h) = (r.right - r.left, r.bottom - r.top);
             let px = crate::ocr::grab(r.left, r.top, w, h).expect("screen pixels");
-            if let Some(dir) = std::env::var_os("PERCH_SHOTS") {
+            if let Some(dir) = std::env::var_os("PIKO_SHOTS") {
                 let mut png = px.clone();
                 png.chunks_exact_mut(4).for_each(|p| p[3] = 255);
                 let _ = std::fs::write(std::path::PathBuf::from(dir).join("panel.png"), crate::sys::png_bytes(w as u32, h as u32, &png).unwrap());

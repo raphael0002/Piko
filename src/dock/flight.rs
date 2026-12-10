@@ -26,7 +26,7 @@
 //!
 //! A dock at the left or right edge runs the same maths in a frame turned a quarter (`Turn`).
 //!
-//! Perch's own additions: a window whose animation cannot be switched off (an elevated app) is
+//! Piko's own additions: a window whose animation cannot be switched off (an elevated app) is
 //! never flown, or two animations would play; a window whose placement changed while minimized
 //! just comes back; the overlay spans the window's display and the dock's, so a window on another
 //! display still flies to the dock; kept copies are capped by memory, not only by count.
@@ -271,7 +271,7 @@ impl Turn {
 
 // ---------------- the windows the genie may fly ----------------
 
-/// Windows whose own transitions Perch switched off. A `Mutex`, not a thread-local, so the panic
+/// Windows whose own transitions Piko switched off. A `Mutex`, not a thread-local, so the panic
 /// hook can give them back.
 static CALMED: Mutex<Vec<isize>> = Mutex::new(Vec::new());
 
@@ -304,7 +304,7 @@ fn alive(h: isize) -> bool {
 
 /// Switches Windows' own transitions off for the dock's `windows`, so the genie is their only
 /// minimize animation. They lose Windows' maximize and close animations with it (Muelle's trade);
-/// Perch plays its own close (`closed`), and a window only just shown is left alone until Windows'
+/// Piko plays its own close (`closed`), and a window only just shown is left alone until Windows'
 /// open animation has played (switching transitions off cuts it short). `true` if some were left
 /// for later: look again in a moment.
 pub fn calm(windows: &[HWND]) -> bool {
@@ -346,7 +346,7 @@ pub fn uncalm(h: HWND) {
     }
 }
 
-/// Every calmed window gets its transitions back: the genie or the dock went off, or Perch quits.
+/// Every calmed window gets its transitions back: the genie or the dock went off, or Piko quits.
 /// `try_lock`: also called from the panic hook, which must never block.
 pub fn release_all() {
     if let Ok(mut calmed) = CALMED.try_lock() {
@@ -356,9 +356,11 @@ pub fn release_all() {
     }
     let _ = SNAPS.try_with(|s| s.try_borrow_mut().map(|mut s| s.clear()));
     let _ = FACE.try_with(|f| f.try_borrow_mut().map(|mut f| f.take()));
+    let _ = MINIMIZING.try_with(|m| m.try_borrow_mut().map(|mut m| m.take()));
+    drop_spare();
 }
 
-/// From the watchdog, after Perch died without cleaning up: every app window gets its own
+/// From the watchdog, after Piko died without cleaning up: every app window gets its own
 /// animations back (the switch outlives the process that set it).
 /// ponytail: also re-enables a window that switched its own transitions off, which nothing
 /// common does; a list of calmed windows in a file would avoid it if that ever matters.
@@ -536,7 +538,7 @@ fn pack(image: &Px) -> Option<Arc<[u8]>> {
 fn unpack_later(bytes: Arc<[u8]>) -> Option<Receiver<Option<Px>>> {
     let (tx, rx) = channel();
     std::thread::Builder::new()
-        .name("perch-genie-copy".into())
+        .name("piko-genie-copy".into())
         .spawn(move || {
             crate::sys::com_mta();
             let px = crate::sys::decode_largest(&bytes, u32::MAX).map(|(_, _, (w, h, bgra))| Px { w, h, bgra });
@@ -641,6 +643,8 @@ pub struct Flight {
     packing: Option<Receiver<Option<Arc<[u8]>>>>,
     /// A restore's full-resolution copy, unpacked while it flies, for its last frame.
     unpacking: Option<Receiver<Option<Px>>>,
+    /// A minimize's close copy, covering where the window was until the strips take off.
+    cover: Option<Face>,
 }
 
 unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -682,7 +686,7 @@ fn local(r: RECT, screen: RECT) -> Edges {
 /// A transparent, click-through window over `screen` for the length of a flight.
 fn create_window(screen: RECT) -> Option<HWND> {
     static CLASS: OnceLock<bool> = OnceLock::new();
-    let class = w!("PerchGenie");
+    let class = w!("PikoGenie");
     unsafe {
         let inst = GetModuleHandleW(None).ok()?;
         CLASS.get_or_init(|| RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(overlay_proc), hInstance: inst.into(), lpszClassName: class, ..Default::default() }) != 0);
@@ -726,6 +730,57 @@ pub(crate) fn create_overlay(comp: &Compositor, screen: RECT) -> Option<(HWND, D
             destroy(overlay);
             None
         }
+    }
+}
+
+/// A minimize's stand-in window and overlay, made ahead of time and hidden: made when the window
+/// minimizes, they took 2–10 ms, each a frame of what is behind the window before the genie.
+struct Spare {
+    stand: HWND,
+    overlay: HWND,
+    comp: Compositor,
+    target: DesktopWindowTarget,
+    root: ContainerVisual,
+}
+
+thread_local! {
+    static SPARE: RefCell<Option<Spare>> = const { RefCell::new(None) };
+}
+
+fn make_spare() -> Option<Spare> {
+    let comp = crate::gfx::compositor().ok()?;
+    let screen = RECT { left: 0, top: 0, right: 1, bottom: 1 }; // sized when taken
+    let stand = create_window(screen)?;
+    let Some((overlay, target, root)) = create_overlay(&comp, screen) else {
+        destroy(stand);
+        return None;
+    };
+    Some(Spare { stand, overlay, comp, target, root })
+}
+
+/// Makes the next minimize's windows now, while nothing waits on them.
+pub fn prewarm() {
+    if SPARE.with(|s| s.borrow().is_none()) {
+        let spare = make_spare();
+        SPARE.with(|s| *s.borrow_mut() = spare);
+    }
+}
+
+/// The spare windows sized to `screen` (made on the spot if there are none).
+fn take_spare(screen: RECT) -> Option<Spare> {
+    let s = SPARE.with(|s| s.borrow_mut().take()).or_else(make_spare)?;
+    for h in [s.stand, s.overlay] {
+        unsafe {
+            let _ = SetWindowPos(h, None, screen.left, screen.top, screen.right - screen.left, screen.bottom - screen.top, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+    Some(s)
+}
+
+fn drop_spare() {
+    if let Some(s) = SPARE.try_with(|s| s.try_borrow_mut().ok().and_then(|mut s| s.take())).ok().flatten() {
+        destroy(s.stand);
+        destroy(s.overlay);
     }
 }
 
@@ -932,6 +987,9 @@ struct Shot {
 thread_local! {
     static FACE: RefCell<Option<Face>> = const { RefCell::new(None) };
     static SHOT: RefCell<Option<Shot>> = const { RefCell::new(None) };
+    /// The close copy of a window that has just started minimizing: it still shows the window
+    /// where it was, until the genie's stand-in is up (see `face_minimizing`).
+    static MINIMIZING: RefCell<Option<(Face, Instant)>> = const { RefCell::new(None) };
     /// The last copy started: which window, when, and the input tick then.
     static LAST_FACE: std::cell::Cell<Option<(isize, Instant, u32)>> = const { std::cell::Cell::new(None) };
     /// Until when a close fade plays: the screen then shows it, not the window behind.
@@ -983,11 +1041,14 @@ pub(super) fn frame_bounds(h: HWND) -> Option<RECT> {
 /// less than `FACE_GAP` ago, and unless `fresh`, if it is the same window and the user has done
 /// nothing since (its copy is likely still right).
 pub fn face(h: HWND, fresh: bool) {
+    // A copy kept for a minimize the genie never took (it would stay where its window was).
+    MINIMIZING.with(|m| m.borrow_mut().take_if(|(_, at)| at.elapsed() > Duration::from_secs(1)));
     unsafe {
         if !flies(h) || IsIconic(h).as_bool() || !IsWindowVisible(h).as_bool() {
             return;
         }
     }
+    prewarm();
     let k = h.0 as isize;
     if MOVING.get() != 0 {
         return; // copied where the drag ends
@@ -1030,7 +1091,7 @@ pub fn face(h: HWND, fresh: bool) {
     // Windows 11 rounds a window's corners (8 px at 100 %) unless it fills the screen.
     let round = if unsafe { IsZoomed(h) }.as_bool() { 0.0 } else { 8.0 * unsafe { GetDpiForWindow(h) } as f32 / 96.0 };
     let (tx, rx) = channel();
-    let worker = std::thread::Builder::new().name("perch-close-copy".into()).spawn(move || {
+    let worker = std::thread::Builder::new().name("piko-close-copy".into()).spawn(move || {
         let image = capture(visible, layered);
         drop(permit);
         let _ = tx.send(image);
@@ -1116,7 +1177,7 @@ pub fn face_ready() {
 /// Lets Windows activate the copy waiting behind its window. When the window goes, Windows
 /// activates the window next in line and brings it to the front, over the copy (the flash before
 /// the fade), unless that is the copy itself: still where it was, it fades, and once it is gone
-/// Windows activates the next window. Owned by a window of Perch's, it stays out of the taskbar
+/// Windows activates the next window. Owned by a window of Piko's, it stays out of the taskbar
 /// and Alt+Tab (as a tool window, Windows would pass it over). The owner is shown, though of no
 /// size: Alt+Tab lists a window whose owner is hidden as an app of its own (the copy showed there
 /// as a second of the app it copies).
@@ -1155,6 +1216,30 @@ fn place_under(overlay: HWND, h: HWND) {
     }
 }
 
+/// Window `h` has started minimizing (it is already off the screen). Its close copy, parked right
+/// behind it, still shows it where it was: it stays up until the genie's stand-in covers it, since
+/// dropping it now shows what is behind for a frame or two (the flash before the genie).
+pub fn face_minimizing(h: HWND) {
+    let k = h.0 as isize;
+    if let Some(face) = FACE.with(|f| f.borrow_mut().take_if(|f| f.hwnd == k)) {
+        retire(face);
+    }
+}
+
+/// The minimize was handled: a copy the genie didn't take would stay where the window was.
+pub fn minimizing_done() {
+    MINIMIZING.with(|m| m.borrow_mut().take());
+}
+
+/// A close copy that has to go. Its window minimizing (Windows activates the next window, and
+/// that news comes before the minimize's), it is kept until the genie takes over instead.
+fn retire(face: Face) {
+    let h = HWND(face.hwnd as *mut _);
+    if unsafe { IsIconic(h) }.as_bool() && flies(h) {
+        MINIMIZING.with(|m| *m.borrow_mut() = Some((face, Instant::now())));
+    }
+}
+
 /// Window `h` moved, resized, (un)maximized or is minimizing: its copy would show around it, so
 /// it goes (a new one is made when the move ends).
 pub fn face_moved(h: HWND) {
@@ -1165,14 +1250,16 @@ pub fn face_moved(h: HWND) {
         let mut now = RECT::default();
         let same = unsafe { GetWindowRect(h, &mut now).is_ok() && !IsIconic(h).as_bool() } && now == face.window;
         if !same {
-            f.take();
+            if let Some(face) = f.take() {
+                retire(face);
+            }
         }
     });
 }
 
 /// `fg` came to the front. A copy lives only behind the window in front: the hooks that see its
 /// window move, size and hide follow the front app's process, so a copy left behind another
-/// window would stay where that window was (a ghost, even after it closed). Perch's own windows
+/// window would stay where that window was (a ghost, even after it closed). Piko's own windows
 /// in front (a dock menu) keep it: they are passing, and the window can't move meanwhile. A copy's
 /// window gone from view without being hidden (another virtual desktop) drops it too.
 pub fn face_check(fg: HWND) {
@@ -1191,7 +1278,9 @@ pub fn face_check(fg: HWND) {
         let Some(face) = f.as_ref() else { return };
         let h = HWND(face.hwnd as *mut _);
         if (face.hwnd != k && !ours) || cloaked(h) || !unsafe { IsWindowVisible(h) }.as_bool() || !flies(h) {
-            f.take();
+            if let Some(face) = f.take() {
+                retire(face);
+            }
         }
     });
     if !ours {
@@ -1217,7 +1306,7 @@ pub struct Closing {
 }
 
 impl Closing {
-    /// Still playing. A window that came over the copy anyway (Windows can refuse Perch the
+    /// Still playing. A window that came over the copy anyway (Windows can refuse Piko the
     /// front once another app is in the foreground) has the copy moved up among the
     /// always-on-top windows, under the docks: a frame off screen, rather than the whole fade.
     pub fn step(&self, now: Instant) -> bool {
@@ -1226,7 +1315,7 @@ impl Closing {
             unsafe {
                 let mut after = HWND_TOPMOST;
                 let mut dock = None;
-                while let Ok(d) = FindWindowExW(None, dock, w!("PerchDock"), None) {
+                while let Ok(d) = FindWindowExW(None, dock, w!("PikoDock"), None) {
                     (after, dock) = (d, Some(d)); // in z-order: the last is the lowest
                 }
                 let _ = SetWindowPos(overlay, Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -1321,14 +1410,9 @@ impl Flight {
             return None;
         }
         let permit = CapturePermit::acquire()?;
-        let comp = crate::gfx::compositor().ok()?;
         // The stand-in has a window of its own under the strips: DWM draws a thumbnail over
         // everything else in its window, and there it would hide the flight's first frames.
-        let stand = create_window(screen)?;
-        let Some((overlay, target, root)) = create_overlay(&comp, screen) else {
-            destroy(stand);
-            return None;
-        };
+        let Spare { stand, overlay, comp, target, root } = take_spare(screen)?;
         let fail = || {
             destroy(stand);
             destroy(overlay);
@@ -1348,11 +1432,11 @@ impl Flight {
         };
         unsafe {
             let _ = DwmUpdateThumbnailProperties(thumb, &props);
+            // The stand-in first, every millisecond counts; the overlay (empty until take-off)
+            // then goes between it and the dock.
+            let _ = SetWindowPos(stand, Some(behind), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         }
         show_overlay(overlay, behind);
-        unsafe {
-            let _ = SetWindowPos(stand, Some(overlay), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        }
         // The genie copies the window, not the desktop around its borders.
         let visible = intersect(visible, shown);
         let setup = || -> Result<Genie> {
@@ -1373,7 +1457,7 @@ impl Flight {
         // first moment; GDI reads what DWM composes next, and that includes the stand-in.
         let (tx, shot) = channel();
         let (packed, packing) = channel();
-        let worker = std::thread::Builder::new().name("perch-genie-capture".into()).spawn(move || {
+        let worker = std::thread::Builder::new().name("piko-genie-capture".into()).spawn(move || {
             let image = capture(visible, true).map(|i| turn.image(i));
             drop(permit);
             let _ = tx.send(image.as_ref().map(|i| Captured { restore: halved(i), image: i.clone() }));
@@ -1406,6 +1490,7 @@ impl Flight {
             captured: None,
             packing: Some(packing),
             unpacking: None,
+            cover: MINIMIZING.with(|m| m.borrow_mut().take_if(|(f, _)| f.hwnd == hwnd.0 as isize)).map(|(f, _)| f),
         })
     }
 
@@ -1455,6 +1540,7 @@ impl Flight {
             captured: None,
             packing: None,
             unpacking: snap.sharp.and_then(unpack_later),
+            cover: None,
         })
     }
 
@@ -1475,6 +1561,8 @@ impl Flight {
                 };
                 let thumb = *thumb;
                 let Ok(drive) = self.take_off(captured) else { return false };
+                // The strips are where the window was: its close copy would show as they leave.
+                self.cover = None;
                 // The clock starts now, so copying the screen does not eat into the flight.
                 self.phase = Phase::Flying { start: Instant::now(), _drive: drive, stand_in: Some((thumb, 0)) };
                 true
@@ -1767,7 +1855,7 @@ mod tests {
         use windows::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
         unsafe {
             // An ordinary window, as apps are (not always on top), brought to the front.
-            let win = CreateWindowExW(WS_EX_TOOLWINDOW, w!("STATIC"), w!("Perch flash test"), WS_POPUP | WS_BORDER, 300, 300, 400, 300, None, None, None, None).expect("window");
+            let win = CreateWindowExW(WS_EX_TOOLWINDOW, w!("STATIC"), w!("Piko flash test"), WS_POPUP | WS_BORDER, 300, 300, 400, 300, None, None, None, None).expect("window");
             let _ = ShowWindow(win, SW_SHOW);
             let _ = SetWindowPos(win, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
             let pump = || {
@@ -1813,7 +1901,7 @@ mod tests {
             unsafe extern "system" fn dark_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                 unsafe { DefWindowProcW(h, m, w, l) }
             }
-            let class = w!("PerchFlashTestDark");
+            let class = w!("PikoFlashTestDark");
             let _ = RegisterClassW(&WNDCLASSW {
                 lpfnWndProc: Some(dark_proc),
                 hbrBackground: windows::Win32::Graphics::Gdi::HBRUSH(windows::Win32::Graphics::Gdi::GetStockObject(windows::Win32::Graphics::Gdi::BLACK_BRUSH).0),
@@ -1847,7 +1935,7 @@ mod tests {
             uncalm(win);
             let _ = DestroyWindow(win);
             println!("{seen:?}");
-            // On screen by the next frame (the window went before Perch could know), then fading
+            // On screen by the next frame (the window went before Piko could know), then fading
             // from white, it only ever darkens: never gone, then back.
             let first = seen.iter().position(|s| s.1 > 200).expect("the copy shows");
             assert!(seen[first].0 <= 17, "the copy is there by the next frame: {seen:?}");
@@ -1864,7 +1952,7 @@ mod tests {
     #[ignore = "needs an interactive desktop and DWM; shows a small window fading out"]
     fn native_a_hidden_window_fades_out_and_gets_its_transitions_back() {
         unsafe {
-            let win = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("STATIC"), w!("Perch close test"), WS_OVERLAPPEDWINDOW, 140, 140, 320, 200, None, None, None, None).expect("window");
+            let win = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("STATIC"), w!("Piko close test"), WS_OVERLAPPEDWINDOW, 140, 140, 320, 200, None, None, None, None).expect("window");
             let _ = ShowWindow(win, SW_SHOWNOACTIVATE);
             let pump = || {
                 let mut m = MSG::default();
@@ -1886,7 +1974,7 @@ mod tests {
             while FACE.with(|f| f.borrow().as_ref().is_none_or(|f| f.hwnd != win.0 as isize)) {
                 assert!(t.elapsed() < Duration::from_secs(3), "the copy arrives");
                 pump();
-                face_ready(); // the worker's message goes to Perch's main window, absent here
+                face_ready(); // the worker's message goes to Piko's main window, absent here
             }
             let overlay = FACE.with(|f| f.borrow().as_ref().map(|f| f.overlay)).unwrap();
             assert!(IsWindowVisible(overlay).as_bool(), "ready, behind the window");
@@ -1907,7 +1995,7 @@ mod tests {
             face(win, false);
             assert!(SHOT.with(|s| s.borrow().is_none()), "not copied again so soon");
             // Another window, behind it.
-            let other = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("STATIC"), w!("Perch close test 2"), WS_OVERLAPPEDWINDOW, 100, 100, 400, 300, None, None, None, None).expect("window");
+            let other = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("STATIC"), w!("Piko close test 2"), WS_OVERLAPPEDWINDOW, 100, 100, 400, 300, None, None, None, None).expect("window");
             let _ = ShowWindow(other, SW_SHOWNOACTIVATE);
             calm(&[other]);
             std::thread::sleep(OPENING);
@@ -1948,7 +2036,7 @@ mod tests {
     #[ignore = "needs an interactive desktop and DWM; shows a small window"]
     fn native_a_copy_never_stays_where_a_dragged_window_was() {
         unsafe {
-            let win = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("STATIC"), w!("Perch ghost test"), WS_OVERLAPPEDWINDOW, 200, 160, 360, 240, None, None, None, None).expect("window");
+            let win = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("STATIC"), w!("Piko ghost test"), WS_OVERLAPPEDWINDOW, 200, 160, 360, 240, None, None, None, None).expect("window");
             let _ = ShowWindow(win, SW_SHOWNOACTIVATE);
             let pump = || {
                 let mut m = MSG::default();
@@ -2042,8 +2130,8 @@ mod tests {
                 let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
                 h
             };
-            let win = make(120, 120, 320, 200, w!("Perch genie test"));
-            let dock = make(400, 700, 200, 60, w!("Perch genie test dock"));
+            let win = make(120, 120, 320, 200, w!("Piko genie test"));
+            let dock = make(400, 700, 200, 60, w!("Piko genie test dock"));
             let pump = || {
                 let mut m = MSG::default();
                 while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {

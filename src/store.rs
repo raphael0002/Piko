@@ -1,5 +1,5 @@
 //! Persistent state + pure feature logic (focus, timers, to-do time parsing, notes).
-//! Saved atomically to %APPDATA%\Perch\state.json. A corrupt file is moved aside,
+//! Saved atomically to %APPDATA%\Piko\state.json. A corrupt file is moved aside,
 //! never silently overwritten.
 
 use std::collections::BTreeMap;
@@ -64,7 +64,7 @@ pub fn mmss(ms: i64) -> String {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Settings {
-    /// Fetch synced lyrics from lrclib.net (the only network call Perch makes).
+    /// Fetch synced lyrics from lrclib.net (the only network call Piko makes).
     pub lyrics: bool,
     /// Show the sung lyric line inside the collapsed notch.
     pub lyrics_compact: bool,
@@ -72,7 +72,7 @@ pub struct Settings {
     pub track_peek: bool,
     /// Show peeks for volume/brightness/battery/etc.
     pub peeks: bool,
-    /// Hide the Windows volume/brightness flyout while Perch shows its own.
+    /// Hide the Windows volume/brightness flyout while Piko shows its own.
     pub hide_native_osd: bool,
     pub clipboard_history: bool,
     /// Expanded island is smoked frosted glass (DWM backdrop blur) instead of solid black.
@@ -100,9 +100,9 @@ pub struct Settings {
     pub show_clock: bool,
     /// A slim notch for screens with thick bezels: idle it's a thin bar, nothing written on it.
     pub minimal: bool,
-    /// The notch is shown at all (off: Perch works without it, the menu bar opens Windows' own panels).
+    /// The notch is shown at all (off: Piko works without it, the menu bar opens Windows' own panels).
     pub notch: bool,
-    /// Perch's icon in the notification area (left click: Settings, right click: menu).
+    /// Piko's icon in the notification area (left click: Settings, right click: menu).
     pub tray_icon: bool,
     /// Ctrl+Alt+T copies text from the screen (offline OCR).
     pub ocr: bool,
@@ -857,7 +857,7 @@ impl DockCfg {
     }
 
     /// Muelle's motion: icons bounce half their height; auto-hide slides at its "Fast" speed
-    /// (ω = 36 rad/s, ~0.18 s; Perch's slide takes 0.3 s at 1.0).
+    /// (ω = 36 rad/s, ~0.18 s; Piko's slide takes 0.3 s at 1.0).
     fn use_muelle_motion(&mut self) {
         self.bounce_height = 0.5;
         self.slide = 0.6;
@@ -937,16 +937,21 @@ fn path() -> Option<PathBuf> {
     Some(data_dir()?.join("state.json"))
 }
 
-/// `%APPDATA%\Perch`. The first call moves an older `%APPDATA%\Perch` there (the app's
-/// former name); if that move fails (a file still open) the old folder keeps being used.
+/// `%APPDATA%\Piko`. The first call moves an older `%APPDATA%\Perch` or `%APPDATA%\Islet` there
+/// (the app's former names); if that move fails (a file still open) the old folder keeps being used.
 pub fn data_dir() -> Option<PathBuf> {
     static DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
         // Tests never read or write the user's data (or start their sharing with their key).
-        let base = if cfg!(test) { std::env::temp_dir().join(format!("perch-test-{}", std::process::id())) } else { PathBuf::from(std::env::var_os("APPDATA")?) };
-        let (new, old) = (base.join(crate::APP_NAME), base.join(crate::LEGACY_NAME));
-        if !new.exists() && old.is_dir() && std::fs::rename(&old, &new).is_err() {
-            return Some(old);
+        let base = if cfg!(test) { std::env::temp_dir().join(format!("piko-test-{}", std::process::id())) } else { PathBuf::from(std::env::var_os("APPDATA")?) };
+        let new = base.join(crate::APP_NAME);
+        if !new.exists() {
+            // The newest former name's folder moves; if it can't (a file still open) it keeps being used.
+            if let Some(old) = crate::LEGACY_NAMES.iter().map(|n| base.join(n)).find(|p| p.is_dir()) {
+                if std::fs::rename(&old, &new).is_err() {
+                    return Some(old);
+                }
+            }
         }
         Some(new)
     })

@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "PerchCompanion"
+rootProject.name = "PikoCompanion"
 include(":app")

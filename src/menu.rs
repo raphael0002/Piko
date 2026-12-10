@@ -1,5 +1,5 @@
-//! Perch's own right-click menu (instead of the plain Win32 one): Windows 11 acrylic with
-//! rounded corners as the backdrop, items drawn by Perch, a quick spring-in, hover and
+//! Piko's own right-click menu (instead of the plain Win32 one): Windows 11 acrylic with
+//! rounded corners as the backdrop, items drawn by Piko, a quick spring-in, hover and
 //! keyboard (↑ ↓ Enter Esc). `show` is modal like `TrackPopupMenu`: it returns the chosen id,
 //! or 0 when dismissed (Esc, click outside, focus lost).
 
@@ -241,7 +241,7 @@ static EAT_UP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(
 
 /// While the menu is open: any click outside it closes it, wherever it lands, and goes no further
 /// (as with the system's menus): neither its press nor its release reaches the dock or another
-/// app, so closing the menu never clicks something by accident. Perch's windows never take focus,
+/// app, so closing the menu never clicks something by accident. Piko's windows never take focus,
 /// so mouse capture alone can't see clicks in other apps.
 unsafe extern "system" fn mouse_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     use std::sync::atomic::Ordering::Relaxed;
@@ -370,7 +370,7 @@ fn open(owner: HWND, entries: Vec<Entry>, pt: POINT, mut list: Option<List>, que
     }
     unsafe {
         let Ok(inst) = GetModuleHandleW(None) else { return (0, query) };
-        let class = w!("PerchMenu");
+        let class = w!("PikoMenu");
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(wndproc),
@@ -417,7 +417,7 @@ fn open(owner: HWND, entries: Vec<Entry>, pt: POINT, mut list: Option<List>, que
                 let Ok(hwnd) = CreateWindowExW(
                     WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP,
                     class,
-                    w!("Perch menu"),
+                    w!("Piko menu"),
                     WS_POPUP,
                     x,
                     y,
@@ -880,11 +880,11 @@ mod tests {
         assert_eq!(h, top + ITEM * 2.0 + SEP + NOTE + PAD);
     }
 
-    /// Draws a dock-style menu on screen and saves it as `menu.png` in `PERCH_SHOTS`.
+    /// Draws a dock-style menu on screen and saves it as `menu.png` in `PIKO_SHOTS`.
     #[test]
     #[ignore = "shows a menu on screen"]
     fn native_menu_shot() {
-        let Some(dir) = std::env::var_os("PERCH_SHOTS") else { return };
+        let Some(dir) = std::env::var_os("PIKO_SHOTS") else { return };
         use crate::theme::ic;
         let img = crate::gfx::Image::new(2, 2, [255u8, 132, 10, 255].repeat(4));
         let entries = vec![
@@ -906,7 +906,7 @@ mod tests {
         ];
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(500));
-            let h = unsafe { FindWindowW(w!("PerchMenu"), w!("Perch menu")) }.unwrap_or_default();
+            let h = unsafe { FindWindowW(w!("PikoMenu"), w!("Piko menu")) }.unwrap_or_default();
             let mut r = RECT::default();
             let _ = unsafe { GetWindowRect(h, &mut r) };
             // The third item hovered, to show the highlight.
@@ -943,7 +943,7 @@ mod tests {
         };
         std::thread::spawn(|| {
             std::thread::sleep(std::time::Duration::from_millis(400));
-            let h = unsafe { FindWindowW(w!("PerchMenu"), w!("Perch menu")) }.unwrap_or_default();
+            let h = unsafe { FindWindowW(w!("PikoMenu"), w!("Piko menu")) }.unwrap_or_default();
             let post = |m: u32, wp: usize, lp: isize| {
                 let _ = unsafe { PostMessageW(Some(h), m, WPARAM(wp), LPARAM(lp)) };
                 std::thread::sleep(std::time::Duration::from_millis(60));

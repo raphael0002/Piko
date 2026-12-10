@@ -1,6 +1,6 @@
 //! Hdecode_read("IconSnapshot").and_then(|png| decode_png(&png, 32))(crate::share::APP_ICON_PNG, LOGO_PX as u32)dden tray icons in the quick panel. Windows 11 keeps every notification-area icon's
 //! program, tooltip, "shown on the taskbar" flag and a PNG snapshot under
-//! HKCU\Control Panel\NotifyIconSettings; Perch lists the hidden ones whose program is running.
+//! HKCU\Control Panel\NotifyIconSettings; Piko lists the hidden ones whose program is running.
 //! Clicks go to the real icon (UI Automation; right clicks via Explorer), and whatever popup
 //! the app opens (classic menu or its own flyout) is moved just below the notch.
 
@@ -67,7 +67,7 @@ fn exe_name(path: &str) -> String {
     path.rsplit(['\\', '/']).next().unwrap_or(path).to_lowercase()
 }
 
-/// This program's file name, lowercase (`perch.exe`).
+/// This program's file name, lowercase (`piko.exe`).
 fn own_exe() -> String {
     std::env::current_exe().map(|p| exe_name(&p.to_string_lossy())).unwrap_or_default()
 }
@@ -123,7 +123,7 @@ fn icons(promoted_too: bool, max: usize) -> Vec<TrayIcon> {
             let fallback = crate::sys::file_description(&resolve(&exe)).unwrap_or_else(|| stem.trim_end_matches(".exe").to_string());
             // The app's own logo, sharp at any scale; Windows' snapshot of its tray icon (16-32 px,
             // taken once, sometimes a status glyph) only when the program has no icon of its own.
-            // Perch's own: the brand icon (the shell may still cache an earlier build's).
+            // Piko's own: the brand icon (the shell may still cache an earlier build's).
             let img = if stem == own_exe() {
                 decode_png(crate::share::APP_ICON_PNG, LOGO_PX as u32)
             } else {
@@ -405,7 +405,7 @@ fn place_menu(menu: HWND, anchor: POINT) -> windows::core::Result<()> {
     }
 }
 
-/// For the dry-run test: open the flyout, list the icon names Perch would match, close it.
+/// For the dry-run test: open the flyout, list the icon names Piko would match, close it.
 #[cfg(test)]
 fn flyout_names() -> Option<(String, Vec<String>)> {
     unsafe {

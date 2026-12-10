@@ -2,7 +2,7 @@
 //! `Tokens` directly; the menu bar, menus and panels draw with a `Surface` made from them. A theme
 //! is a set of token overrides on top of the Apple defaults, so it can never break layout.
 //!
-//! Themes are built in (`BUILTIN`) or JSON files in `%APPDATA%\Perch\themes\` (schema 2):
+//! Themes are built in (`BUILTIN`) or JSON files in `%APPDATA%\Piko\themes\` (schema 2):
 //! `{"schema": 2, "name": "...", "tokens": {...}}`. Files are validated: unknown keys are
 //! rejected, numbers clamped, colours must be light/dark pairs, and a dot colour that doesn't
 //! reach 3:1 against the shelf falls back to the automatic one.

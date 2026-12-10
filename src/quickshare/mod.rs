@@ -1,4 +1,4 @@
-//! Quick Share (Google's Nearby Share protocol): Android phones send to Perch from
+//! Quick Share (Google's Nearby Share protocol): Android phones send to Piko from
 //! their own share sheet and receive from it, with no app. Protocol notes: NearDrop's
 //! PROTOCOL.md (github.com/grishka/NearDrop).
 //!
@@ -66,11 +66,11 @@ fn post(e: Event) {
     crate::sys::post(crate::sys::WM_APP_QS, e);
 }
 
-/// `PERCH_QS_TRACE=1`: one line per connection step in %APPDATA%\Perch\qs.log (debugging with real phones).
+/// `PIKO_QS_TRACE=1`: one line per connection step in %APPDATA%\Piko\qs.log (debugging with real phones).
 pub fn trace(what: &str) {
     #[cfg(test)]
     eprintln!("qs: {what}");
-    if std::env::var_os("PERCH_QS_TRACE").is_none() {
+    if std::env::var_os("PIKO_QS_TRACE").is_none() {
         return;
     }
     let Some(dir) = crate::store::data_dir() else { return };
@@ -370,7 +370,7 @@ mod tests {
     /// Connection limits: a flood from one address is cut off, without blocking the listener.
     #[test]
     fn floods_are_refused() {
-        assert!(start_at("Perch flood test", false, false, "127.0.0.1"));
+        assert!(start_at("Piko flood test", false, false, "127.0.0.1"));
         let port = with(|s| s.port).unwrap();
         let socks: Vec<TcpStream> = (0..12).filter_map(|_| TcpStream::connect(("127.0.0.1", port)).ok()).collect();
         std::thread::sleep(Duration::from_millis(300));
@@ -398,7 +398,7 @@ mod tests {
     }
 
     /// With a real phone: `cargo test live_receive -- --ignored --nocapture`, then on the
-    /// phone Share → Quick Share → "Perch test". Accepts everything into a temp folder.
+    /// phone Share → Quick Share → "Piko test". Accepts everything into a temp folder.
     #[test]
     #[ignore]
     fn live_receive() {
@@ -411,9 +411,9 @@ mod tests {
         let port = l.local_addr().unwrap().port();
         let ip = lan_v4();
         let id = mdns::endpoint_id();
-        let _ad = mdns::advertise(&id, &mdns::endpoint_info("Perch test", mdns::LAPTOP), port, ip).expect("advertise");
-        let dir = std::env::temp_dir().join("perch-qs-live");
-        eprintln!("visible as 'Perch test' ({}) on {ip}:{port}; files go to {}", String::from_utf8_lossy(&id), dir.display());
+        let _ad = mdns::advertise(&id, &mdns::endpoint_info("Piko test", mdns::LAPTOP), port, ip).expect("advertise");
+        let dir = std::env::temp_dir().join("piko-qs-live");
+        eprintln!("visible as 'Piko test' ({}) on {ip}:{port}; files go to {}", String::from_utf8_lossy(&id), dir.display());
         for conn in l.incoming() {
             let Ok(tcp) = conn else { continue };
             eprintln!("connection from {:?}", tcp.peer_addr());
@@ -440,7 +440,7 @@ mod tests {
     #[test]
     #[ignore]
     fn live_send() {
-        let what = std::env::var("QS_SEND").unwrap_or_else(|_| "Hello from Perch".into());
+        let what = std::env::var("QS_SEND").unwrap_or_else(|_| "Hello from Piko".into());
         let what = if std::path::Path::new(&what).is_file() { What::Files(vec![what.into()]) } else { What::Text(what) };
         let (tx, rx) = mpsc::channel();
         let _b = mdns::browse(tx).expect("browse");
@@ -462,7 +462,7 @@ mod tests {
             }
         }
         let found = found.expect("no phone found");
-        let me = session::Me { id: mdns::endpoint_id(), info: mdns::endpoint_info("Perch test", mdns::LAPTOP), name: "Perch test".into() };
+        let me = session::Me { id: mdns::endpoint_id(), info: mdns::endpoint_info("Piko test", mdns::LAPTOP), name: "Piko test".into() };
         let r = session::send(&found.addrs, &me, &what, &mut |n| match n {
             session::Note::Pin(p) => eprintln!("PIN {p}: accept on the phone"),
             session::Note::Progress { done, total } => eprintln!("progress {done}/{total}"),

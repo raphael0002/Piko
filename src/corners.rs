@@ -79,7 +79,7 @@ fn restart() {
         return;
     }
     let (tx, rx) = std::sync::mpsc::channel();
-    let Ok(handle) = std::thread::Builder::new().name("perch-corners".into()).spawn(move || run(cfg, tx)) else { return };
+    let Ok(handle) = std::thread::Builder::new().name("piko-corners".into()).spawn(move || run(cfg, tx)) else { return };
     if let Ok(id) = rx.recv_timeout(Duration::from_secs(2)) {
         if let Ok(mut r) = RUNNING.lock() {
             *r = Some((id, handle));
@@ -256,7 +256,7 @@ fn edge_rested(timer: usize) -> bool {
         // Asking the window under the pointer may wait on a busy app: never on this thread, which
         // every pointer move in the system waits on.
         let (hwnd, msg) = (e.hwnd, e.msg);
-        let _ = std::thread::Builder::new().name("perch-edge".into()).spawn(move || {
+        let _ = std::thread::Builder::new().name("piko-edge".into()).spawn(move || {
             if !caption_button(p) {
                 unsafe {
                     let _ = PostMessageW(Some(HWND(hwnd as *mut _)), msg, WPARAM(0), LPARAM(0));
@@ -372,7 +372,7 @@ fn fire(c: Corner) {
     }
     // The checks and the action run elsewhere: this thread must stay free for the hook, which
     // every pointer move in the system waits on.
-    let _ = std::thread::Builder::new().name("perch-corner".into()).spawn(move || {
+    let _ = std::thread::Builder::new().name("piko-corner".into()).spawn(move || {
         // Never over a full-screen game or video.
         if crate::sys::fullscreen_on(unsafe { MonitorFromPoint(c.at, MONITOR_DEFAULTTONEAREST) }, HWND::default()) {
             crate::cornerhint::post(crate::cornerhint::State::Leave, 0, POINT::default(), 0);
@@ -388,7 +388,7 @@ fn run_action(action: u8) {
     match action {
         1 => win_chord(Some(VK_TAB)),
         2 => win_chord(Some(VK_D)),
-        3 => win_chord(None), // the bare Win key: Start (Perch's, when it has its own)
+        3 => win_chord(None), // the bare Win key: Start (Piko's, when it has its own)
         4 => win_chord(Some(VK_N)),
         5 => win_chord(Some(VK_A)),
         6 => unsafe {

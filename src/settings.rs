@@ -84,6 +84,7 @@ pub enum Key {
     AutoUpdate,
     Uninstall,
     Install,
+    Licences,
     PreviewCompanion,
     PreviewCharging,
     PreviewPeeks,
@@ -266,7 +267,7 @@ enum Row {
     Looks(u8, u16),
     /// One imported image to check or give to an app.
     ReviewItem(u16),
-    /// About's header: the app icon, name, version and what Perch is.
+    /// About's header: the app icon, name, version and what Piko is.
     Brand,
 }
 
@@ -571,7 +572,7 @@ pub fn open() {
     let (light, backdrop) = crate::with_app_pub(|a| (!a.theme_dark(), a.store.settings.settings_backdrop)).unwrap_or((false, 0));
     unsafe {
         let Ok(inst) = GetModuleHandleW(None) else { return };
-        let class = w!("PerchSettings");
+        let class = w!("PikoSettings");
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(wndproc),
@@ -805,13 +806,13 @@ fn rows(a: &App, page: u8) -> Vec<Row> {
                 Button(Key::DockThemeCopy, "Custom theme", "Save this theme as a file you can edit, then pick it under Theme", "Save a copy"),
             ];
             if !a.store.settings.notch {
-                v.extend([Head("Notch"), Toggle(Key::NotchOn, "Show the notch", "Off: Perch keeps running (dock, menu bar, title bars) without it")]);
+                v.extend([Head("Notch"), Toggle(Key::NotchOn, "Show the notch", "Off: Piko keeps running (dock, menu bar, title bars) without it")]);
                 return v;
             }
             v.extend([
                 Preview,
                 Head("Notch"),
-                Toggle(Key::NotchOn, "Show the notch", "Off: Perch keeps running (dock, menu bar, title bars) without it"),
+                Toggle(Key::NotchOn, "Show the notch", "Off: Piko keeps running (dock, menu bar, title bars) without it"),
                 Toggle(Key::Floating, "Floating style", ""),
                 Toggle(Key::Glass, "Frosted glass when open", ""),
                 Toggle(Key::ShowClock, "Clock when idle", ""),
@@ -921,7 +922,7 @@ fn rows(a: &App, page: u8) -> Vec<Row> {
                 return v;
             }
             if crate::dock::safe() {
-                v.push(Info("Safe mode: Perch restarted after repeated crashes, so the dock uses the Apple theme with no icon pack or previews until Perch next starts.".into()));
+                v.push(Info("Safe mode: Piko restarted after repeated crashes, so the dock uses the Apple theme with no icon pack or previews until Piko next starts.".into()));
             }
             v.push(Slider(Key::DockTile, "Dock size"));
             v.push(Slider(Key::DockIcon, "Icon size"));
@@ -1028,7 +1029,7 @@ fn rows(a: &App, page: u8) -> Vec<Row> {
                 v.push(Button(Key::DockLookUndo, "Look changed", "Ctrl + Z also undoes it", "Undo"));
             }
             let msg = sw.map(|s| s.import_msg.clone()).unwrap_or_default();
-            v.push(Info(if msg.is_empty() { "Drop a zip of icons (or a folder, or images) on Add icons. Perch matches them to your apps, light and dark; no renaming. Right-click a pack to review, open or delete it.".into() } else { msg }));
+            v.push(Info(if msg.is_empty() { "Drop a zip of icons (or a folder, or images) on Add icons. Piko matches them to your apps, light and dark; no renaming. Right-click a pack to review, open or delete it.".into() } else { msg }));
             if let Some((pack, items)) = sw.and_then(|s| s.review.as_ref()).filter(|r| !r.1.is_empty()) {
                 v.push(Head("Review imported icons"));
                 v.extend((0..items.len().min(200)).map(|i| ReviewItem(i as u16)));
@@ -1127,13 +1128,25 @@ fn rows(a: &App, page: u8) -> Vec<Row> {
             ];
             if crate::setup::Target::user().is_some_and(|t| crate::setup::installed_version(&t).is_some()) {
                 v.push(Head("Installation"));
-                v.push(Button(Key::Uninstall, "Uninstall Perch", "Removes it from this PC; you choose whether your data goes too", "Uninstall"));
+                v.push(Button(Key::Uninstall, "Uninstall Piko", "Removes it from this PC; you choose whether your data goes too", "Uninstall"));
             } else if crate::setup::can_install() {
                 v.push(Head("Installation"));
-                v.push(Button(Key::Install, "Install Perch", "Adds it to the Start menu and Settings → Apps. Your data stays", "Install"));
+                v.push(Button(Key::Install, "Install Piko", "Adds it to the Start menu and Settings → Apps. Your data stays", "Install"));
             }
+            v.push(Head("Legal"));
+            v.push(Button(Key::Licences, "Open-source licences", "Piko's MIT licence and the notices of the code it includes", "View"));
             v
         }
+    }
+}
+
+/// Piko's licence and the notices of the code it includes. They ship inside the exe (every copy
+/// carries them, updates included), written out next to its data and opened in the text viewer.
+fn show_licences() {
+    const TEXT: &str = concat!(include_str!("../LICENSE"), "\n\n", include_str!("../THIRD_PARTY_NOTICES.md"), "\n\n", include_str!("../THIRD_PARTY_LICENSES.md"));
+    let Some(path) = crate::store::data_dir().map(|d| d.join("Licences.txt")) else { return };
+    if std::fs::write(&path, TEXT).is_ok() {
+        crate::sys::open_path(&path.to_string_lossy());
     }
 }
 
@@ -1162,7 +1175,7 @@ fn phone_rows(a: &App) -> Vec<Row> {
         v.push(Button(Key::LsForget, "Trusted phones", "", "Forget"));
     }
     v.push(Head("Android link"));
-    v.push(Toggle(Key::KdeEnabled, "Android link", "Perch Companion or KDE Connect"));
+    v.push(Toggle(Key::KdeEnabled, "Android link", "Piko Companion or KDE Connect"));
     v.push(Button(Key::KdePairQr, "Pair a phone", "", "Show QR"));
     v.push(Toggle(Key::PhoneScreens, "Send screenshots to the phone", ""));
     v.push(Toggle(Key::PhoneClipPeek, "Show clipboard syncs", ""));
@@ -1229,6 +1242,7 @@ fn keywords(k: Key) -> &'static str {
         Key::TrayIcon => "notification area system tray",
         Key::UpdateCheck | Key::AutoUpdate => "update upgrade new version download latest",
         Key::Uninstall | Key::Install => "install uninstall remove delete installation start menu",
+        Key::Licences => "license licence legal open source notices copyright mit",
         Key::AiKey | Key::OpenAiKey | Key::ClaudeKey | Key::AiProvider | Key::AiModel => "ai gemini chatgpt claude openai anthropic api key",
         Key::IcsUrl => "google outlook icloud ical calendar link",
         Key::QsEnabled | Key::QsVisible => "android nearby share samsung",
@@ -1923,6 +1937,7 @@ fn act(a: &mut App, p: SAct) {
             }
         }
         SAct::Button(Key::DataFolder) => a.menu(5),
+        SAct::Button(Key::Licences) => show_licences(),
         SAct::Button(Key::UpdateCheck) => match crate::setup::state() {
             crate::setup::Update::Ready(_) => crate::setup::install_update(a.hwnd.0 as isize),
             _ => crate::setup::check(a.hwnd.0 as isize),

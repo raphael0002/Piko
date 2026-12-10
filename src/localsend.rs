@@ -1,12 +1,12 @@
 //! Nearby sharing with phones through the open LocalSend protocol (v2.2,
 //! https://github.com/localsend/protocol). The phone runs the free LocalSend
-//! app (Android, iOS); Perch shows up there like any other LocalSend device.
+//! app (Android, iOS); Piko shows up there like any other LocalSend device.
 //!
 //! - Discovery: JSON announcements on UDP multicast 224.0.0.167:53317, answered
 //!   with `POST /api/localsend/v2/register`.
 //! - Transfers: HTTPS on TCP 53317. Both sides present self-signed certificates;
 //!   a device *is* the SHA-256 of its certificate (its fingerprint).
-//! - Receiving: files go to Downloads\Perch and the shelf, text to the clipboard.
+//! - Receiving: files go to Downloads\Piko and the shelf, text to the clipboard.
 //!   Devices you haven't trusted need an Accept in the notch first.
 //!
 //! Everything runs on worker threads; the UI hears about it through `WM_APP_LS`.
@@ -63,7 +63,7 @@ fn identity(alias: &str) -> Option<Identity> {
     #[cfg(not(test))]
     let path = crate::store::data_dir()?.join("localsend.json");
     #[cfg(test)]
-    let path = std::env::temp_dir().join("perch-localsend-test").join("localsend.json");
+    let path = std::env::temp_dir().join("piko-localsend-test").join("localsend.json");
     let saved = std::fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
     let loaded = saved.and_then(|v| Some((hex_decode(v["cert"].as_str()?)?, hex_decode(&crate::sys::unprotect(v["key"].as_str()?)?)?)));
     let (cert, key) = match loaded {
@@ -272,7 +272,7 @@ pub fn set_trusted(t: Vec<String>) {
     with(|s| s.trusted = t);
 }
 
-/// Shout "here I am" so phones with LocalSend open add Perch (and answer back).
+/// Shout "here I am" so phones with LocalSend open add Piko (and answer back).
 pub fn announce() {
     let Some(msg) = with(|s| info_json(&s.me, s.port, Some(true)).to_string()) else { return };
     if let Ok(sock) = UdpSocket::bind(("0.0.0.0", 0)) {
@@ -527,7 +527,7 @@ fn prepare(v: &serde_json::Value, peer: IpAddr, cert_fp: Option<String>) -> (&'s
     ("200 OK", serde_json::json!({ "sessionId": sid, "files": tokens }).to_string())
 }
 
-/// Stream one accepted file to Downloads\Perch, checking size and SHA-256.
+/// Stream one accepted file to Downloads\Piko, checking size and SHA-256.
 fn upload(req: &Req, r: &mut impl Read) -> Result<(), &'static str> {
     let bad = "400 Bad Request";
     let (sid, fid, tok) = (param(&req.query, "sessionId").ok_or(bad)?, param(&req.query, "fileId").ok_or(bad)?, param(&req.query, "token").ok_or(bad)?);
@@ -767,19 +767,19 @@ mod tests {
     /// message, then a 300 KB file with its checksum checked on arrival.
     #[test]
     fn loopback_send_and_receive() {
-        let _ = std::fs::remove_file(crate::share::inbox().join("perch-ls-src.bin"));
-        assert!(start_at("Perch test", Vec::new(), "127.0.0.1"));
+        let _ = std::fs::remove_file(crate::share::inbox().join("piko-ls-src.bin"));
+        assert!(start_at("Piko test", Vec::new(), "127.0.0.1"));
         let (port, fp) = with(|s| (s.port, s.me.fingerprint.clone())).unwrap();
         set_trusted(vec![fp.clone()]); // skip the Accept prompt for this test
-        let me = Device { alias: "Perch test".into(), fingerprint: fp, ip: "127.0.0.1".parse().unwrap(), port, https: true, model: String::new() };
+        let me = Device { alias: "Piko test".into(), fingerprint: fp, ip: "127.0.0.1".parse().unwrap(), port, https: true, model: String::new() };
         // text: delivered in prepare-upload, nothing to upload
         assert_eq!(send_now(&me, Payload::Text("hello phone".into())), Ok(()));
         // a file
-        let src = std::env::temp_dir().join("perch-ls-src.bin");
+        let src = std::env::temp_dir().join("piko-ls-src.bin");
         let data: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
         std::fs::write(&src, &data).unwrap();
         assert_eq!(send_now(&me, Payload::Files(vec![src.to_string_lossy().into_owned()])), Ok(()));
-        let got = std::fs::read(crate::share::inbox().join("perch-ls-src.bin")).expect("file arrived");
+        let got = std::fs::read(crate::share::inbox().join("piko-ls-src.bin")).expect("file arrived");
         assert_eq!(got, data);
         // a device whose certificate doesn't match what it announced is refused
         let liar = Device { fingerprint: "00".repeat(32), ..me.clone() };
@@ -793,7 +793,7 @@ mod tests {
         with(|s| s.asks.remove(&u64::MAX));
         stop();
         let _ = std::fs::remove_file(&src);
-        let _ = std::fs::remove_file(crate::share::inbox().join("perch-ls-src.bin"));
+        let _ = std::fs::remove_file(crate::share::inbox().join("piko-ls-src.bin"));
     }
 
     #[test]

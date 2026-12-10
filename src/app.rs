@@ -59,7 +59,7 @@ const T_LYRIC_DEMO: usize = 16;
 const T_CAL: usize = 18;
 const T_LS: usize = 19;
 /// While an app is in front on this monitor: a cheap full-screen check every second (replaces
-/// a location-change hook that woke Perch for every move of a video player's windows).
+/// a location-change hook that woke Piko for every move of a video player's windows).
 const T_FS: usize = 21;
 /// Notes: save a moment after the last keystroke.
 const T_NOTE_SAVE: usize = 22;
@@ -112,7 +112,7 @@ pub enum Page {
     More,
     /// A phone wants to send something: Accept / Decline.
     Incoming,
-    /// QR to pair Perch Companion (Android).
+    /// QR to pair Piko Companion (Android).
     Pair,
     /// Quick Share: pick the Android phone to send to.
     SendTo,
@@ -225,7 +225,7 @@ pub struct QsAsk {
     pub texts: Vec<String>,
 }
 
-/// WM_COPYDATA tag: a second `perch.exe --send <files>` (Explorer's Send to) hands over its files.
+/// WM_COPYDATA tag: a second `piko.exe --send <files>` (Explorer's Send to) hands over its files.
 pub const COPYDATA_SEND: usize = 0x51534E44; // "QSND"
 
 /// LocalSend's (single) outgoing transfer in `xfers`; Quick Share ids count up from 1.
@@ -772,7 +772,7 @@ pub struct App {
     pub xfer_log: Vec<XferLog>,
     /// Share page tab: 0 Nearby, 1 Transfers, 2 iPhone.
     pub share_tab: u8,
-    /// The Perch Companion pairing QR (modules) while its page is open.
+    /// The Piko Companion pairing QR (modules) while its page is open.
     pub pair_qr: Option<(usize, Vec<bool>)>,
     /// Quick panel state (read when it opens).
     pub radios: crate::quick::Radios,
@@ -1216,7 +1216,7 @@ impl App {
             Page::Media => (PAGE_W, 204.0),
             // One row of tiles when it fits, two rows that scroll sideways when it doesn't.
             // The phone code gets room to be read from across a desk.
-            Page::Shelf if self.show_qr => (PAGE_W, 330.0),
+            Page::Shelf if self.show_qr => (PAGE_W, 278.0),
             Page::Shelf => (PAGE_W, if self.store.shelf.len() > crate::ui::SHELF_ONE_ROW { 300.0 } else { 214.0 }),
             Page::Clipboard => (PAGE_W, if self.clip_view().is_empty() { 262.0 } else { (TOP + 68.0 + self.clip_view().len() as f32 * 44.0 + 8.0).clamp(220.0, 320.0) }),
             Page::Focus => (PAGE_W, 236.0),
@@ -1769,7 +1769,7 @@ impl App {
         (r.from.clone(), r.to.clone(), 1.0 - (1.0 - t).powi(3))
     }
 
-    /// Why a frame is being drawn (PERCH_TRACE histogram, message 0xFFFE): a bit per reason.
+    /// Why a frame is being drawn (PIKO_TRACE histogram, message 0xFFFE): a bit per reason.
     fn frame_reasons(&mut self) -> usize {
         let mut m = 0;
         m |= self.dirty as usize;
@@ -2424,7 +2424,7 @@ impl App {
             }
             Act::NotesClear => {
                 crate::notify::clear(); // works when Windows allows it...
-                self.store.notes_cleared_at = now; // ...and Perch hides them either way
+                self.store.notes_cleared_at = now; // ...and Piko hides them either way
                 self.store.save();
             }
             Act::OpenSettings => crate::defer(crate::Deferred::OpenSettings),
@@ -2484,7 +2484,7 @@ impl App {
             VK_C | VK_X if ctrl => {
                 if let Some(s) = e.selected() {
                     let cut = vk == VK_X;
-                    self.ignore_clip = sys::write_clipboard(self.hwnd, &s) && false; // a copy from Perch is still a copy
+                    self.ignore_clip = sys::write_clipboard(self.hwnd, &s) && false; // a copy from Piko is still a copy
                     if cut {
                         self.edit.delete();
                     }
@@ -2858,7 +2858,7 @@ impl App {
         self.dirty = true;
     }
 
-    /// Show the QR that pairs Perch Companion (turns the Android link on if needed).
+    /// Show the QR that pairs Piko Companion (turns the Android link on if needed).
     pub fn open_pair(&mut self) {
         if !self.store.settings.kde_enabled {
             self.store.settings.kde_enabled = true;
@@ -4990,17 +4990,17 @@ mod tests {
     }
 }
 
-/// `PERCH_TRACE=1`: log frame interval / draw cost / height to %TEMP%\perch-trace.txt,
+/// `PIKO_TRACE=1`: log frame interval / draw cost / height to %TEMP%\piko-trace.txt,
 /// flushed whenever an animation settles. Off (one env lookup) otherwise.
 fn tracing() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("PERCH_TRACE").is_some())
+    *ON.get_or_init(|| std::env::var_os("PIKO_TRACE").is_some())
 }
 
 /// Message handlers that block the UI thread long enough to drop a frame.
 pub fn trace_slow(msg: u32, wp: usize, secs: f32) {
     if tracing() {
-        // Histogram of handled messages (timers by id), written every 10 s to perch-msgs.txt:
+        // Histogram of handled messages (timers by id), written every 10 s to piko-msgs.txt:
         // shows what keeps the UI thread busy when nothing is drawn.
         thread_local!(static H: std::cell::RefCell<(Instant, HashMap<(u32, usize), (u32, f32)>)> = std::cell::RefCell::new((Instant::now(), HashMap::new())));
         H.with(|h| {
@@ -5012,14 +5012,14 @@ pub fn trace_slow(msg: u32, wp: usize, secs: f32) {
                 let mut rows: Vec<_> = h.1.drain().collect();
                 rows.sort_by(|a, b| b.1 .1.total_cmp(&a.1 .1));
                 let text: String = rows.iter().take(12).map(|((m, w), (n, s))| format!("0x{m:04X} wp {w}: {n} msgs, {:.1} ms\n", s * 1000.0)).collect();
-                let _ = std::fs::write(std::env::temp_dir().join("perch-msgs.txt"), text);
+                let _ = std::fs::write(std::env::temp_dir().join("piko-msgs.txt"), text);
                 h.0 = Instant::now();
             }
         });
     }
     if secs > 0.004 && tracing() {
         use std::io::Write;
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(std::env::temp_dir().join("perch-slow.txt")) {
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(std::env::temp_dir().join("piko-slow.txt")) {
             let _ = writeln!(f, "msg 0x{msg:04X} wp {wp} took {:.1} ms", secs * 1000.0);
         }
     }
@@ -5036,7 +5036,7 @@ fn trace_frame(dt: f32, cost: f32, h: f32, moving: bool) {
 ", dt * 1000.0, cost * 1000.0, h));
         if !moving && !b.is_empty() {
             use std::io::Write;
-            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(std::env::temp_dir().join("perch-trace.txt")) {
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(std::env::temp_dir().join("piko-trace.txt")) {
                 let _ = writeln!(f, "{b}--");
             }
             b.clear();

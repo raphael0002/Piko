@@ -1,12 +1,13 @@
 # Push a tag like v1.2.0 (matching Cargo.toml's version) to publish a release:
-#   perch.exe             the Windows app (installs itself on first run; updates itself after)
-#   perch-companion.apk   the Android companion, signed with the release keystore
+#   piko.exe             the Windows app (installs itself on first run; updates itself after)
+#   piko-companion.apk   the Android companion, signed with the release keystore
 #   latest.json           the in-app updater's feed: version, URL, SHA-256 and Ed25519 signature
-#   SHA256SUMS.txt        checksums of everything above
-# Each file also gets a signed build-provenance attestation (`gh attestation verify <file> -R <repo>`).
+#   SHA256SUMS.txt        checksums of the three above
+#   LICENSE, THIRD_PARTY_NOTICES.md, THIRD_PARTY_LICENSES.md   the licence and the notices of included code
+# On a public repository, piko.exe and the APK also get a signed build-provenance attestation (`gh attestation verify <file> -R <repo>`).
 #
 # Repository secrets it needs (Settings → Secrets and variables → Actions):
-#   PERCH_UPDATE_KEY                Ed25519 private key (PEM) whose public half is in src/setup.rs
+#   PIKO_UPDATE_KEY                Ed25519 private key (PEM) whose public half is in src/setup.rs
 #   ANDROID_KEYSTORE_BASE64         the release keystore (.jks), base64-encoded
 #   ANDROID_KEYSTORE_PASSWORD       its password
 #   ANDROID_KEY_ALIAS               the key's alias
@@ -55,12 +56,15 @@ jobs:
       - name: Build
         env:
           # The in-app updater reads the feed of the repository it was built from.
-          PERCH_FEED: https://github.com/${{ github.repository }}/releases/latest/download/latest.json
+          PIKO_FEED: https://github.com/${{ github.repository }}/releases/latest/download/latest.json
         run: cargo build --release --locked
+      - name: Gather the exe and its licences
+        shell: bash
+        run: mkdir out && cp target/release/piko.exe LICENSE THIRD_PARTY_NOTICES.md THIRD_PARTY_LICENSES.md out/
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows
-          path: target/release/perch.exe
+          path: out/
           if-no-files-found: error
           retention-days: 3
 
@@ -87,23 +91,23 @@ jobs:
       - name: Build (signed)
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          PERCH_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          PERCH_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          PERCH_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          PIKO_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          PIKO_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          PIKO_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$PERCH_KEYSTORE_PASSWORD" ] || [ -z "$PERCH_KEY_ALIAS" ] || [ -z "$PERCH_KEY_PASSWORD" ]; then
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$PIKO_KEYSTORE_PASSWORD" ] || [ -z "$PIKO_KEY_ALIAS" ] || [ -z "$PIKO_KEY_PASSWORD" ]; then
             echo "::error::Android signing secrets are missing (see the top of release.yml). A debug-signed APK is never published."
             exit 1
           fi
-          export PERCH_KEYSTORE="$RUNNER_TEMP/release.jks"
-          trap 'rm -f "$PERCH_KEYSTORE"' EXIT
-          (umask 077; printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$PERCH_KEYSTORE")
+          export PIKO_KEYSTORE="$RUNNER_TEMP/release.jks"
+          trap 'rm -f "$PIKO_KEYSTORE"' EXIT
+          (umask 077; printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$PIKO_KEYSTORE")
           # v1.2.3 → versionName 1.2.3, versionCode 10203 (always grows with the version).
           version="${GITHUB_REF_NAME#v}"
           IFS=. read -r major minor patch <<< "${version%%-*}"
-          export PERCH_VERSION_NAME="$version"
-          export PERCH_VERSION_CODE=$(( major * 10000 + minor * 100 + patch ))
+          export PIKO_VERSION_NAME="$version"
+          export PIKO_VERSION_CODE=$(( major * 10000 + minor * 100 + patch ))
           ./gradlew assembleRelease --no-daemon
           apk=app/build/outputs/apk/release/app-release.apk
           # Refuse anything not signed with the release key (apksigner fails on an unsigned APK).
@@ -114,11 +118,11 @@ jobs:
             echo "::error::The APK is debug-signed."
             exit 1
           fi
-          mv "$apk" "$GITHUB_WORKSPACE/perch-companion.apk"
+          mv "$apk" "$GITHUB_WORKSPACE/piko-companion.apk"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: android
-          path: perch-companion.apk
+          path: piko-companion.apk
           if-no-files-found: error
           retention-days: 3
 
@@ -139,37 +143,37 @@ jobs:
       - name: Sign the update and write the feed
         working-directory: dist
         env:
-          PERCH_UPDATE_KEY: ${{ secrets.PERCH_UPDATE_KEY }}
+          PIKO_UPDATE_KEY: ${{ secrets.PIKO_UPDATE_KEY }}
           VERSION: ${{ needs.windows.outputs.version }}
           REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          if [ -z "$PERCH_UPDATE_KEY" ]; then
-            echo "::error::PERCH_UPDATE_KEY is missing: installed copies would refuse an unsigned update."
+          if [ -z "$PIKO_UPDATE_KEY" ]; then
+            echo "::error::PIKO_UPDATE_KEY is missing: installed copies would refuse an unsigned update."
             exit 1
           fi
           key="$RUNNER_TEMP/update-key.pem"
           trap 'rm -f "$key"' EXIT
-          (umask 077; printf '%s\n' "$PERCH_UPDATE_KEY" > "$key")
-          openssl pkeyutl -sign -inkey "$key" -rawin -in perch.exe -out "$RUNNER_TEMP/perch.exe.sig"
+          (umask 077; printf '%s\n' "$PIKO_UPDATE_KEY" > "$key")
+          openssl pkeyutl -sign -inkey "$key" -rawin -in piko.exe -out "$RUNNER_TEMP/piko.exe.sig"
           # Check the signature the way the app will, before anything is published.
           openssl pkey -in "$key" -pubout -out "$RUNNER_TEMP/update-pub.pem"
-          openssl pkeyutl -verify -pubin -inkey "$RUNNER_TEMP/update-pub.pem" -rawin -in perch.exe -sigfile "$RUNNER_TEMP/perch.exe.sig"
-          sig=$(od -An -tx1 -v "$RUNNER_TEMP/perch.exe.sig" | tr -d ' \n')
-          sha=$(sha256sum perch.exe | cut -d' ' -f1)
-          jq -n --arg version "$VERSION" --arg url "https://github.com/$REPO/releases/download/$TAG/perch.exe" \
+          openssl pkeyutl -verify -pubin -inkey "$RUNNER_TEMP/update-pub.pem" -rawin -in piko.exe -sigfile "$RUNNER_TEMP/piko.exe.sig"
+          sig=$(od -An -tx1 -v "$RUNNER_TEMP/piko.exe.sig" | tr -d ' \n')
+          sha=$(sha256sum piko.exe | cut -d' ' -f1)
+          jq -n --arg version "$VERSION" --arg url "https://github.com/$REPO/releases/download/$TAG/piko.exe" \
                 --arg sha256 "$sha" --arg sig "$sig" --arg notes "See https://github.com/$REPO/releases/tag/$TAG" \
                 '{version: $version, url: $url, sha256: $sha256, sig: $sig, notes: $notes}' > latest.json
-          sha256sum perch.exe perch-companion.apk latest.json > SHA256SUMS.txt
+          sha256sum piko.exe piko-companion.apk latest.json > SHA256SUMS.txt
           cat latest.json SHA256SUMS.txt
       # GitHub offers attestations for public repositories only (on personal plans).
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         if: ${{ !github.event.repository.private }}
         with:
           subject-path: |
-            dist/perch.exe
-            dist/perch-companion.apk
+            dist/piko.exe
+            dist/piko-companion.apk
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -178,8 +182,9 @@ jobs:
           VERSION: ${{ needs.windows.outputs.version }}
         run: |
           set -euo pipefail
-          flags=(--verify-tag --generate-notes --title "Perch $VERSION")
+          flags=(--verify-tag --generate-notes --title "Piko $VERSION")
           # v1.2.0-beta.1 and the like are pre-releases: the updater's "latest" feed skips them.
           case "$TAG" in *-*) flags+=(--prerelease) ;; esac
           gh release create "$TAG" --repo "$REPO" "${flags[@]}" \
-            dist/perch.exe dist/perch-companion.apk dist/latest.json dist/SHA256SUMS.txt
+            dist/piko.exe dist/piko-companion.apk dist/latest.json dist/SHA256SUMS.txt \
+            dist/LICENSE dist/THIRD_PARTY_NOTICES.md dist/THIRD_PARTY_LICENSES.md

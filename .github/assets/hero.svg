@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" width="1280" height="720" role="img" aria-labelledby="t d">
-  <title id="t">Perch on the Windows desktop</title>
+  <title id="t">Piko on the Windows desktop</title>
   <desc id="d">The menu bar across the top, the notch open on the song that is playing, a timer as a live activity beside it, and the dock at the bottom.</desc>
   <defs>
     <linearGradient id="wall" x1="0" y1="0" x2="1" y2="1">
@@ -117,7 +117,7 @@
   <path d="M896 15a8 8 0 1 1 -7.6 10.5" fill="none" stroke="#FF9F0A" stroke-width="3" stroke-linecap="round"/>
   <text x="912" y="28" font-family="Segoe UI Variable Text, Segoe UI, system-ui, sans-serif" font-size="14" font-weight="600" fill="#FF9F0A">24:59</text>
 
-  <!-- Mark (brand/perch-logo/01-logo/svg/perch-gradient.svg) and wordmark -->
+  <!-- Mark (brand/piko-logo/01-logo/svg/piko-gradient.svg) and wordmark -->
   <defs>
     <linearGradient id="mark" gradientUnits="userSpaceOnUse" x1="40" y1="216" x2="216" y2="40">
       <stop offset="0" stop-color="#7C3AED"/>
@@ -129,7 +129,7 @@
     <path fill="url(#mark)" d="M96 40H150A32 32 0 0 1 181.63 67.12A20 20 0 0 0 202.48 84.04A28 28 0 1 1 178.58 123.74A34 34 0 0 0 147.72 104H96A32 32 0 0 1 96 40ZM160 216H106A32 32 0 0 1 74.37 188.88A20 20 0 0 0 53.52 171.96A28 28 0 1 1 77.42 132.26A34 34 0 0 0 108.28 152H160A32 32 0 0 1 160 216Z"/>
   </g>
   <g font-family="Segoe UI Variable Display, Segoe UI, system-ui, sans-serif" text-anchor="middle">
-    <text x="640" y="384" font-size="92" font-weight="700" fill="#FFFFFF" letter-spacing="-2">Perch</text>
+    <text x="640" y="384" font-size="92" font-weight="700" fill="#FFFFFF" letter-spacing="-2">Piko</text>
     <text x="640" y="432" font-size="24" fill="#FFFFFF" fill-opacity="0.72">A Dynamic Island, dock and menu bar for Windows</text>
     <text x="640" y="468" font-size="16" fill="#FFFFFF" fill-opacity="0.5">Native Rust · Direct2D · one small exe · no webview, no telemetry</text>
   </g>

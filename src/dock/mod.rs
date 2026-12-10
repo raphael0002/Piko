@@ -1,6 +1,6 @@
 //! The dock: a glass shelf of app icons at a screen edge, magnifying under the pointer.
 //!
-//! Second surface of the Perch process, like Settings: its windows and composition targets are
+//! Second surface of the Piko process, like Settings: its windows and composition targets are
 //! owned by `App` (`App.dock`), driven by the same frame loop (`needs_frame` / `frame`), so it
 //! costs nothing while nothing moves. One window per display it shows on (the chosen display,
 //! the active window's, or every display); they share the running-app state and draw the same row.
@@ -100,7 +100,7 @@ const FACE_EVERY_MS: u32 = 4000;
 const PREVIEW_MS: u32 = 600;
 
 /// Safe Mode: after a crash loop (or Shift held at launch) the dock starts plain: Apple theme, no
-/// icon pack, no previews, until Perch next starts normally.
+/// icon pack, no previews, until Piko next starts normally.
 static SAFE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn set_safe(on: bool) {
@@ -679,7 +679,7 @@ pub struct Docks {
     jump: Vec<jumplist::Task>,
     /// Genie flights in the air (one at a time; see `flight`).
     flights: Vec<flight::Flight>,
-    /// Windows' close animations Perch plays for calmed windows (`flight::closed`).
+    /// Windows' close animations Piko plays for calmed windows (`flight::closed`).
     closings: Vec<flight::Closing>,
     /// Alt+Tab is open: a hidden dock is up to show the open apps until it closes.
     switching: bool,
@@ -874,7 +874,7 @@ fn primary() -> HMONITOR {
     unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) }
 }
 
-/// The display of the window in front, unless that's one of Perch's own.
+/// The display of the window in front, unless that's one of Piko's own.
 fn follow_monitor(a: &App) -> Option<HMONITOR> {
     let fg = unsafe { GetForegroundWindow() };
     if fg.is_invalid() || fg == a.hwnd || a.dock.as_ref().is_some_and(|ds| ds.win_of(fg).is_some()) || a.settings_win.as_ref().is_some_and(|s| s.hwnd == fg) {
@@ -1007,7 +1007,7 @@ pub fn sync(a: &mut App) {
 fn create() -> Option<Dock> {
     unsafe {
         let inst = GetModuleHandleW(None).ok()?;
-        let class = w!("PerchDock");
+        let class = w!("PikoDock");
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(wndproc),
@@ -1274,7 +1274,7 @@ fn window_cross(cfg: &DockCfg, tk: &theme::Tokens) -> f32 {
 /// what it was, and hides the taskbar windows too, so it doesn't slide up over a bottom dock.
 /// Explorer may show them again (restart, Start menu, display change): `sync` (TaskbarCreated,
 /// wake, display change) and a 10 s timer hide them again. Everything is put back when the
-/// option or the dock is turned off, when Perch quits, and from the panic hook.
+/// option or the dock is turned off, when Piko quits, and from the panic hook.
 pub mod taskbar {
     use crate::store::DockCfg;
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
@@ -1284,9 +1284,9 @@ pub mod taskbar {
     use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, FindWindowW, IsWindowVisible, ShowWindow, SW_HIDE, SW_SHOWNA};
 
     const ABS_AUTOHIDE: u32 = 1;
-    /// What to put back if Perch crashes while the taskbar is hidden (u32::MAX: nothing).
+    /// What to put back if Piko crashes while the taskbar is hidden (u32::MAX: nothing).
     static SAVED: AtomicU32 = AtomicU32::new(u32::MAX);
-    /// Perch hid the taskbar windows (so only Perch shows them again).
+    /// Piko hid the taskbar windows (so only Piko shows them again).
     static HIDDEN: AtomicBool = AtomicBool::new(false);
 
     fn remember(cfg: &DockCfg) {
@@ -1331,13 +1331,13 @@ pub mod taskbar {
 
     /// Explorer shows a taskbar again now and then (the pointer at the screen's bottom edge, where
     /// the dock is, a notification, Win+T, a display change): it is hidden again the moment it
-    /// shows, from a thread of its own, so a busy Perch never leaves it up.
+    /// shows, from a thread of its own, so a busy Piko never leaves it up.
     fn watch() {
         static WATCHING: AtomicBool = AtomicBool::new(false);
         if WATCHING.swap(true, Relaxed) {
             return;
         }
-        let _ = std::thread::Builder::new().name("perch-taskbar".into()).spawn(|| unsafe {
+        let _ = std::thread::Builder::new().name("piko-taskbar".into()).spawn(|| unsafe {
             use windows::Win32::UI::Accessibility::SetWinEventHook;
             use windows::Win32::UI::WindowsAndMessaging::{GetMessageW, EVENT_OBJECT_SHOW, MSG, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS};
             let hook = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(shown), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
@@ -1382,7 +1382,7 @@ pub mod taskbar {
         HIDDEN.store(true, Relaxed);
     }
 
-    /// Show the taskbars again, only if Perch hid them.
+    /// Show the taskbars again, only if Piko hid them.
     fn show_bars() {
         if HIDDEN.swap(false, Relaxed) {
             for h in bars() {
@@ -1431,8 +1431,8 @@ pub mod taskbar {
         hide_bars();
     }
 
-    /// Perch is quitting: put the taskbar back but keep the choice for next time.
-    /// From the watchdog: Perch is gone, so its `HIDDEN` flag is too. Puts the saved auto-hide
+    /// Piko is quitting: put the taskbar back but keep the choice for next time.
+    /// From the watchdog: Piko is gone, so its `HIDDEN` flag is too. Puts the saved auto-hide
     /// state back and shows every taskbar.
     pub fn guard_restore(saved: u32) {
         set(saved);
@@ -1454,7 +1454,7 @@ pub mod taskbar {
 
 // ---------------- watchdog ----------------
 
-/// Starts `perch.exe --guard <pid>`: a tiny process that outlives a Perch killed from Task Manager
+/// Starts `piko.exe --guard <pid>`: a tiny process that outlives a Piko killed from Task Manager
 /// (no panic hook runs then) and puts the taskbar and window animations back.
 pub fn spawn_guard() {
     use std::os::windows::process::CommandExt;
@@ -1470,7 +1470,7 @@ pub fn guard_arg() -> Option<u32> {
     (args.next()? == "--guard").then(|| args.next()?.parse().ok()).flatten()
 }
 
-/// The watchdog: waits for Perch `pid` to end. A clean quit (exit code 0) has put everything back
+/// The watchdog: waits for Piko `pid` to end. A clean quit (exit code 0) has put everything back
 /// itself; anything else (killed, crashed) leaves it to this.
 pub fn guard(pid: u32) {
     use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
@@ -1490,7 +1490,7 @@ pub fn guard(pid: u32) {
     }
     flight::release_everywhere();
     taskband::restore_after_exit();
-    // Read-only: the state file as Perch last saved it.
+    // Read-only: the state file as Piko last saved it.
     let saved = crate::store::data_dir()
         .and_then(|d| std::fs::read_to_string(d.join("state.json")).ok())
         .and_then(|t| serde_json::from_str::<serde_json::Value>(t.trim_start_matches('\u{feff}')).ok())
@@ -1617,7 +1617,7 @@ fn by_display(all: &[apps::WinApp], mons: &[HMONITOR], mon_of: impl Fn(HWND) -> 
 }
 
 /// Pins made or removed on the Windows taskbar since the dock last looked come to the dock, as in
-/// Muelle (Start's "Pin to taskbar" still works while Perch hides it). The first look only notes
+/// Muelle (Start's "Pin to taskbar" still works while Piko hides it). The first look only notes
 /// them: the dock was seeded from them already. `true` if the dock changed.
 fn apply_pins(cfg: &mut DockCfg, current: Vec<String>) -> bool {
     let Some(previous) = cfg.taskbar_pins.replace(current.clone()) else { return true };
@@ -3371,7 +3371,7 @@ pub fn click(a: &mut App, wi: usize, key: &str, new: bool, locate: bool, others:
 }
 
 /// The app window in front, as the user sees it: the foreground window's top-level owner (a dialog
-/// counts as its app's window); if Perch itself or nothing has the foreground (a menu just closed),
+/// counts as its app's window); if Piko itself or nothing has the foreground (a menu just closed),
 /// the topmost app window on screen.
 fn front_window() -> HWND {
     use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GetTopWindow, GA_ROOTOWNER, GW_HWNDNEXT};
@@ -3491,7 +3491,7 @@ fn start_hook(on: bool) {
 
 /// Ends the processes behind `windows`, like Task Manager's End task: for an app that no longer
 /// answers. Never the shared hosts (a UWP app's frame host or Explorer, which run other windows too)
-/// and never Perch.
+/// and never Piko.
 pub fn end_task(windows: &[HWND]) {
     let mut pids = HashSet::new();
     for h in windows {
@@ -3557,7 +3557,7 @@ pub const WM_DOCK_MIN: u32 = WM_APP + 97;
 pub const WM_DOCK_RESTORE: u32 = WM_APP + 98;
 
 /// The genie flies windows into and out of the dock: on, and animations allowed (Windows'
-/// animation effects, Perch's motion, the dock's Instant profile and Safe Mode all turn it off).
+/// animation effects, Piko's motion, the dock's Instant profile and Safe Mode all turn it off).
 fn genie_on(a: &App) -> bool {
     let c = &a.store.dock;
     c.on && c.genie && c.motion != 4 && a.anim_ok && !safe()
@@ -3615,6 +3615,11 @@ fn landing(d: &mut Dock, cfg: &DockCfg, tk: &theme::Tokens, anim_ok: bool, i: us
 
 /// A window has started minimizing: its stand-in goes up at once and it flies into its icon.
 pub fn minimize_start(a: &mut App, h: HWND) {
+    fly_minimized(a, h);
+    flight::minimizing_done();
+}
+
+fn fly_minimized(a: &mut App, h: HWND) {
     // One genie at a time: Win+D minimizes everything at once (a screen copy each).
     if !genie_on(a) || !flight::flies(h) || a.dock.as_ref().is_none_or(|ds| !ds.flights.is_empty()) {
         return;
@@ -3660,7 +3665,7 @@ fn face_tick(a: &mut App, hwnd: HWND) {
     }
 }
 
-/// A window of the app in front was hidden: closed, most likely. Perch plays its close animation
+/// A window of the app in front was hidden: closed, most likely. Piko plays its close animation
 /// (it is calmed, so Windows doesn't), under the dock on its display.
 fn window_hidden(a: &mut App, h: HWND) {
     let anim = genie_on(a);
@@ -3747,7 +3752,7 @@ const M_ADD_START: u32 = 20;
 const M_APPS_BACK: u32 = 22;
 const M_ADD_APPS: u32 = 21;
 /// The Start button tile's app id: a drawn tile that opens the Start menu.
-pub const START: &str = "perch:start";
+pub const START: &str = "piko:start";
 /// "Add to group n" and "Profile n" entries.
 const M_GROUP: u32 = 300;
 const M_PROFILE: u32 = 400;
@@ -4335,7 +4340,7 @@ unsafe extern "system" fn dodge_event(_: HWINEVENTHOOK, event: u32, hwnd: HWND, 
         _ => {}
     }
     if event == EVENT_SYSTEM_MINIMIZESTART {
-        flight::face_moved(hwnd); // its close copy must not show behind the genie
+        flight::face_minimizing(hwnd); // its close copy covers it until the genie's stand-in is up
         // The genie, right here when the App is free: the window has already vanished, and every
         // millisecond until its stand-in shows is a flash of the desktop.
         if crate::with_app_pub(|a| minimize_start(a, hwnd)).is_none() {
@@ -4677,7 +4682,7 @@ otes.txt".into() }, DockKind::Separator, DockKind::RecycleBin]);
     fn native_minimized_tiles_land_the_genie_and_carry_a_thumbnail() {
         unsafe {
             let _ = windows::Win32::System::Ole::OleInitialize(None);
-            let win = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, windows::core::w!("STATIC"), windows::core::w!("Perch tile thumb test"), WS_OVERLAPPEDWINDOW, -3000, -3000, 320, 200, None, None, None, None).expect("window");
+            let win = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, windows::core::w!("STATIC"), windows::core::w!("Piko tile thumb test"), WS_OVERLAPPEDWINDOW, -3000, -3000, 320, 200, None, None, None, None).expect("window");
             let _ = ShowWindow(win, SW_SHOWNOACTIVATE);
             let cfg = DockCfg { on: true, ..DockCfg::default() };
             let mut d = create().expect("dock");
@@ -4726,7 +4731,7 @@ otes.txt".into() }, DockKind::Separator, DockKind::RecycleBin]);
     #[test]
     #[ignore = "starts PowerShell with a transparent form for a few seconds"]
     fn native_a_window_over_the_shelf_covers_it() {
-        let title = format!("Perch cover test {}", std::process::id());
+        let title = format!("Piko cover test {}", std::process::id());
         let script = format!("Add-Type -AssemblyName System.Windows.Forms; $f = New-Object Windows.Forms.Form; $f.Text = '{title}'; $f.StartPosition = 'Manual'; $f.Location = New-Object Drawing.Point(100, 100); $f.Size = New-Object Drawing.Size(400, 300); $f.Opacity = 0; [void]$f.ShowDialog()");
         let mut child = std::process::Command::new("powershell").args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script]).spawn().expect("powershell");
         let wide: Vec<u16> = title.encode_utf16().chain([0]).collect();
@@ -4774,11 +4779,11 @@ otes.txt".into() }, DockKind::Separator, DockKind::RecycleBin]);
     }
 
     /// Renders the dock in each glass style over a colourful backdrop window of its own and saves
-    /// PNGs into `PERCH_SHOTS` (a directory), to look at. Shows two windows for a few seconds.
+    /// PNGs into `PIKO_SHOTS` (a directory), to look at. Shows two windows for a few seconds.
     #[test]
-    #[ignore = "shows a backdrop and a dock window for a few seconds; writes PNGs to PERCH_SHOTS"]
+    #[ignore = "shows a backdrop and a dock window for a few seconds; writes PNGs to PIKO_SHOTS"]
     fn native_render_glass_styles() {
-        let Some(dir) = std::env::var_os("PERCH_SHOTS") else { return };
+        let Some(dir) = std::env::var_os("PIKO_SHOTS") else { return };
         unsafe extern "system" fn paint(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             use windows::Win32::Graphics::Gdi::*;
             if m == WM_PAINT {
@@ -4809,7 +4814,7 @@ otes.txt".into() }, DockKind::Separator, DockKind::RecycleBin]);
         unsafe {
             let _ = windows::Win32::System::Ole::OleInitialize(None);
             let inst = GetModuleHandleW(None).expect("module");
-            let class = windows::core::w!("PerchGlassBackdrop");
+            let class = windows::core::w!("PikoGlassBackdrop");
             RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(paint), hInstance: inst.into(), lpszClassName: class, ..Default::default() });
             let bg = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST, class, windows::core::w!(""), WS_POPUP, 200, 200, 1400, 400, None, None, Some(inst.into()), None).expect("backdrop");
             let _ = ShowWindow(bg, SW_SHOWNOACTIVATE);
@@ -4886,7 +4891,7 @@ otes.txt".into() }, DockKind::Separator, DockKind::RecycleBin]);
     fn native_minimized_windows_get_tiles_before_the_bin() {
         unsafe {
             let make = || {
-                let h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, windows::core::w!("STATIC"), windows::core::w!("Perch minimized tile test"), WS_OVERLAPPEDWINDOW, -3000, -3000, 200, 100, None, None, None, None).expect("window");
+                let h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, windows::core::w!("STATIC"), windows::core::w!("Piko minimized tile test"), WS_OVERLAPPEDWINDOW, -3000, -3000, 200, 100, None, None, None, None).expect("window");
                 let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
                 h
             };
@@ -4902,7 +4907,7 @@ otes.txt".into() }, DockKind::Separator, DockKind::RecycleBin]);
             let _ = DestroyWindow(a);
             let _ = DestroyWindow(b);
             assert_eq!(keys, ["i1".to_string(), "sepw".into(), format!("w{}", b.0 as isize), "i2".into()]);
-            assert_eq!(slots[2].name, "Perch minimized tile test");
+            assert_eq!(slots[2].name, "Piko minimized tile test");
             assert_eq!(slots[2].icon, r"c:\app.exe", "its app's icon at the corner");
             assert!(slots[0].windows.contains(&b), "still in its app's tile");
         }
@@ -4921,7 +4926,7 @@ otes.txt".into() }, DockKind::Separator, DockKind::RecycleBin]);
     #[test]
     #[ignore = "starts PowerShell with an off-screen form for a few seconds"]
     fn native_end_task_ends_the_apps_process() {
-        let title = format!("Perch end task test {}", std::process::id());
+        let title = format!("Piko end task test {}", std::process::id());
         let script = format!("Add-Type -AssemblyName System.Windows.Forms; $f = New-Object Windows.Forms.Form; $f.Text = '{title}'; $f.StartPosition = 'Manual'; $f.Location = New-Object Drawing.Point(-3000, -3000); $f.ShowInTaskbar = $false; [void]$f.ShowDialog()");
         let mut child = std::process::Command::new("powershell").args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script]).spawn().expect("powershell");
         let wide: Vec<u16> = title.encode_utf16().chain([0]).collect();
@@ -4939,7 +4944,7 @@ otes.txt".into() }, DockKind::Separator, DockKind::RecycleBin]);
             assert!(t.elapsed() < std::time::Duration::from_secs(5), "the process ends");
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        // An app window of Perch itself (here, the test) is never ended.
+        // An app window of Piko itself (here, the test) is never ended.
         end_task(&[HWND::default()]);
     }
 
@@ -5445,7 +5450,7 @@ otepad.exe".into() }, DockKind::Separator, DockKind::File { path: r"C:\Windows".
         assert_ne!(a.dock.as_ref().unwrap().shellhook, 0, "the SHELLHOOK message id is known");
         let dock = a.dock.as_ref().unwrap().wins[0].hwnd;
         let h = unsafe {
-            CreateWindowExW(Default::default(), w!("STATIC"), w!("Perch shell hook test"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, -32000, -32000, 300, 200, None, None, None, None).unwrap()
+            CreateWindowExW(Default::default(), w!("STATIC"), w!("Piko shell hook test"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, -32000, -32000, 300, 200, None, None, None, None).unwrap()
         };
         let has = |a: &App| a.dock.as_ref().unwrap().wins[0].slots.iter().any(|s| s.windows.contains(&h));
         // Only the shell's messages, through the dock's own window procedure; no rescans.
@@ -5490,10 +5495,10 @@ otepad.exe".into() }, DockKind::Separator, DockKind::File { path: r"C:\Windows".
         }
         let h = unsafe {
             let inst = windows::Win32::System::LibraryLoader::GetModuleHandleW(None).unwrap();
-            let wc = WNDCLASSW { lpfnWndProc: Some(def), hInstance: inst.into(), lpszClassName: w!("PerchClosingTest"), ..Default::default() };
+            let wc = WNDCLASSW { lpfnWndProc: Some(def), hInstance: inst.into(), lpszClassName: w!("PikoClosingTest"), ..Default::default() };
             RegisterClassW(&wc);
             // Off screen: a real app window to the dock, out of the user's way.
-            CreateWindowExW(Default::default(), w!("PerchClosingTest"), w!("closing test"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, -32000, -32000, 300, 200, None, None, Some(inst.into()), None).unwrap()
+            CreateWindowExW(Default::default(), w!("PikoClosingTest"), w!("closing test"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, -32000, -32000, 300, 200, None, None, Some(inst.into()), None).unwrap()
         };
         let has = |a: &App| a.dock.as_ref().unwrap().wins[0].slots.iter().any(|s| s.windows.contains(&h));
         on_shell(&mut a, HSHELL_WINDOWCREATED, h);

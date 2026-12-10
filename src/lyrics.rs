@@ -1,4 +1,4 @@
-//! Synced lyrics from LRCLIB (free, no key). The only network request Perch
+//! Synced lyrics from LRCLIB (free, no key). The only network request Piko
 //! makes; sends artist, title and duration only. Toggle: settings.lyrics.
 
 use crate::sys::{self, WM_APP_LYRICS};
@@ -95,7 +95,7 @@ fn search(artist: &str, title: &str, dur_ms: i64) -> Option<Vec<(i64, String)>> 
     let url = format!("https://lrclib.net/api/search?track_name={}&artist_name={}", enc(title), enc(artist));
     let client = windows::Web::Http::HttpClient::new().ok()?;
     if let Ok(h) = client.DefaultRequestHeaders() {
-        let _ = h.UserAgent().and_then(|ua| ua.TryParseAdd(&HSTRING::from(format!("Perch/{} (Windows)", env!("CARGO_PKG_VERSION")))));
+        let _ = h.UserAgent().and_then(|ua| ua.TryParseAdd(&HSTRING::from(format!("Piko/{} (Windows)", env!("CARGO_PKG_VERSION")))));
     }
     let uri = windows::Foundation::Uri::CreateUri(&HSTRING::from(url)).ok()?;
     let body = client.GetStringAsync(&uri).ok()?.join().ok()?.to_string();

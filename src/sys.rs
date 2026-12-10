@@ -54,7 +54,7 @@ pub const WM_APP_KDE: u32 = WM_APP + 28; // Box<kdeconnect::Event>
 pub const WM_APP_SHOT: u32 = WM_APP + 29; // Box<String>: a new screenshot file
 pub const WM_APP_QUICK: u32 = WM_APP + 30; // Box<quick::Radios>
 pub const WM_APP_TRAY: u32 = WM_APP + 31; // Box<Vec<tray::TrayIcon>>
-pub const WM_APP_TRAYICON: u32 = WM_APP + 32; // Perch's own notification-area icon callbacks
+pub const WM_APP_TRAYICON: u32 = WM_APP + 32; // Piko's own notification-area icon callbacks
 pub const WM_APP_CONN: u32 = WM_APP + 33; // Box<conn::ConnEvent>
 pub const WM_APP_TRAY_MENU_END: u32 = WM_APP + 34;
 pub const WM_APP_QS: u32 = WM_APP + 35; // Box<quickshare::Event>
@@ -632,7 +632,7 @@ pub fn watch_screenshots() {
     watch_folder(dir, WM_APP_SHOT, is_image, false);
 }
 
-/// Explorer's right-click → Send to → "Quick Share (Perch)": a shortcut to `perch.exe --send`
+/// Explorer's right-click → Send to → "Quick Share (Piko)": a shortcut to `piko.exe --send`
 /// (Explorer appends the selected files). Toggles: returns whether it exists afterwards.
 pub fn toggle_send_to() -> bool {
     use windows::core::{Interface, HSTRING};
@@ -764,7 +764,7 @@ pub fn app_icon() -> Option<HICON> {
     }
 }
 
-/// Perch's notification-area icon: the one-colour mark, black on a light taskbar and white on a
+/// Piko's notification-area icon: the one-colour mark, black on a light taskbar and white on a
 /// dark one (resources 2 and 3), at the small-icon size for the current DPI.
 pub fn set_tray_icon(hwnd: HWND, on: bool) {
     use windows::Win32::UI::Shell::*;
@@ -832,9 +832,9 @@ unsafe extern "system" fn kb_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT 
 ///
 /// It lives on a thread of its own that does nothing else: Windows holds every keystroke of
 /// every app until the hook's thread has run it, so on the UI thread (busy drawing the dock, a
-/// panel, a fade) typing anywhere would lag behind Perch.
+/// panel, a fade) typing anywhere would lag behind Piko.
 pub fn hook_keyboard() {
-    let _ = std::thread::Builder::new().name("perch-keys".into()).spawn(|| unsafe {
+    let _ = std::thread::Builder::new().name("piko-keys".into()).spawn(|| unsafe {
         let module = GetModuleHandleW(None).ok().map(|m| HINSTANCE(m.0));
         let Ok(hook) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb_proc), module, 0) else { return };
         let mut m = MSG::default();
@@ -898,7 +898,7 @@ pub fn hook_foreground() {
 }
 
 /// Is the foreground window an app (not the desktop or taskbar) on `mon`? Only then can it go
-/// full-screen in place (browser video, F11), so only then does Perch keep checking.
+/// full-screen in place (browser video, F11), so only then does Piko keep checking.
 pub fn app_in_front_on(mon: HMONITOR, me: HWND) -> bool {
     unsafe {
         let fg = GetForegroundWindow();
@@ -969,7 +969,7 @@ pub fn fullscreen_on(mon: HMONITOR, me: HWND) -> bool {
         if fg.is_invalid() || fg == me || MonitorFromWindow(fg, MONITOR_DEFAULTTONULL) != mon {
             return false;
         }
-        // Perch's own (the dock's close-fade copy is activated, the size of the display, as the
+        // Piko's own (the dock's close-fade copy is activated, the size of the display, as the
         // last window closes): never an app in full screen.
         let mut pid = 0u32;
         GetWindowThreadProcessId(fg, Some(&mut pid));
@@ -1364,14 +1364,16 @@ pub fn open_path(path: &str) {
 // ---------------- misc ----------------
 
 const RUN_KEY: PCWSTR = windows::core::w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-const RUN_VALUE: PCWSTR = windows::core::w!("Perch");
-const SEND_TO_LNK: &str = "Quick Share (Perch).lnk";
+const RUN_VALUE: PCWSTR = windows::core::w!("Piko");
+const SEND_TO_LNK: &str = "Quick Share (Piko).lnk";
 
-/// The main window of a build from before the rename, if one is running (it has its own window
+/// The main window of a build from before a rename, if one is running (it has its own window
 /// class and single-instance mutex, so it would otherwise run side by side with this one).
 pub fn legacy_window() -> Option<HWND> {
-    let class = windows::core::HSTRING::from(format!("{}Notch", crate::LEGACY_NAME));
-    unsafe { FindWindowW(PCWSTR(class.as_ptr()), None) }.ok().filter(|h| !h.is_invalid())
+    crate::LEGACY_NAMES.iter().find_map(|n| {
+        let class = windows::core::HSTRING::from(format!("{n}Notch"));
+        unsafe { FindWindowW(PCWSTR(class.as_ptr()), None) }.ok().filter(|h| !h.is_invalid())
+    })
 }
 
 fn close_legacy_build() {
@@ -1382,31 +1384,38 @@ fn close_legacy_build() {
     }
 }
 
-/// One-time move from the app's former name ([`crate::LEGACY_NAME`]): the start-with-Windows entry and the
-/// Send to shortcut are recreated for this exe; the data folder moves in `store::data_dir`.
+/// One-time move from the app's former names ([`crate::LEGACY_NAMES`]): the start-with-Windows
+/// entry and the Send to shortcut are recreated for this exe; the data folder moves in
+/// `store::data_dir`.
 pub fn migrate_legacy_name() {
     close_legacy_build();
-    let old_name = windows::core::HSTRING::from(crate::LEGACY_NAME);
-    let old_run = windows::core::PCWSTR(old_name.as_ptr());
-    unsafe {
-        if RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, old_run, RRF_RT_REG_SZ, None, None, None) == ERROR_SUCCESS {
-            let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, old_run);
-            set_autostart(true);
+    for name in crate::LEGACY_NAMES {
+        let old_name = windows::core::HSTRING::from(name);
+        let old_run = windows::core::PCWSTR(old_name.as_ptr());
+        unsafe {
+            if RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, old_run, RRF_RT_REG_SZ, None, None, None) == ERROR_SUCCESS {
+                let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, old_run);
+                set_autostart(true);
+            }
         }
     }
     use windows::Win32::UI::Shell::{FOLDERID_SendTo, SHGetKnownFolderPath, KNOWN_FOLDER_FLAG};
-    let old_lnk = unsafe {
+    let Some(send_to) = (unsafe {
         SHGetKnownFolderPath(&FOLDERID_SendTo, KNOWN_FOLDER_FLAG(0), None).ok().map(|p| {
             let d = p.to_string().unwrap_or_default();
             windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as _));
-            std::path::PathBuf::from(d).join(format!("Quick Share ({}).lnk", crate::LEGACY_NAME))
+            std::path::PathBuf::from(d)
         })
+    }) else {
+        return;
     };
-    if let Some(old) = old_lnk.filter(|p| p.exists()) {
-        let _ = std::fs::remove_file(&old);
-        if !send_to_installed() {
-            toggle_send_to();
-        }
+    let mut moved = false;
+    for name in crate::LEGACY_NAMES {
+        let old = send_to.join(format!("Quick Share ({name}).lnk"));
+        moved |= old.exists() && std::fs::remove_file(&old).is_ok();
+    }
+    if moved && !send_to_installed() {
+        toggle_send_to();
     }
 }
 
@@ -2052,12 +2061,12 @@ mod tests {
     }
 
     /// Fetches real app icons the way the dock does, crops them, and lays them side by side in
-    /// `PERCH_SHOTS\icons.png` (each on a 96 px cell), printing how much of its canvas each icon
+    /// `PIKO_SHOTS\icons.png` (each on a 96 px cell), printing how much of its canvas each icon
     /// filled before cropping.
     #[test]
-    #[ignore = "reads this PC's apps; writes icons.png into PERCH_SHOTS"]
+    #[ignore = "reads this PC's apps; writes icons.png into PIKO_SHOTS"]
     fn native_dock_icons_come_out_the_same_size() {
-        let Some(dir) = std::env::var_os("PERCH_SHOTS") else { return };
+        let Some(dir) = std::env::var_os("PIKO_SHOTS") else { return };
         use super::*;
         com_mta();
         let apps = crate::launcher::list();
@@ -2130,7 +2139,7 @@ mod tests {
     fn shell_thumbnails_for_images_and_apps() {
         super::com_mta();
         // A real PNG (made from a tiny BMP so the test needs no image files).
-        let dir = std::env::temp_dir().join(format!("perch-thumb-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("piko-thumb-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let src = dir.join("t.bmp");
         // 2x2 24-bit BMP.
@@ -2172,10 +2181,10 @@ mod tests {
         unsafe {
             let _ = windows::Win32::System::Ole::OleInitialize(None);
         }
-        let text = "héllo — Perch ✓";
+        let text = "héllo — Piko ✓";
         assert_eq!(read_text(&super::text_data(text).expect("text data object")), text);
 
-        let path = std::env::temp_dir().join("perch-drag-test.txt");
+        let path = std::env::temp_dir().join("piko-drag-test.txt");
         std::fs::write(&path, "x").unwrap();
         let p = path.to_string_lossy().to_string();
         let files = super::read_files(&super::file_data(&p).expect("file data object"));
@@ -2212,7 +2221,7 @@ mod tests {
         unsafe {
             let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
         }
-        let dir = std::env::temp_dir().join("perch-convert-test");
+        let dir = std::env::temp_dir().join("piko-convert-test");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         // 3x2 24-bit BMP, rows padded to 4 bytes, bottom-up.

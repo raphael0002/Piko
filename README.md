@@ -1,12 +1,12 @@
 <div align="center">
 
-<img src=".github/assets/hero.svg" alt="Perch: the notch open on the song playing, a timer beside it, the menu bar across the top and the dock at the bottom" width="100%">
+<img src=".github/assets/hero.svg" alt="Piko: the notch open on the song playing, a timer beside it, the menu bar across the top and the dock at the bottom" width="100%">
 
 <br>
 
-<img src="brand/perch-logo/02-app-icon/svg/perch-app-icon-gradient.svg" width="88" alt="Perch app icon">
+<img src="brand/piko-logo/02-app-icon/svg/piko-app-icon-gradient.svg" width="88" alt="Piko app icon">
 
-# Perch
+# Piko
 
 **A Dynamic Island, dock and menu bar for Windows.**<br>
 Native Rust, drawn with Direct2D on the Windows visual layer. One small exe. No webview, no Electron, no telemetry.
@@ -20,22 +20,22 @@ Native Rust, drawn with Direct2D on the Windows visual layer. One small exe. No 
 
 <br>
 
-[<img src="https://img.shields.io/badge/Download_for_Windows-perch.exe-4F6BFF?style=for-the-badge&logo=windows11&logoColor=white" alt="Download for Windows" height="40">](https://github.com/raphael0002/Piko/releases/latest/download/perch.exe)
+[<img src="https://img.shields.io/badge/Download_for_Windows-piko.exe-4F6BFF?style=for-the-badge&logo=windows11&logoColor=white" alt="Download for Windows" height="40">](https://github.com/raphael0002/Piko/releases/latest/download/piko.exe)
 &nbsp;
-[<img src="https://img.shields.io/badge/Android_companion-.apk-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Download the Android companion" height="40">](https://github.com/raphael0002/Piko/releases/latest/download/perch-companion.apk)
+[<img src="https://img.shields.io/badge/Android_companion-.apk-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Download the Android companion" height="40">](https://github.com/raphael0002/Piko/releases/latest/download/piko-companion.apk)
 
 </div>
 
 ---
 
-## Why Perch
+## Why Piko
 
 <table>
 <tr>
 <td width="33%" valign="top">
 
 ### Light as air
-Perch sleeps in the Windows message queue until something actually changes. No polling loops, no browser engine, no runtime to download. At idle it barely registers in Task Manager.
+Piko sleeps in the Windows message queue until something actually changes. No polling loops, no browser engine, no runtime to download. At idle it barely registers in Task Manager.
 
 </td>
 <td width="33%" valign="top">
@@ -55,7 +55,7 @@ Everything stays on this PC. Sharing runs on your own network with pinned certif
 
 ## Performance
 
-Measured on the release build (`perch.exe` 1.0.0) on Windows 11, after start-up settled, with the dock and the menu bar on.
+Measured on the release build (`piko.exe` 1.0.0) on Windows 11, after start-up settled, with the dock and the menu bar on.
 
 | | |
 |---|---|
@@ -70,20 +70,20 @@ How it stays this small:
 - **Event-driven.** Running apps come from the shell hook; volume, network, battery and the keyboard layout from Windows' own change notifications. The menu bar's clock ticks once a minute.
 - **GPU composition.** Every surface is a Direct2D drawing on a Windows.UI.Composition visual, so moving and fading is the compositor's work, not the CPU's.
 - **Lazy.** Panels and lists load when they open. System stats are read only while you look at them.
-- **Safe by default.** A watchdog process puts the Windows taskbar back if Perch ever stops, so the dock never leaves you stranded.
+- **Safe by default.** A watchdog process puts the Windows taskbar back if Piko ever stops, so the dock never leaves you stranded.
 
 <details>
 <summary>Measure it yourself</summary>
 
 ```powershell
-# CPU time and memory of every Perch process over 60 seconds
-$a = Get-Process perch | % { [pscustomobject]@{ Id = $_.Id; Cpu = $_.TotalProcessorTime.TotalMilliseconds } }
+# CPU time and memory of every Piko process over 60 seconds
+$a = Get-Process piko | % { [pscustomobject]@{ Id = $_.Id; Cpu = $_.TotalProcessorTime.TotalMilliseconds } }
 Start-Sleep 60
-Get-Process perch | % { $p = $_; $b = $a | ? Id -eq $p.Id
+Get-Process piko | % { $p = $_; $b = $a | ? Id -eq $p.Id
   "{0}: {1:N0} ms CPU in 60 s, {2:N1} MB working set" -f $p.Id, ($p.TotalProcessorTime.TotalMilliseconds - $b.Cpu), ($p.WorkingSet64 / 1MB) }
 ```
 
-To see what wakes the UI thread, start Perch with `PERCH_TRACE=1`. It writes a 10-second message histogram to `%TEMP%\perch-msgs.txt`.
+To see what wakes the UI thread, start Piko with `PIKO_TRACE=1`. It writes a 10-second message histogram to `%TEMP%\piko-msgs.txt`.
 
 </details>
 
@@ -92,11 +92,11 @@ To see what wakes the UI thread, start Perch with `PERCH_TRACE=1`. It writes a 1
 <table>
 <tr>
 <td width="50%" align="center" valign="top">
-<img src=".github/assets/setup-install.png" alt="The setup window: Install Perch, with a switch to start Perch at sign-in" width="100%"><br>
-<sub><b>Setup</b>: installs per user in one click, in Perch's own look</sub>
+<img src=".github/assets/setup-install.png" alt="The setup window: Install Piko, with a switch to start Piko at sign-in" width="100%"><br>
+<sub><b>Setup</b>: installs per user in one click, in Piko's own look</sub>
 </td>
 <td width="50%" align="center" valign="top">
-<img src=".github/assets/menu.png" alt="Perch's dock menu for Visual Studio Code: open windows, a recent folder, new window, keep in dock, end task" width="78%"><br>
+<img src=".github/assets/menu.png" alt="Piko's dock menu for Visual Studio Code: open windows, a recent folder, new window, keep in dock, end task" width="78%"><br>
 <sub><b>Menus</b>: windows, recents and actions, keyboard friendly</sub>
 </td>
 </tr>
@@ -155,7 +155,7 @@ A slim bar across the top, the height of the closed notch so the two read as one
 
 ### One theme for everything
 
-Settings → Appearance styles the dock, the menu bar and every menu and panel at once: 11 built-in themes (Glass is the default), light, dark or automatic, and *Reduce transparency*. Custom themes are JSON files in `%APPDATA%\Perch\themes\`.
+Settings → Appearance styles the dock, the menu bar and every menu and panel at once: 11 built-in themes (Glass is the default), light, dark or automatic, and *Reduce transparency*. Custom themes are JSON files in `%APPDATA%\Piko\themes\`.
 
 ### Your phone
 
@@ -163,32 +163,32 @@ All optional, all on your own network, no account and no cloud.
 
 | | |
 |---|---|
-| **Quick Share** (Android, no app) | Perch shows up in any Android phone's own share sheet. The notch shows who, what and a 4-digit code; check it matches, then *Accept*. Send back from the shelf, by dragging onto the notch, or from Explorer → Send to → *Quick Share (Perch)* |
-| **Perch Companion** (Android app) | Pair by QR in one step (the code carries the PC's certificate fingerprint and a one-time key). Clipboard both ways, files and photos with progress, screenshots, phone notifications in the notch, searchable history |
+| **Quick Share** (Android, no app) | Piko shows up in any Android phone's own share sheet. The notch shows who, what and a 4-digit code; check it matches, then *Accept*. Send back from the shelf, by dragging onto the notch, or from Explorer → Send to → *Quick Share (Piko)* |
+| **Piko Companion** (Android app) | Pair by QR in one step (the code carries the PC's certificate fingerprint and a one-time key). Clipboard both ways, files and photos with progress, screenshots, phone notifications in the notch, searchable history |
 | **Nearby sharing** (with [LocalSend](https://localsend.org)) | AirDrop-style both ways with Android and iPhone; every connection is encrypted and identified by its certificate |
 | **Android link** (with [KDE Connect](https://kdeconnect.kde.org)) | Universal-Clipboard style copy and paste, notifications and files; the phone is pinned to its certificate after pairing |
 | **Phone in the browser** (no app, iPhone or Android) | Scan a QR on the shelf and the phone gets an app-like page: live clipboard and shelf, send text, files, photos or the camera, ping the PC, searchable history kept on the phone. Add it to the home screen to open it full screen |
-| **iPhone folder** (no app) | Files → Connect to Server → `smb://(your PC's address)`, name `PerchShare`. A hidden local account reaches only this share, with SMB encryption required. Setting it up asks for administrator once; *Remove* undoes it |
-| **iPhone Shortcuts** (no app) | Put Perch in the iPhone's share sheet, on Back Tap or the Action Button. See [iPhone Shortcuts](#iphone-shortcuts) |
+| **iPhone folder** (no app) | Files → Connect to Server → `smb://(your PC's address)`, name `PikoShare`. A hidden local account reaches only this share, with SMB encryption required. Setting it up asks for administrator once; *Remove* undoes it |
+| **iPhone Shortcuts** (no app) | Put Piko in the iPhone's share sheet, on Back Tap or the Action Button. See [iPhone Shortcuts](#iphone-shortcuts) |
 
-Files land in `Downloads\Perch` and on the shelf, text lands on the clipboard. Links are never opened for you.
+Files land in `Downloads\Piko` and on the shelf, text lands on the clipboard. Links are never opened for you.
 
 ## Install
 
 ### Windows
 
-1. Download **[perch.exe](https://github.com/raphael0002/Piko/releases/latest/download/perch.exe)**.
-2. Run it and choose **Install**. It goes to `%LOCALAPPDATA%\Programs\Perch` with a Start menu shortcut and an entry in Settings → Apps. No administrator prompt.
+1. Download **[piko.exe](https://github.com/raphael0002/Piko/releases/latest/download/piko.exe)**.
+2. Run it and choose **Install**. It goes to `%LOCALAPPDATA%\Programs\Piko` with a Start menu shortcut and an entry in Settings → Apps. No administrator prompt.
 3. Prefer portable? Choose **Run without installing**; Settings → About can install it later.
 
-Perch checks for updates once a day (Settings → About). It installs one only when you press *Install*, and only if the download matches both the published SHA-256 and the release's **Ed25519 signature**.
+Piko checks for updates once a day (Settings → About). It installs one only when you press *Install*, and only if the download matches both the published SHA-256 and the release's **Ed25519 signature**.
 
 > [!NOTE]
 > The exe isn't code-signed with a commercial certificate yet, so SmartScreen may say *Windows protected your PC* the first time. Choose **More info → Run anyway**, or verify the download first (below).
 
 ### Android companion
 
-Download **[perch-companion.apk](https://github.com/raphael0002/Piko/releases/latest/download/perch-companion.apk)** on the phone and open it (allow installs from your browser when asked). Then in Perch: Settings → Phone & sharing → *Pair a phone*, and scan the code.
+Download **[piko-companion.apk](https://github.com/raphael0002/Piko/releases/latest/download/piko-companion.apk)** on the phone and open it (allow installs from your browser when asked). Then in Piko: Settings → Phone & sharing → *Pair a phone*, and scan the code.
 
 ### Verify a download
 
@@ -196,18 +196,18 @@ Every release lists `SHA256SUMS.txt` and carries a GitHub build attestation prov
 
 ```powershell
 # Compare with the line in SHA256SUMS.txt
-Get-FileHash .\perch.exe -Algorithm SHA256
+Get-FileHash .\piko.exe -Algorithm SHA256
 
 # Or check the build provenance with the GitHub CLI
-gh attestation verify .\perch.exe --repo raphael0002/Piko
+gh attestation verify .\piko.exe --repo raphael0002/Piko
 ```
 
 ## Privacy & security
 
-- **No telemetry, no accounts.** Perch goes online only for what you turn on: the update check, lyrics (LRCLIB), currency rates (ECB), your calendar link, and the AI provider you add a key for (it names the provider before sending).
+- **No telemetry, no accounts.** Piko goes online only for what you turn on: the update check, lyrics (LRCLIB), currency rates (ECB), your calendar link, and the AI provider you add a key for (it names the provider before sending).
 - **Local sharing is pinned.** Companion, LocalSend and KDE Connect peers are identified by certificate fingerprint; Quick Share asks every time and shows a code to compare.
 - **Secrets stay encrypted** with Windows DPAPI for your account. Clipboard history lives in memory and skips password managers.
-- **Signed updates.** The updater refuses any file whose Ed25519 signature doesn't match the key built into Perch.
+- **Signed updates.** The updater refuses any file whose Ed25519 signature doesn't match the key built into Piko.
 - **Supply chain.** CI pins every GitHub Action to a commit and runs `cargo audit`; releases carry build provenance.
 
 ## iPhone Shortcuts
@@ -218,7 +218,7 @@ Turn on *Share with your phone* in Settings → Phone & sharing, then press *Cop
 | --- | --- |
 | **Send to PC** (turn on *Show in Share Sheet*: images, files, URLs, text) | For each item in *Shortcut Input*: *Get Contents of URL* `ADDRESS/api/file?name=` + the item's *Name* (its full name with extension), method POST, request body *File* = the item. For text or a link: `ADDRESS/api/text`, method POST, body *File* = the text. |
 | **Send Clipboard** | *Get Clipboard* → *Get Contents of URL* `ADDRESS/api/text`, POST, body *File* = Clipboard. It lands on the PC clipboard. |
-| **Get PC Clipboard** | *Get Contents of URL* `ADDRESS/api/clipboard` (GET) → *Copy to Clipboard*. Needs *Clipboard history* on in Perch. Passwords copied from password managers are never offered. |
+| **Get PC Clipboard** | *Get Contents of URL* `ADDRESS/api/clipboard` (GET) → *Copy to Clipboard*. Needs *Clipboard history* on in Piko. Passwords copied from password managers are never offered. |
 | **Get Files from PC** | *Get Contents of URL* `ADDRESS/api/latest` (GET) → *Save File*. The newest shelf file, under its own name. |
 
 Shortcuts can run from widgets, Siri, Back Tap (Settings → Accessibility → Touch → Back Tap) or the Action Button. The connection stays on your network. It isn't encrypted, so use it on networks you trust, as with the browser sharing it builds on.
@@ -231,7 +231,7 @@ Install Rust (MSVC toolchain) and Visual Studio Build Tools with the *Desktop de
 
 ```powershell
 cargo build --release --locked
-.\target\release\perch.exe
+.\target\release\piko.exe
 cargo test --locked
 ```
 
@@ -246,7 +246,7 @@ cd companion\android
 .\gradlew.bat :app:assembleRelease
 ```
 
-The APK is written to `app/build/outputs/apk/release/app-release.apk`. Without signing variables it uses the debug key, for local installs. To sign with your own key, set `PERCH_KEYSTORE`, `PERCH_KEYSTORE_PASSWORD`, `PERCH_KEY_ALIAS` and `PERCH_KEY_PASSWORD`.
+The APK is written to `app/build/outputs/apk/release/app-release.apk`. Without signing variables it uses the debug key, for local installs. To sign with your own key, set `PIKO_KEYSTORE`, `PIKO_KEYSTORE_PASSWORD`, `PIKO_KEY_ALIAS` and `PIKO_KEY_PASSWORD`.
 
 ## Releasing
 
@@ -264,7 +264,7 @@ It needs these repository secrets (Settings → Secrets and variables → Action
 
 | Secret | What it holds |
 |---|---|
-| `PERCH_UPDATE_KEY` | The Ed25519 private key (PEM) whose public half is built into Perch. Signs each release's exe for the in-app updater |
+| `PIKO_UPDATE_KEY` | The Ed25519 private key (PEM) whose public half is built into Piko. Signs each release's exe for the in-app updater |
 | `ANDROID_KEYSTORE_BASE64` | The release keystore, base64-encoded |
 | `ANDROID_KEYSTORE_PASSWORD` | Its store password |
 | `ANDROID_KEY_ALIAS` | The key's alias |
@@ -275,4 +275,6 @@ It needs these repository secrets (Settings → Secrets and variables → Action
 
 ## License
 
-[MIT](LICENSE). Quick Share message layouts follow the protocol buffer definitions Google publishes in Chromium and [google/nearby](https://github.com/google/nearby) (Apache License 2.0); the protocol notes come from [NearDrop](https://github.com/grishka/NearDrop) (Unlicense). Perch's implementation is its own; no code from those projects is included. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Piko is released under the [MIT License](LICENSE), Copyright (c) 2026 raphael0002. It includes code from other open-source projects, each under its own licence: the notices are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md), ship with every release, and show in the app under Settings ▸ About ▸ Open-source licences.
+
+Quick Share message layouts follow the protocol buffer definitions Google publishes in Chromium and [google/nearby](https://github.com/google/nearby) (Apache License 2.0); the protocol notes come from [NearDrop](https://github.com/grishka/NearDrop) (Unlicense). Piko's implementation is its own; no code from those projects is included. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

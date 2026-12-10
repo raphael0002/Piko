@@ -1,4 +1,4 @@
-//! The setup window (install, update, uninstall, errors) in Perch's own look: the material,
+//! The setup window (install, update, uninstall, errors) in Piko's own look: the material,
 //! palette, switch and type of Settings instead of a stock task dialog. Modal: `ask` returns once
 //! a button, Esc or the close box is chosen. Mouse and keyboard (Tab, Space, Enter, Esc) both work.
 //! `None` means the window couldn't start (no GPU path, e.g. some remote sessions): the caller then
@@ -150,7 +150,7 @@ pub fn ask(head: &str, body: &str, buttons: &[(i32, &str, bool)], check: Option<
 fn create() -> Option<HWND> {
     unsafe {
         let inst = GetModuleHandleW(None).ok()?;
-        let class = w!("PerchSetup");
+        let class = w!("PikoSetup");
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(wndproc),
@@ -489,24 +489,24 @@ mod tests {
     use super::*;
 
     /// The setup window for a first install and for the uninstall question, saved as
-    /// `setup-install.png` and `setup-uninstall.png` in `PERCH_SHOTS`. Closes itself with Esc.
+    /// `setup-install.png` and `setup-uninstall.png` in `PIKO_SHOTS`. Closes itself with Esc.
     #[test]
     #[ignore = "shows a window for a moment"]
     fn native_setup_window_shot() {
-        let Some(dir) = std::env::var_os("PERCH_SHOTS") else { return };
+        let Some(dir) = std::env::var_os("PIKO_SHOTS") else { return };
         let _ = unsafe { windows::Win32::System::Ole::OleInitialize(None) };
         let shots: [(&str, &str, &str, Vec<(i32, &str, bool)>, Option<(&str, bool)>); 2] = [
             (
                 "setup-install.png",
-                "Install Perch",
-                "A Dynamic Island, dock and menu bar for Windows.\n\nPerch installs for your account only, so no administrator is needed. Remove it anytime from Settings → Apps.",
+                "Install Piko",
+                "A Dynamic Island, dock and menu bar for Windows.\n\nPiko installs for your account only, so no administrator is needed. Remove it anytime from Settings → Apps.",
                 vec![(100, "Install", false), (101, "Run without installing", false)],
-                Some(("Start Perch when I sign in", true)),
+                Some(("Start Piko when I sign in", true)),
             ),
             (
                 "setup-uninstall.png",
-                "Uninstall Perch?",
-                "Perch, its Start menu shortcut and its start-with-Windows entry are removed. The Windows taskbar comes back if the dock had hidden it.",
+                "Uninstall Piko?",
+                "Piko, its Start menu shortcut and its start-with-Windows entry are removed. The Windows taskbar comes back if the dock had hidden it.",
                 vec![(102, "Uninstall", true)],
                 Some(("Also delete my settings, dock and history", false)),
             ),
@@ -516,7 +516,7 @@ mod tests {
             // Capture once it's up, then press Esc through its own window procedure.
             std::thread::spawn(move || {
                 std::thread::sleep(std::time::Duration::from_millis(900));
-                let h = unsafe { FindWindowW(w!("PerchSetup"), None) }.unwrap_or_default();
+                let h = unsafe { FindWindowW(w!("PikoSetup"), None) }.unwrap_or_default();
                 let mut r = RECT::default();
                 let _ = unsafe { DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as _, std::mem::size_of::<RECT>() as u32) };
                 let (w, h2) = (r.right - r.left, r.bottom - r.top);

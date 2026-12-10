@@ -101,8 +101,8 @@ fn route_ip() -> Option<IpAddr> {
 
 /// Start serving. Returns the phone URL (the key rides in the fragment).
 pub fn start(key: &str) -> Option<String> {
-    // ponytail: dev-only knob; PERCH_SHARE_HOST=127.0.0.1 tests without a firewall prompt.
-    let host = std::env::var("PERCH_SHARE_HOST").unwrap_or_else(|_| "0.0.0.0".into());
+    // ponytail: dev-only knob; PIKO_SHARE_HOST=127.0.0.1 tests without a firewall prompt.
+    let host = std::env::var("PIKO_SHARE_HOST").unwrap_or_else(|_| "0.0.0.0".into());
     let port = start_at(&host, key)?;
     let ip = lan_ip().map_or_else(|| "localhost".to_string(), |ip| ip.to_string());
     Some(format!("http://{ip}:{port}/#{key}"))
@@ -402,7 +402,7 @@ fn send_file(w: &mut TcpStream, req: &Req) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Stream an upload to Downloads\Perch through a .part file, so a dropped connection leaves nothing half-written.
+/// Stream an upload to Downloads\Piko through a .part file, so a dropped connection leaves nothing half-written.
 fn receive(r: &mut BufReader<TcpStream>, len: u64, name: &str) -> std::io::Result<PathBuf> {
     let dir = inbox();
     std::fs::create_dir_all(&dir)?;
@@ -486,12 +486,12 @@ pub fn safe_name(n: &str) -> String {
 
 #[cfg(not(test))]
 pub(crate) fn inbox() -> PathBuf {
-    downloads().join("Perch")
+    downloads().join("Piko")
 }
 
 #[cfg(test)]
 pub(crate) fn inbox() -> PathBuf {
-    std::env::temp_dir().join("perch-share-test")
+    std::env::temp_dir().join("piko-share-test")
 }
 
 #[cfg(not(test))]
@@ -549,25 +549,25 @@ fn pc_name() -> String {
     std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".into())
 }
 
-const MANIFEST: &str = r##"{"name":"Perch","short_name":"Perch","start_url":"/","display":"standalone","background_color":"#0B0B14","theme_color":"#0B0B14","icons":[{"src":"/icon-192.png","sizes":"192x192","type":"image/png"},{"src":"/icon-512.png","sizes":"512x512","type":"image/png"},{"src":"/maskable-512.png","sizes":"512x512","type":"image/png","purpose":"maskable"}]}"##;
-/// The logo kit's web icons (brand/perch-logo/04-web-favicon) and the header mark. Served
+const MANIFEST: &str = r##"{"name":"Piko","short_name":"Piko","start_url":"/","display":"standalone","background_color":"#0B0B14","theme_color":"#0B0B14","icons":[{"src":"/icon-192.png","sizes":"192x192","type":"image/png"},{"src":"/icon-512.png","sizes":"512x512","type":"image/png"},{"src":"/maskable-512.png","sizes":"512x512","type":"image/png","purpose":"maskable"}]}"##;
+/// The logo kit's web icons (brand/piko-logo/04-web-favicon) and the header mark. Served
 /// without the key: they're the same for everyone.
 const ICONS: [(&str, &str, &[u8]); 6] = [
-    ("/icon.svg", "image/svg+xml", include_bytes!("../brand/perch-logo/04-web-favicon/favicon.svg")),
-    ("/apple-touch-icon.png", "image/png", include_bytes!("../brand/perch-logo/04-web-favicon/apple-touch-icon.png")),
-    ("/icon-192.png", "image/png", include_bytes!("../brand/perch-logo/04-web-favicon/icon-192.png")),
-    ("/icon-512.png", "image/png", include_bytes!("../brand/perch-logo/04-web-favicon/icon-512.png")),
-    ("/maskable-512.png", "image/png", include_bytes!("../brand/perch-logo/04-web-favicon/maskable-512.png")),
-    ("/mark.svg", "image/svg+xml", include_bytes!("../brand/perch-logo/01-logo/svg/perch-small-black.svg")),
+    ("/icon.svg", "image/svg+xml", include_bytes!("../brand/piko-logo/04-web-favicon/favicon.svg")),
+    ("/apple-touch-icon.png", "image/png", include_bytes!("../brand/piko-logo/04-web-favicon/apple-touch-icon.png")),
+    ("/icon-192.png", "image/png", include_bytes!("../brand/piko-logo/04-web-favicon/icon-192.png")),
+    ("/icon-512.png", "image/png", include_bytes!("../brand/piko-logo/04-web-favicon/icon-512.png")),
+    ("/maskable-512.png", "image/png", include_bytes!("../brand/piko-logo/04-web-favicon/maskable-512.png")),
+    ("/mark.svg", "image/svg+xml", include_bytes!("../brand/piko-logo/01-logo/svg/piko-small-black.svg")),
 ];
 /// The 512 px app icon: the setup window's mark.
-pub(crate) const APP_ICON_PNG: &[u8] = include_bytes!("../brand/perch-logo/02-app-icon/png/perch-app-icon-gradient-512.png");
+pub(crate) const APP_ICON_PNG: &[u8] = include_bytes!("../brand/piko-logo/02-app-icon/png/piko-app-icon-gradient-512.png");
 
 #[cfg(test)]
 mod tests {
     #[test]
     fn incoming_files_never_reuse_a_part_or_clobber() {
-        let dir = std::env::temp_dir().join(format!("perch-reserve-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("piko-reserve-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.txt.part"), b"someone else's upload").unwrap();
         let (dest, part, _f) = super::reserve(&dir, "a.txt").unwrap();
@@ -599,7 +599,7 @@ mod tests {
             let _ = std::fs::remove_file(&p);
         }
         // the same program elsewhere (the user's own file) opens normally
-        let own = std::env::temp_dir().join("perch-own-tool.exe");
+        let own = std::env::temp_dir().join("piko-own-tool.exe");
         std::fs::write(&own, b"x").unwrap();
         assert!(!super::is_risky_download(&own.to_string_lossy()));
         let _ = std::fs::remove_file(&own);
@@ -645,16 +645,16 @@ mod tests {
     }
 
     /// Serves the phone page with a sample shelf and clipboard on 127.0.0.1, key `preview`, for
-    /// `PERCH_PREVIEW_SECS` seconds, to look at in a browser. Prints the URL.
+    /// `PIKO_PREVIEW_SECS` seconds, to look at in a browser. Prints the URL.
     #[test]
     #[ignore = "serves the page for a while"]
     fn preview_page() {
-        let Some(secs) = std::env::var("PERCH_PREVIEW_SECS").ok().and_then(|s| s.parse::<u64>().ok()) else { return };
-        let dir = std::env::temp_dir().join("perch-preview");
+        let Some(secs) = std::env::var("PIKO_PREVIEW_SECS").ok().and_then(|s| s.parse::<u64>().ok()) else { return };
+        let dir = std::env::temp_dir().join("piko-preview");
         std::fs::create_dir_all(&dir).unwrap();
         let mut shelf = Vec::new();
         for (name, bytes) in [
-            ("Hero shot.png", &include_bytes!("../brand/perch-logo/02-app-icon/png/perch-app-icon-gradient-512.png")[..]),
+            ("Hero shot.png", &include_bytes!("../brand/piko-logo/02-app-icon/png/piko-app-icon-gradient-512.png")[..]),
             ("Quarterly report.pdf", &b"%PDF-1.4 sample"[..]),
             ("Trip photos.zip", &[0u8; 2_400_000][..]),
         ] {
@@ -684,7 +684,7 @@ mod tests {
     fn phone_round_trip() {
         let key = new_key();
         let port = start_at("127.0.0.1", &key).expect("bind");
-        let dir = std::env::temp_dir().join("perch-share-src");
+        let dir = std::env::temp_dir().join("piko-share-src");
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("hello world.txt");
         std::fs::write(&file, b"shelf bytes").unwrap();
@@ -692,13 +692,13 @@ mod tests {
 
         let (st, page) = http(port, "GET / HTTP/1.1\r\n\r\n", b"");
         assert_eq!(st, 200);
-        assert!(String::from_utf8_lossy(&page).contains("<title>Perch</title>"));
+        assert!(String::from_utf8_lossy(&page).contains("<title>Piko</title>"));
         let (st, icon) = http(port, "GET /icon.svg HTTP/1.1\r\n\r\n", b"");
         assert_eq!(st, 200);
         assert_eq!(icon, ICONS[0].2);
         let (st, touch_icon) = http(port, "GET /apple-touch-icon.png HTTP/1.1\r\n\r\n", b"");
         assert_eq!(st, 200);
-        assert_eq!(touch_icon, include_bytes!("../brand/perch-logo/04-web-favicon/apple-touch-icon.png"));
+        assert_eq!(touch_icon, include_bytes!("../brand/piko-logo/04-web-favicon/apple-touch-icon.png"));
         let (st, manifest) = http(port, "GET /manifest.webmanifest HTTP/1.1\r\n\r\n", b"");
         assert_eq!(st, 200);
         assert_eq!(serde_json::from_slice::<serde_json::Value>(&manifest).unwrap()["theme_color"], "#0B0B14");

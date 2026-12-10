@@ -1,0 +1,7 @@
+# cargo-about: the licences of the crates compiled into piko.exe.
+# Regenerate after dependency changes:
+#   cargo about generate about.hbs -o THIRD_PARTY_LICENSES.md
+accepted = ["MIT", "Apache-2.0", "ISC", "BSD-3-Clause", "Unicode-3.0", "Unlicense"]
+targets = ["x86_64-pc-windows-msvc"]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true

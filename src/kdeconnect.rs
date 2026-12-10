@@ -29,7 +29,7 @@ use crate::localsend::{client_config, fingerprint, hex, hex_decode, server_confi
 pub const PORT: u16 = 1716;
 const LAST_PORT: u16 = 1764;
 const PAYLOAD_PORTS: std::ops::RangeInclusive<u16> = 1739..=1764;
-/// What Perch handles / sends. The phone only enables plugins both sides list.
+/// What Piko handles / sends. The phone only enables plugins both sides list.
 const IN: [&str; 4] = ["kdeconnect.ping", "kdeconnect.clipboard", "kdeconnect.share.request", "kdeconnect.notification"];
 const OUT: [&str; 3] = ["kdeconnect.ping", "kdeconnect.clipboard", "kdeconnect.share.request"];
 
@@ -77,7 +77,7 @@ fn identity(name: &str) -> Option<(String, Identity)> {
     #[cfg(not(test))]
     let path = crate::store::data_dir()?.join("kdeconnect.json");
     #[cfg(test)]
-    let path = std::env::temp_dir().join("perch-kde-test").join("kdeconnect.json");
+    let path = std::env::temp_dir().join("piko-kde-test").join("kdeconnect.json");
     let saved = std::fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok());
     let loaded = saved.and_then(|v| Some((v["id"].as_str()?.to_string(), hex_decode(v["cert"].as_str()?)?, hex_decode(&crate::sys::unprotect(v["key"].as_str()?)?)?)));
     let (id, cert, key) = match loaded {
@@ -423,8 +423,8 @@ fn handle(id: &str, ip: IpAddr, v: &Value) {
             }
         }
         "kdeconnect.pair" if body["pair"].as_bool() == Some(true) => {
-            // Perch Companion scanned our QR: the token proves it, so pair right away.
-            let by_qr = body["perch"].as_str().is_some_and(|t| with(|s| same(t.as_bytes(), s.token.as_bytes())).unwrap_or(false));
+            // Piko Companion scanned our QR: the token proves it, so pair right away.
+            let by_qr = body["piko"].as_str().is_some_and(|t| with(|s| same(t.as_bytes(), s.token.as_bytes())).unwrap_or(false));
             if by_qr && !paired {
                 let fp = with(|s| {
                     s.token = new_id(); // one use only
@@ -486,7 +486,7 @@ fn handle(id: &str, ip: IpAddr, v: &Value) {
     }
 }
 
-/// Always-on clipboard for Perch Companion: Android lets only the app in front read the
+/// Always-on clipboard for Piko Companion: Android lets only the app in front read the
 /// clipboard, unless the app holds READ_LOGS, which only a PC can grant over USB. Finds adb,
 /// grants it, and opens the app so it starts watching. Result arrives as `Event::Notice`.
 pub fn grant_always_on() {
@@ -513,14 +513,14 @@ fn adb_grant() -> Result<(), String> {
     if !devices.lines().skip(1).any(|l| l.trim_end().ends_with("device")) {
         return Err("Plug the phone in by USB with USB debugging on".into());
     }
-    let out = run(&["shell", "pm", "grant", "app.perch.companion", "android.permission.READ_LOGS"])?;
+    let out = run(&["shell", "pm", "grant", "app.piko.companion", "android.permission.READ_LOGS"])?;
     if out.contains("Unknown package") {
-        return Err("Install Perch Companion on the phone first".into());
+        return Err("Install Piko Companion on the phone first".into());
     }
     if out.to_ascii_lowercase().contains("exception") {
         return Err(out.lines().next().unwrap_or("The phone refused").chars().take(80).collect());
     }
-    let _ = run(&["shell", "am", "start", "-n", "app.perch.companion/.MainActivity"]); // starts watching now
+    let _ = run(&["shell", "am", "start", "-n", "app.piko.companion/.MainActivity"]); // starts watching now
     Ok(())
 }
 
@@ -540,7 +540,7 @@ fn same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-/// What the pairing QR encodes: the Play Store page of Perch Companion, with this PC's
+/// What the pairing QR encodes: the Play Store page of Piko Companion, with this PC's
 /// address, port, certificate fingerprint and the one-time token in the install referrer
 /// (`i1_<ip>-<ip>…_<port>_<sha256>_<token>`; up to 3 addresses, best first, the app tries each),
 /// so a fresh install pairs on first launch.
@@ -550,7 +550,7 @@ pub fn pair_link() -> Option<String> {
         return None;
     }
     let ips = ips.join("-");
-    with(|s| format!("https://play.google.com/store/apps/details?id=app.perch.companion&referrer=i1_{ips}_{}_{}_{}", s.port, s.me.fingerprint, s.token))
+    with(|s| format!("https://play.google.com/store/apps/details?id=app.piko.companion&referrer=i1_{ips}_{}_{}_{}", s.port, s.me.fingerprint, s.token))
 }
 
 fn send(id: &str, line: String) -> bool {
@@ -733,7 +733,7 @@ mod tests {
     #[test]
     fn phone_pairs_syncs_and_swaps_files() {
         SEEN.lock().unwrap().clear();
-        assert!(start_at("Perch test", Vec::new(), "127.0.0.1"));
+        assert!(start_at("Piko test", Vec::new(), "127.0.0.1"));
         let (port, my_id) = with(|s| (s.port, s.id.clone())).unwrap();
         let pid = "phone_0123456789abcdef0123456789ab".to_string();
         let (pcert, pkey) = make_cert(&pid).unwrap();
@@ -743,8 +743,8 @@ mod tests {
         // the phone heard our broadcast: it connects, says who it is, then is the TLS server
         let mut tcp = TcpStream::connect(("127.0.0.1", port)).unwrap();
         tcp.write_all(phone_id.as_bytes()).unwrap();
-        let (conn, perch_fp) = handshake(rustls::ServerConnection::new(server_config(&phone).unwrap()).unwrap(), &mut tcp).unwrap();
-        assert_eq!(perch_fp, with(|s| s.me.fingerprint.clone()).unwrap());
+        let (conn, piko_fp) = handshake(rustls::ServerConnection::new(server_config(&phone).unwrap()).unwrap(), &mut tcp).unwrap();
+        assert_eq!(piko_fp, with(|s| s.me.fingerprint.clone()).unwrap());
         let mut tls = BufReader::new(rustls::StreamOwned::new(conn, tcp));
         let v = read_packet(&mut tls);
         assert_eq!((v["type"].as_str(), v["body"]["deviceId"].as_str()), (Some("kdeconnect.identity"), Some(my_id.as_str())), "v8: identity again inside TLS");
@@ -777,11 +777,11 @@ mod tests {
         let v = read_packet(&mut tls);
         assert_eq!((v["type"].as_str(), v["body"]["content"].as_str()), (Some("kdeconnect.clipboard"), Some("from pc")));
 
-        // a file from the phone: it listens, Perch connects as the TLS client
+        // a file from the phone: it listens, Piko connects as the TLS client
         let data: Vec<u8> = (0..200_000u32).map(|i| (i % 253) as u8).collect();
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let lp = l.local_addr().unwrap().port();
-        let mut line = json!({"id":2,"type":"kdeconnect.share.request","body":{"filename":"perch-kde-in.bin"},"payloadSize":data.len(),"payloadTransferInfo":{"port":lp}}).to_string();
+        let mut line = json!({"id":2,"type":"kdeconnect.share.request","body":{"filename":"piko-kde-in.bin"},"payloadSize":data.len(),"payloadTransferInfo":{"port":lp}}).to_string();
         line.push('\n');
         tls.get_mut().write_all(line.as_bytes()).unwrap();
         tls.get_mut().flush().unwrap();
@@ -794,12 +794,12 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), data);
         let _ = std::fs::remove_file(&path);
 
-        // a file to the phone: Perch listens, the phone connects as the TLS client
-        let src = std::env::temp_dir().join("perch-kde-out.bin");
+        // a file to the phone: Piko listens, the phone connects as the TLS client
+        let src = std::env::temp_dir().join("piko-kde-out.bin");
         std::fs::write(&src, &data).unwrap();
         send_file(pid.clone(), src.to_string_lossy().into_owned());
         let v = read_packet(&mut tls);
-        assert_eq!((v["type"].as_str(), v["body"]["filename"].as_str(), v["payloadSize"].as_u64()), (Some("kdeconnect.share.request"), Some("perch-kde-out.bin"), Some(data.len() as u64)));
+        assert_eq!((v["type"].as_str(), v["body"]["filename"].as_str(), v["payloadSize"].as_u64()), (Some("kdeconnect.share.request"), Some("piko-kde-out.bin"), Some(data.len() as u64)));
         let up_port = v["payloadTransferInfo"]["port"].as_u64().unwrap() as u16;
         let mut t = TcpStream::connect(("127.0.0.1", up_port)).unwrap();
         let c = rustls::ClientConnection::new(client_config(&phone).unwrap(), ServerName::IpAddress(Ipv4Addr::LOCALHOST.into())).unwrap();
@@ -810,10 +810,10 @@ mod tests {
         assert_eq!(wait_for(|e| if let Event::Sent { error, .. } = e { Some(error.clone()) } else { None }), None);
         let _ = std::fs::remove_file(&src);
 
-        // Perch Companion: a phone that scanned the QR pairs with the token, no prompt.
+        // Piko Companion: a phone that scanned the QR pairs with the token, no prompt.
         let link = pair_link().expect("link");
         let token = link.rsplit('_').next().unwrap().to_string();
-        assert!(link.contains(&format!("_{port}_{}_", perch_fp)), "QR carries port and fingerprint: {link}");
+        assert!(link.contains(&format!("_{port}_{}_", piko_fp)), "QR carries port and fingerprint: {link}");
         let cid = "companion_0123456789abcdef0123456".to_string();
         let (ccert, ckey) = make_cert(&cid).unwrap();
         let comp = Identity { alias: "Galaxy".into(), fingerprint: fingerprint(&ccert), cert: CertificateDer::from(ccert), key: ckey };
@@ -821,12 +821,12 @@ mod tests {
         tcp.write_all((json!({"id":1,"type":"kdeconnect.identity","body":{"deviceId":cid,"deviceName":"Galaxy","deviceType":"phone","protocolVersion":8,"tcpPort":1716}}).to_string() + "\n").as_bytes()).unwrap();
         let (conn, _) = handshake(rustls::ServerConnection::new(server_config(&comp).unwrap()).unwrap(), &mut tcp).unwrap();
         let mut c = BufReader::new(rustls::StreamOwned::new(conn, tcp));
-        let _ = read_packet(&mut c); // Perch's identity
-        let bad = packet("kdeconnect.pair", json!({"pair":true,"perch":"wrong"}));
+        let _ = read_packet(&mut c); // Piko's identity
+        let bad = packet("kdeconnect.pair", json!({"pair":true,"piko":"wrong"}));
         c.get_mut().write_all(bad.as_bytes()).unwrap();
         c.get_mut().flush().unwrap();
         wait_for(|e| if let Event::PairRequest { id, .. } = e { (id == &cid).then_some(()) } else { None }); // wrong token: the user is asked
-        let good = packet("kdeconnect.pair", json!({"pair":true,"perch":token}));
+        let good = packet("kdeconnect.pair", json!({"pair":true,"piko":token}));
         c.get_mut().write_all(good.as_bytes()).unwrap();
         c.get_mut().flush().unwrap();
         assert_eq!(read_packet(&mut c)["body"]["pair"], true);

@@ -1,4 +1,4 @@
-//! Install, uninstall and updates. Perch installs itself for the current user (no administrator)
+//! Install, uninstall and updates. Piko installs itself for the current user (no administrator)
 //! the first time it runs from a download: one folder under %LOCALAPPDATA%\Programs, a Start menu
 //! shortcut and an entry in Settings → Apps to remove it. Updates come from the release feed; a
 //! download is used only if its SHA-256 matches the one the feed published.
@@ -12,17 +12,17 @@ use windows::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCES
 use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-/// The release feed: `{"version": "1.2.0", "url": "https://…/perch.exe", "sha256": "…", "notes": "…"}`.
-/// Release builds point it at the repository they were built from (`PERCH_FEED`, set by CI).
-pub const FEED: &str = match option_env!("PERCH_FEED") {
+/// The release feed: `{"version": "1.2.0", "url": "https://…/piko.exe", "sha256": "…", "notes": "…"}`.
+/// Release builds point it at the repository they were built from (`PIKO_FEED`, set by CI).
+pub const FEED: &str = match option_env!("PIKO_FEED") {
     Some(f) => f,
     None => "https://github.com/raphael0002/Piko/releases/latest/download/latest.json",
 };
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-const UNINSTALL: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Perch";
-const UPDATE_FILE: &str = "perch-update.exe";
+const UNINSTALL: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Piko";
+const UPDATE_FILE: &str = "piko-update.exe";
 /// "Run without installing" was chosen: don't ask on every start (Settings → About can install).
-const PREFS: &str = r"Software\Perch";
+const PREFS: &str = r"Software\Piko";
 
 /// Where an install goes: one folder, one Start menu shortcut, one Settings → Apps entry.
 pub struct Target {
@@ -34,10 +34,10 @@ pub struct Target {
 impl Target {
     pub fn user() -> Option<Self> {
         use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, FOLDERID_Programs};
-        Some(Self { dir: known(&FOLDERID_LocalAppData)?.join("Programs").join("Perch"), link: known(&FOLDERID_Programs)?.join("Perch.lnk"), key: UNINSTALL.into() })
+        Some(Self { dir: known(&FOLDERID_LocalAppData)?.join("Programs").join("Piko"), link: known(&FOLDERID_Programs)?.join("Piko.lnk"), key: UNINSTALL.into() })
     }
     pub fn exe(&self) -> PathBuf {
-        self.dir.join("perch.exe")
+        self.dir.join("piko.exe")
     }
 }
 
@@ -101,19 +101,19 @@ const ID_REMOVE: i32 = 102;
 fn setup_flow(t: &Target, me: &Path) -> bool {
     let installed = installed_version(t);
     let (head, body, check) = match &installed {
-        Some(v) if newer(VERSION, v) => (format!("Update Perch to {VERSION}"), format!("Version {v} is installed. Your settings, dock and history stay as they are."), None),
+        Some(v) if newer(VERSION, v) => (format!("Update Piko to {VERSION}"), format!("Version {v} is installed. Your settings, dock and history stay as they are."), None),
         Some(_) => {
             // This version (or a newer one) is installed already: open that.
             launch(&t.exe(), &[]);
             return true;
         }
         None => (
-            "Install Perch".to_string(),
-            "A Dynamic Island, dock and menu bar for Windows.\n\nPerch installs for your account only, so no administrator is needed. You can remove it anytime from Settings → Apps.".to_string(),
-            Some(("Start Perch when I sign in", true)),
+            "Install Piko".to_string(),
+            "A Dynamic Island, dock and menu bar for Windows.\n\nPiko installs for your account only, so no administrator is needed. You can remove it anytime from Settings → Apps.".to_string(),
+            Some(("Start Piko when I sign in", true)),
         ),
     };
-    let go = if installed.is_some() { "Update\nRestarts Perch with the new version" } else { "Install\nAdds Perch to the Start menu" };
+    let go = if installed.is_some() { "Update\nRestarts Piko with the new version" } else { "Install\nAdds Piko to the Start menu" };
     let buttons = [(ID_INSTALL, go), (ID_PORTABLE, "Run without installing\nNothing is added to this PC")];
     let Some((id, start)) = dialog(&head, &body, &buttons, check) else { return true };
     if id == ID_PORTABLE {
@@ -127,13 +127,13 @@ fn setup_flow(t: &Target, me: &Path) -> bool {
     match install(t, me, check.map(|_| start)) {
         Ok(()) => launch(&t.exe(), &[]),
         Err(e) => {
-            dialog("Perch couldn't be installed", &format!("{e}\n\nClose any open Perch window and try again."), &[], None);
+            dialog("Piko couldn't be installed", &format!("{e}\n\nClose any open Piko window and try again."), &[], None);
         }
     }
     true
 }
 
-/// Copies Perch into `t` and registers it. `autostart`: set or clear start-with-Windows (None: as it was).
+/// Copies Piko into `t` and registers it. `autostart`: set or clear start-with-Windows (None: as it was).
 pub fn install(t: &Target, from: &Path, autostart: Option<bool>) -> std::io::Result<()> {
     std::fs::create_dir_all(&t.dir)?;
     copy_retry(from, &t.exe())?;
@@ -148,9 +148,9 @@ pub fn install(t: &Target, from: &Path, autostart: Option<bool>) -> std::io::Res
 pub fn register(t: &Target, exe: &Path) {
     let exe_s = exe.display().to_string();
     for (name, v) in [
-        ("DisplayName", "Perch"),
+        ("DisplayName", "Piko"),
         ("DisplayVersion", VERSION),
-        ("Publisher", "Perch"),
+        ("Publisher", "Piko"),
         ("DisplayIcon", &format!("{exe_s},0")),
         ("InstallLocation", &t.dir.display().to_string()),
         ("UninstallString", &format!("\"{exe_s}\" --uninstall")),
@@ -194,8 +194,8 @@ pub fn remove(t: &Target, wipe: bool) {
 }
 
 fn uninstall_flow(t: &Target) {
-    let body = "Perch, its Start menu shortcut and its start-with-Windows entry are removed. The Windows taskbar comes back if the dock had hidden it.";
-    let Some((ID_REMOVE, wipe)) = dialog("Uninstall Perch?", body, &[(ID_REMOVE, "Uninstall")], Some(("Also delete my settings, dock and history", false))) else { return };
+    let body = "Piko, its Start menu shortcut and its start-with-Windows entry are removed. The Windows taskbar comes back if the dock had hidden it.";
+    let Some((ID_REMOVE, wipe)) = dialog("Uninstall Piko?", body, &[(ID_REMOVE, "Uninstall")], Some(("Also delete my settings, dock and history", false))) else { return };
     close_running();
     remove(t, wipe);
     if std::env::current_exe().is_ok_and(|me| me.parent().is_some_and(|d| same_path(d, &t.dir))) {
@@ -207,7 +207,7 @@ fn uninstall_flow(t: &Target) {
 fn remove_dir_later(dir: &Path) {
     use std::os::windows::process::CommandExt;
     // Only ever the folder `install` made.
-    if !dir.ends_with("Programs\\Perch") {
+    if !dir.ends_with("Programs\\Piko") {
         return;
     }
     let _ = std::process::Command::new("cmd.exe")
@@ -216,11 +216,11 @@ fn remove_dir_later(dir: &Path) {
         .spawn();
 }
 
-/// Closes a running Perch and waits for it to finish (it restores the taskbar on the way out).
+/// Closes a running Piko and waits for it to finish (it restores the taskbar on the way out).
 fn close_running() {
     unsafe {
         // This build's window, or one from before the rename.
-        let Some(h) = FindWindowW(w!("PerchNotch"), None).ok().filter(|h| !h.is_invalid()).or_else(crate::sys::legacy_window) else { return };
+        let Some(h) = FindWindowW(w!("PikoNotch"), None).ok().filter(|h| !h.is_invalid()).or_else(crate::sys::legacy_window) else { return };
         let mut pid = 0;
         GetWindowThreadProcessId(h, Some(&mut pid));
         let p = OpenProcess(PROCESS_SYNCHRONIZE, false, pid);
@@ -232,11 +232,11 @@ fn close_running() {
     }
 }
 
-/// `--apply-update <pid> <target>`: run from the downloaded file once the old Perch is closing.
+/// `--apply-update <pid> <target>`: run from the downloaded file once the old Piko is closing.
 fn apply_update(args: &[String]) {
     let (Some(pid), Some(target)) = (args.first().and_then(|p| p.parse::<u32>().ok()), args.get(1).map(PathBuf::from)) else { return };
-    // Only ever Perch's own exe.
-    if !target.file_name().is_some_and(|n| n.eq_ignore_ascii_case("perch.exe")) {
+    // Only ever Piko's own exe.
+    if !target.file_name().is_some_and(|n| n.eq_ignore_ascii_case("piko.exe")) {
         return;
     }
     unsafe {
@@ -247,7 +247,7 @@ fn apply_update(args: &[String]) {
     }
     let Ok(me) = std::env::current_exe() else { return };
     if let Err(e) = copy_retry(&me, &target) {
-        dialog("Perch couldn't update", &format!("{e}\n\nThe version you had is still installed."), &[], None);
+        dialog("Piko couldn't update", &format!("{e}\n\nThe version you had is still installed."), &[], None);
     }
     launch(&target, &[]);
 }
@@ -347,7 +347,7 @@ pub fn parse_feed(body: &str) -> Result<Release, String> {
 fn http() -> Option<windows::Web::Http::HttpClient> {
     let c = windows::Web::Http::HttpClient::new().ok()?;
     if let Ok(h) = c.DefaultRequestHeaders() {
-        let _ = h.UserAgent().and_then(|ua| ua.TryParseAdd(&HSTRING::from(format!("Perch/{VERSION} (Windows)"))));
+        let _ = h.UserAgent().and_then(|ua| ua.TryParseAdd(&HSTRING::from(format!("Piko/{VERSION} (Windows)"))));
     }
     Some(c)
 }
@@ -375,7 +375,7 @@ pub fn check(hwnd: isize) {
     });
 }
 
-/// Downloads the ready update, checks it, and hands over to it: it replaces this exe once Perch
+/// Downloads the ready update, checks it, and hands over to it: it replaces this exe once Piko
 /// has closed, then starts the new version.
 pub fn install_update(hwnd: isize) {
     let Update::Ready(r) = state() else { return };
@@ -405,7 +405,7 @@ fn download(r: &Release) -> Result<PathBuf, String> {
         return Err("The download didn't match the published checksum, so it wasn't installed.".into());
     }
     if !signed_by(&UPDATE_KEY, &bytes, &r.sig) {
-        return Err("The download isn't signed by Perch's release key, so it wasn't installed.".into());
+        return Err("The download isn't signed by Piko's release key, so it wasn't installed.".into());
     }
     let path = std::env::temp_dir().join(UPDATE_FILE);
     std::fs::write(&path, &bytes[..]).map_err(|e| e.to_string())?;
@@ -423,7 +423,7 @@ pub fn status_text(u: &Update) -> (String, &'static str) {
     match u {
         Update::Idle => ("Not checked yet".into(), "Check now"),
         Update::Checking => ("Checking for updates…".into(), "Checking…"),
-        Update::Current => (format!("Perch {VERSION} is up to date"), "Check now"),
+        Update::Current => (format!("Piko {VERSION} is up to date"), "Check now"),
         Update::Ready(r) => {
             let notes = r.notes.lines().next().unwrap_or("").trim();
             (if notes.is_empty() { format!("Version {} is ready to install", r.version) } else { format!("Version {} is ready to install: {notes}", r.version) }, "Install")
@@ -502,7 +502,7 @@ fn reg_get(key: &str, name: &str) -> Option<String> {
     Some(String::from_utf16_lossy(&buf[..len]))
 }
 
-/// Asks in the setup window (Perch's own look), or in a task dialog where that can't start.
+/// Asks in the setup window (Piko's own look), or in a task dialog where that can't start.
 /// A button label's second line is the task dialog's note; the setup window shows the first.
 fn dialog(head: &str, body: &str, buttons: &[(i32, &str)], check: Option<(&str, bool)>) -> Option<(i32, bool)> {
     let _ = unsafe { windows::Win32::System::Ole::OleInitialize(None) };
@@ -518,7 +518,7 @@ fn dialog(head: &str, body: &str, buttons: &[(i32, &str)], check: Option<(&str, 
 /// Cancel button is always there; `check`: a checkbox and its start state.
 /// Returns the button pressed (None: cancelled) and the checkbox.
 fn task_dialog(head: &str, body: &str, buttons: &[(i32, &str)], check: Option<(&str, bool)>) -> Option<(i32, bool)> {
-    let title = HSTRING::from("Perch");
+    let title = HSTRING::from("Piko");
     let (head, body) = (HSTRING::from(head), HSTRING::from(body));
     let texts: Vec<HSTRING> = buttons.iter().map(|(_, t)| HSTRING::from(*t)).collect();
     let btns: Vec<TASKDIALOG_BUTTON> = buttons.iter().zip(&texts).map(|((id, _), t)| TASKDIALOG_BUTTON { nButtonID: *id, pszButtonText: PCWSTR(t.as_ptr()) }).collect();
@@ -570,7 +570,7 @@ mod tests {
     #[test]
     fn the_feed_must_name_an_https_file_and_its_hash() {
         let h = "a".repeat(64);
-        let ok = format!(r#"{{"version":"1.2.0","url":"https://example.com/perch.exe","sha256":"{}","sig":"{}","notes":"Faster dock\nmore"}}"#, h.to_uppercase(), "c".repeat(128));
+        let ok = format!(r#"{{"version":"1.2.0","url":"https://example.com/piko.exe","sha256":"{}","sig":"{}","notes":"Faster dock\nmore"}}"#, h.to_uppercase(), "c".repeat(128));
         assert!(parse_feed(&ok.replace(&"c".repeat(128), "abc")).is_err(), "a full signature");
         assert!(parse_feed(&ok.replace(",\"sig\":", ",\"x\":")).is_err(), "an unsigned feed is refused");
         let r = parse_feed(&ok).unwrap();
@@ -586,7 +586,7 @@ mod tests {
     /// verifies against the embedded key; any change to the file or the signature fails.
     #[test]
     fn updates_must_carry_the_release_signature() {
-        let msg = b"perch update signature check";
+        let msg = b"perch update signature check"; // signed with the release key before the rename
         let sig = "06cf562976f33a0f637708b39ea1c73bc24d9dbaabd3201ba3ce2af173e201bc1ac81a58ab162132f593d81884740f7dc018b111468825a779784b5e47143107";
         assert!(signed_by(&UPDATE_KEY, msg, sig));
         assert!(!signed_by(&UPDATE_KEY, b"perch update signature chek", sig), "a changed file");
@@ -606,16 +606,16 @@ mod tests {
 
     #[test]
     fn dev_builds_and_downloads_are_told_apart() {
-        assert!(is_dev(Path::new(r"D:\src\perch\target\release\perch.exe")));
-        assert!(!is_dev(Path::new(r"C:\Users\me\Downloads\perch.exe")));
+        assert!(is_dev(Path::new(r"D:\src\piko\target\release\piko.exe")));
+        assert!(!is_dev(Path::new(r"C:\Users\me\Downloads\piko.exe")));
     }
 
     /// Install into a scratch folder and a scratch registry key, then remove it all again.
     #[test]
     fn install_registers_and_remove_cleans_up() {
-        let root = std::env::temp_dir().join(format!("perch-setup-{}", std::process::id()));
-        let t = Target { dir: root.join("Programs").join("Perch"), link: root.join("Start").join("Perch.lnk"), key: format!("Software\\PerchSetupTest{}", std::process::id()) };
-        let src = root.join("perch-download.exe");
+        let root = std::env::temp_dir().join(format!("piko-setup-{}", std::process::id()));
+        let t = Target { dir: root.join("Programs").join("Piko"), link: root.join("Start").join("Piko.lnk"), key: format!("Software\\PikoSetupTest{}", std::process::id()) };
+        let src = root.join("piko-download.exe");
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(&src, b"MZ fake exe").unwrap();
         let before = crate::sys::autostart();

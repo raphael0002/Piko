@@ -22,7 +22,7 @@ use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows_numerics::{Vector2, Vector3};
 
-/// Posted to Perch's window by the corners' thread.
+/// Posted to Piko's window by the corners' thread.
 pub const WM_CORNER: u32 = WM_APP + 47;
 
 /// The overlay's side and the glow's and arc's radii (DIPs).
@@ -374,7 +374,7 @@ mod tests {
 
     /// Enter, fire and leave on the real compositor with this test's own message loop: the
     /// overlay shows at the corner, click-through and never focused, and hides once done.
-    /// Needs a desktop; nothing but Perch's own overlay is touched.
+    /// Needs a desktop; nothing but Piko's own overlay is touched.
     #[test]
     #[ignore = "shows the corner hint for a second"]
     fn native_the_hint_shows_at_the_corner_and_goes() {
@@ -391,8 +391,8 @@ mod tests {
         };
         let at = POINT { x: 0, y: 0 };
         let overlay = || HINT.with(|h| h.borrow().as_ref().map(|h| h.overlay)).expect("an overlay");
-        // `PERCH_HINT_WAIT` (ms) slows the charge down, for a screenshot.
-        let wait: i32 = std::env::var("PERCH_HINT_WAIT").ok().and_then(|v| v.parse().ok()).unwrap_or(150);
+        // `PIKO_HINT_WAIT` (ms) slows the charge down, for a screenshot.
+        let wait: i32 = std::env::var("PIKO_HINT_WAIT").ok().and_then(|v| v.parse().ok()).unwrap_or(150);
         let (wp, lp) = pack(State::Enter, 0, at, wait);
         on(wp, lp, true);
         pump(wait as u64 / 2);

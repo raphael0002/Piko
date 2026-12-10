@@ -240,7 +240,7 @@ fn peek_window(win: HWND, behind: HWND) -> Option<(HWND, isize)> {
     }
     unsafe {
         let inst = GetModuleHandleW(None).ok()?;
-        let class = w!("PerchDockPeek");
+        let class = w!("PikoDockPeek");
         let wc = WNDCLASSEXW { cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32, lpfnWndProc: Some(peek_proc), hInstance: inst.into(), lpszClassName: class, ..Default::default() };
         RegisterClassExW(&wc);
         let ex = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST;
@@ -269,7 +269,7 @@ fn peek_window(win: HWND, behind: HWND) -> Option<(HWND, isize)> {
 fn create() -> Option<HWND> {
     unsafe {
         let inst = GetModuleHandleW(None).ok()?;
-        let class = w!("PerchDockPreview");
+        let class = w!("PikoDockPreview");
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(wndproc),
@@ -495,7 +495,7 @@ mod tests {
                 let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
                 h
             };
-            let (win, panel) = (make(w!("Perch peek source")), make(w!("Perch peek panel")));
+            let (win, panel) = (make(w!("Piko peek source")), make(w!("Piko peek panel")));
             let rect = |h| {
                 let mut r = RECT::default();
                 let _ = GetWindowRect(h, &mut r);

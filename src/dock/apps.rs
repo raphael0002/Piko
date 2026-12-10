@@ -98,7 +98,7 @@ pub const EXPLORER: &str = "Microsoft.Windows.Explorer";
 
 /// Shell surfaces that look like app windows but aren't apps.
 pub fn is_shell(exe: &str) -> bool {
-    ["\\explorer.exe", "\\perch.exe", "\\perch.exe", "\\textinputhost.exe", "\\shellexperiencehost.exe", "\\searchhost.exe", "\\startmenuexperiencehost.exe", "\\lockapp.exe"].iter().any(|s| exe.ends_with(s))
+    ["\\explorer.exe", "\\piko.exe", "\\piko.exe", "\\textinputhost.exe", "\\shellexperiencehost.exe", "\\searchhost.exe", "\\startmenuexperiencehost.exe", "\\lockapp.exe"].iter().any(|s| exe.ends_with(s))
 }
 
 fn aumid(h: HWND) -> Option<String> {
@@ -364,9 +364,9 @@ mod tests {
         }
         unsafe {
             let inst = windows::Win32::System::LibraryLoader::GetModuleHandleW(None).unwrap();
-            let wc = WNDCLASSW { lpfnWndProc: Some(def), hInstance: inst.into(), lpszClassName: windows::core::w!("PerchReuseTest"), ..Default::default() };
+            let wc = WNDCLASSW { lpfnWndProc: Some(def), hInstance: inst.into(), lpszClassName: windows::core::w!("PikoReuseTest"), ..Default::default() };
             RegisterClassW(&wc);
-            let h = CreateWindowExW(Default::default(), windows::core::w!("PerchReuseTest"), windows::core::w!("reuse test"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, -32000, -32000, 300, 200, None, None, Some(inst.into()), None).unwrap();
+            let h = CreateWindowExW(Default::default(), windows::core::w!("PikoReuseTest"), windows::core::w!("reuse test"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, -32000, -32000, 300, 200, None, None, Some(inst.into()), None).unwrap();
             let stale = WinApp { hwnd: h, aumid: Some(EXPLORER.into()), exe: r"c:\windows\explorer.exe".into() };
             let mut cache = std::collections::HashMap::from([(h.0 as isize, (u32::MAX, stale))]);
             let found = app_windows(&mut cache).into_iter().find(|w| w.hwnd == h);

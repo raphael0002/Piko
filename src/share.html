@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="Perch">
+<meta name="apple-mobile-web-app-title" content="Piko">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="theme-color" content="#F2F2F7" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
@@ -13,9 +13,9 @@
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icon.svg">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
-<title>Perch</title>
+<title>Piko</title>
 <style>
-/* iOS system colours, the same palette as the Perch Android app. */
+/* iOS system colours, the same palette as the Piko Android app. */
 :root {
   --bg: #f2f2f7; --card: #fff; --card2: #fff; --label: #000; --sec: rgba(60,60,67,.6); --ter: rgba(60,60,67,.3);
   --sep: rgba(60,60,67,.18); --fill: rgba(118,118,128,.12); --fill2: rgba(118,118,128,.2);
@@ -238,14 +238,14 @@ body.sheet-on .sheet { transform: none; visibility: visible; }
   <symbol id="i-wave" viewBox="0 0 24 24"><path d="M3 12h3l3-8 6 16 3-8h3"/></symbol>
 </svg>
 
-<div class="top" id="topTitle" aria-hidden="true">Perch</div>
+<div class="top" id="topTitle" aria-hidden="true">Piko</div>
 
 <main>
   <!-- Home -->
-  <section class="view on" id="v-home" data-title="Perch">
+  <section class="view on" id="v-home" data-title="Piko">
     <div class="large">
       <div class="badge" aria-hidden="true"></div>
-      <h1>Perch</h1>
+      <h1>Piko</h1>
       <button class="round" id="openSettings" aria-label="Settings"><svg class="i"><use href="#i-gear"/></svg></button>
     </div>
     <div class="island-wrap" role="status" aria-live="polite">
@@ -292,7 +292,7 @@ body.sheet-on .sheet { transform: none; visibility: visible; }
     <div class="large"><h1>Shelf</h1><button class="round" data-pick="any" aria-label="Send files to the shelf"><svg class="i"><use href="#i-upload"/></svg></button></div>
     <label class="search"><svg class="i sm"><use href="#i-search"/></svg><input id="qFiles" type="search" placeholder="Search" autocomplete="off" aria-label="Search the shelf"><button id="xFiles" aria-label="Clear search" hidden><svg class="i sm"><use href="#i-x"/></svg></button></label>
     <div class="group" id="fileList"></div>
-    <div class="foot">Tap to download. Files you send are saved in Downloads\Perch on your PC and appear on the shelf.</div>
+    <div class="foot">Tap to download. Files you send are saved in Downloads\Piko on your PC and appear on the shelf.</div>
   </section>
 
   <!-- History -->
@@ -336,13 +336,13 @@ body.sheet-on .sheet { transform: none; visibility: visible; }
     <div class="group">
       <button class="row" id="copyShortcut"><span class="tile" style="background:var(--orange)"><svg class="i"><use href="#i-bolt"/></svg></span><div class="meta"><div class="name">Copy address and key</div><div class="sub">For the share sheet, Back Tap or the Action Button</div></div><span class="side"><svg class="i sm"><use href="#i-copy"/></svg></span></button>
     </div>
-    <div class="foot">In each Shortcut, <b>Get Contents of URL</b> sends a header named X-Key with the key. Perch's README has four ready-made recipes.</div>
+    <div class="foot">In each Shortcut, <b>Get Contents of URL</b> sends a header named X-Key with the key. Piko's README has four ready-made recipes.</div>
   </div>
 
   <div id="androidMore">
-    <div class="caps"><span>Perch for Android</span></div>
+    <div class="caps"><span>Piko for Android</span></div>
     <div class="group">
-      <a class="row" id="getApp" href="https://github.com/raphael0002/Piko/releases/latest/download/perch-companion.apk" target="_blank" rel="noopener"><span class="tile" style="background:var(--green)"><svg class="i"><use href="#i-phone"/></svg></span><div class="meta"><div class="name">Get the app</div><div class="sub">Notifications in the notch, screenshots, Send to PC</div></div><span class="side"><svg class="i sm"><use href="#i-down"/></svg></span></a>
+      <a class="row" id="getApp" href="https://github.com/raphael0002/Piko/releases/latest/download/piko-companion.apk" target="_blank" rel="noopener"><span class="tile" style="background:var(--green)"><svg class="i"><use href="#i-phone"/></svg></span><div class="meta"><div class="name">Get the app</div><div class="sub">Notifications in the notch, screenshots, Send to PC</div></div><span class="side"><svg class="i sm"><use href="#i-down"/></svg></span></a>
     </div>
     <div class="foot">The app also keeps the clipboard in sync in the background, which a web page can't do.</div>
   </div>
@@ -373,13 +373,13 @@ body.sheet-on .sheet { transform: none; visibility: visible; }
 
   // The pairing key arrives in the URL fragment (never sent to the server in a URL), then lives in this phone's storage.
   let key = location.hash.slice(1);
-  if (key) store.set("perch-key", key); else key = store.get("perch-key", "");
+  if (key) store.set("piko-key", key); else key = store.get("piko-key", "");
   if (location.hash) history.replaceState(null, "", "/");
   const H = { "X-Key": key };
 
   let gen = 0, state = { shelf: [], clips: [], pc: "" }, conn = "none", tab = "home";
-  let haptics = store.get("perch-haptics", true), keep = store.get("perch-keep", true);
-  let hist = keep ? store.get("perch-history", []) : [], hFilter = 0, newClip = false, seenFiles = null;
+  let haptics = store.get("piko-haptics", true), keep = store.get("piko-keep", true);
+  let hist = keep ? store.get("piko-history", []) : [], hFilter = 0, newClip = false, seenFiles = null;
   const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const size = n => n < 1024 ? n + " B" : n < 1048576 ? Math.round(n / 1024) + " KB" : n < 1073741824 ? (n / 1048576).toFixed(1) + " MB" : (n / 1073741824).toFixed(2) + " GB";
   const ago = ms => { const s = (Date.now() - ms) / 1000; if (s < 45) return "Just now"; if (s < 3600) return Math.round(s / 60) + " min ago";
@@ -405,7 +405,7 @@ body.sheet-on .sheet { transform: none; visibility: visible; }
   function log(d, k, v, n) {
     if (!keep || !v) return;
     if (hist[0] && hist[0].d === d && hist[0].k === k && hist[0].v === v && Date.now() - hist[0].t < 5000) return;
-    hist.unshift({ d, k, v, n: n || 0, t: Date.now() }); hist = hist.slice(0, 300); store.set("perch-history", hist); renderHist(); renderRecent();
+    hist.unshift({ d, k, v, n: n || 0, t: Date.now() }); hist = hist.slice(0, 300); store.set("piko-history", hist); renderHist(); renderRecent();
   }
 
   // Copy that also works on plain http (navigator.clipboard needs https).
@@ -529,7 +529,7 @@ body.sheet-on .sheet { transform: none; visibility: visible; }
     $("topTitle").textContent = $("v-" + t).dataset.title;
     if (t === "clipboard") $("dClips").classList.remove("on");
     if (t === "shelf") $("dFiles").classList.remove("on");
-    try { sessionStorage.setItem("perch-tab", t); } catch (e) {}
+    try { sessionStorage.setItem("piko-tab", t); } catch (e) {}
     window.scrollTo(0, 0); onScroll();
   }
   document.querySelectorAll(".tabbar button").forEach(b => b.onclick = () => { if (tab !== b.dataset.tab) buzz(5); go(b.dataset.tab); });
@@ -559,7 +559,7 @@ body.sheet-on .sheet { transform: none; visibility: visible; }
     hFilter = +b.dataset.f; document.querySelector(".seg .pill").style.transform = `translateX(${hFilter * 100}%)`;
     document.querySelectorAll(".seg button").forEach(x => x.setAttribute("aria-selected", x === b)); renderHist();
   });
-  $("clearHist").onclick = () => { if (confirm("Clear the history on this phone?")) { hist = []; store.set("perch-history", hist); renderHist(); renderRecent(); } };
+  $("clearHist").onclick = () => { if (confirm("Clear the history on this phone?")) { hist = []; store.set("piko-history", hist); renderHist(); renderRecent(); } };
 
   // ---------------- picture viewer ----------------
   let viewing = null;
@@ -629,8 +629,8 @@ body.sheet-on .sheet { transform: none; visibility: visible; }
 
   // ---------------- settings ----------------
   const sw = (id, on, set) => { $(id).setAttribute("aria-checked", on); $(id).onclick = () => { on = !on; $(id).setAttribute("aria-checked", on); set(on); buzz(6); }; };
-  sw("swHap", haptics, v => { haptics = v; store.set("perch-haptics", v); });
-  sw("swHist", keep, v => { keep = v; store.set("perch-keep", v); if (!v) { hist = []; store.set("perch-history", []); } renderHist(); renderRecent(); });
+  sw("swHap", haptics, v => { haptics = v; store.set("piko-haptics", v); });
+  sw("swHist", keep, v => { keep = v; store.set("piko-keep", v); if (!v) { hist = []; store.set("piko-history", []); } renderHist(); renderRecent(); });
   $("a2hs").innerHTML = ios ? "<li>Tap <b>Share</b> in Safari's toolbar.</li><li>Choose <b>Add to Home Screen</b>, then <b>Add</b>.</li>"
     : android ? "<li>Tap <b>⋮</b> in Chrome's toolbar.</li><li>Choose <b>Add to Home screen</b>, then <b>Add</b>.</li>"
     : "<li>Open your browser's menu.</li><li>Choose <b>Add to Home Screen</b> or <b>Install</b>.</li>";
@@ -638,12 +638,12 @@ body.sheet-on .sheet { transform: none; visibility: visible; }
   $("copyShortcut").onclick = () => copy(`Address: ${location.origin}\nKey: ${key}`).then(() => toast("Address and key copied"), () => toast("Couldn't copy"));
   $("forget").onclick = () => {
     if (!confirm("Forget " + pcName() + "? You'll need to scan its QR code again.")) return;
-    try { localStorage.removeItem("perch-key"); } catch (e) {}
+    try { localStorage.removeItem("piko-key"); } catch (e) {}
     location.replace("/");
   };
 
   // ---------------- start ----------------
-  try { const t = sessionStorage.getItem("perch-tab"); if (tabs.includes(t)) tab = t; } catch (e) {}
+  try { const t = sessionStorage.getItem("piko-tab"); if (tabs.includes(t)) tab = t; } catch (e) {}
   go(tab);
   if (key) conn = "off";
   render();

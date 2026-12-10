@@ -38,7 +38,7 @@ CLAUDE.md
 
 # Brand working files. Only the logo kit is published.
 /brand/*
-!/brand/perch-logo/
+!/brand/piko-logo/
 /brand/*.zip
 
 # Serena agent workspace

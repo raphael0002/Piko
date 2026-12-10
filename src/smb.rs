@@ -1,28 +1,28 @@
 //! iPhone (and any SMB client) file sharing with no app: a Windows network share the
 //! iPhone's Files app connects to (Browse → ⋯ → Connect to Server → smb://this-PC).
 //!
-//! `%USERPROFILE%\Perch Share` holds Inbox (iPhone → PC; new files land on the shelf) and
+//! `%USERPROFILE%\Piko Share` holds Inbox (iPhone → PC; new files land on the shelf) and
 //! Outbox (PC → iPhone). Setup needs administrator rights once (one UAC prompt):
-//! - a local account `PerchShare` with a random password, in no group (so it can't sign in
+//! - a local account `PikoShare` with a random password, in no group (so it can't sign in
 //!   at the console, only reach this share), hidden from the sign-in screen;
-//! - the share `Perch` for that account only, with SMB encryption required;
+//! - the share `Piko` for that account only, with SMB encryption required;
 //! - Windows' File and Printer Sharing firewall rules on Private networks only.
 //!
 //! Remove undoes the account, the share and the sign-in-screen entry (files stay).
 
 use std::path::PathBuf;
 
-pub const USER: &str = "PerchShare";
-pub const SHARE: &str = "Perch";
+pub const USER: &str = "PikoShare";
+pub const SHARE: &str = "Piko";
 
 #[cfg(not(test))]
 pub fn root() -> PathBuf {
-    PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join("Perch Share")
+    PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join("Piko Share")
 }
 
 #[cfg(test)]
 pub fn root() -> PathBuf {
-    std::env::temp_dir().join("perch-smb-test")
+    std::env::temp_dir().join("piko-smb-test")
 }
 
 pub fn inbox() -> PathBuf {
@@ -48,21 +48,33 @@ fn lit(s: &str) -> String {
 
 /// Removes the share and account from before the app was renamed (same feature, old names).
 fn legacy_cleanup() -> String {
-    let user = format!("{}Share", crate::LEGACY_NAME);
-    format!(
+    crate::LEGACY_NAMES
+        .iter()
+        .map(|name| {
+            let user = format!("{name}Share");
+            format!(
         r#"if (Get-SmbShare -Name {share} -ErrorAction SilentlyContinue) {{ Remove-SmbShare -Name {share} -Force }}
 if (Get-LocalUser -Name {user} -ErrorAction SilentlyContinue) {{ Remove-LocalUser -Name {user} }}
 Remove-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList' -Name {user} -ErrorAction SilentlyContinue"#,
-        share = lit(crate::LEGACY_NAME),
-        user = lit(&user),
-    )
+                share = lit(name),
+                user = lit(&user),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The share folder from before a rename (`Perch Share`, `Islet Share`), if one is still there.
+fn legacy_dir() -> Option<PathBuf> {
+    let r = root();
+    crate::LEGACY_NAMES.iter().map(|n| r.with_file_name(format!("{n} Share"))).find(|p| p.is_dir())
 }
 
 /// Set up under the old name and not yet moved: the iPhone would be told a name that doesn't
 /// exist, so the setup must run once more (it moves the old folder and removes the old share).
 pub fn legacy_setup() -> bool {
     let r = root();
-    !r.exists() && r.with_file_name(format!("{} Share", crate::LEGACY_NAME)).is_dir()
+    !r.exists() && legacy_dir().is_some()
 }
 
 fn setup_script(password: &str, root: &str) -> String {
@@ -71,13 +83,15 @@ fn setup_script(password: &str, root: &str) -> String {
 {legacy}
 $root = {root}
 # Files from before the rename move with the folder (same Inbox and Outbox).
-$old = Join-Path (Split-Path $root) {legacy_dir}
-if ((Test-Path $old) -and -not (Test-Path $root)) {{ Rename-Item -Path $old -NewName (Split-Path $root -Leaf) }}
+foreach ($name in @({legacy_dirs})) {{
+  $old = Join-Path (Split-Path $root) $name
+  if ((Test-Path $old) -and -not (Test-Path $root)) {{ Rename-Item -Path $old -NewName (Split-Path $root -Leaf) }}
+}}
 $pw = ConvertTo-SecureString {pw} -AsPlainText -Force
 if (Get-LocalUser -Name {user} -ErrorAction SilentlyContinue) {{
   Set-LocalUser -Name {user} -Password $pw -PasswordNeverExpires $true
 }} else {{
-  New-LocalUser -Name {user} -Password $pw -PasswordNeverExpires -UserMayNotChangePassword -AccountNeverExpires -Description 'Perch: iPhone file sharing (network only)' | Out-Null
+  New-LocalUser -Name {user} -Password $pw -PasswordNeverExpires -UserMayNotChangePassword -AccountNeverExpires -Description 'Piko: iPhone file sharing (network only)' | Out-Null
 }}
 $k = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList'
 New-Item -Path $k -Force | Out-Null
@@ -85,13 +99,13 @@ New-ItemProperty -Path $k -Name {user} -Value 0 -PropertyType DWord -Force | Out
 New-Item -ItemType Directory -Force -Path (Join-Path $root 'Inbox'), (Join-Path $root 'Outbox') | Out-Null
 icacls $root /grant "$env:COMPUTERNAME\{plain_user}:(OI)(CI)M" | Out-Null
 if (Get-SmbShare -Name {share} -ErrorAction SilentlyContinue) {{ Remove-SmbShare -Name {share} -Force }}
-New-SmbShare -Name {share} -Path $root -FullAccess "$env:COMPUTERNAME\{plain_user}" -EncryptData $true -Description 'Perch: iPhone inbox and outbox' | Out-Null
+New-SmbShare -Name {share} -Path $root -FullAccess "$env:COMPUTERNAME\{plain_user}" -EncryptData $true -Description 'Piko: iPhone inbox and outbox' | Out-Null
 Set-Service -Name LanmanServer -StartupType Automatic
 Start-Service -Name LanmanServer
 Get-NetFirewallRule -Group '@FirewallAPI.dll,-28502' | Where-Object {{ $_.Profile -match 'Private' -and $_.Profile -notmatch 'Public' }} | Enable-NetFirewallRule
 "#,
         legacy = legacy_cleanup(),
-        legacy_dir = lit(&format!("{} Share", crate::LEGACY_NAME)),
+        legacy_dirs = crate::LEGACY_NAMES.iter().map(|n| lit(&format!("{n} Share"))).collect::<Vec<_>>().join(", "),
         pw = lit(password),
         user = lit(USER),
         plain_user = USER,
@@ -207,15 +221,19 @@ mod tests {
 
     #[test]
     fn scripts_quote_safely() {
-        let s = setup_script("ab'c", r"C:\Users\O'Brien\Perch Share");
+        let s = setup_script("ab'c", r"C:\Users\O'Brien\Piko Share");
         assert!(s.contains("ConvertTo-SecureString 'ab''c'"));
-        assert!(s.contains(r"$root = 'C:\Users\O''Brien\Perch Share'"));
+        assert!(s.contains(r"$root = 'C:\Users\O''Brien\Piko Share'"));
         assert!(s.contains("-EncryptData $true"));
         assert!(s.contains("$_.Profile -match 'Private'"));
-        assert!(remove_script("x").contains("Remove-LocalUser -Name 'PerchShare'"));
+        assert!(remove_script("x").contains("Remove-LocalUser -Name 'PikoShare'"));
         for s in [setup_script("p", "x"), remove_script("x")] {
-            assert!(s.contains("Remove-SmbShare -Name 'Islet'") && s.contains("Remove-LocalUser -Name 'IsletShare'"), "the share from before the rename goes too");
+            for old in crate::LEGACY_NAMES {
+                assert!(s.contains(&format!("Remove-SmbShare -Name '{old}'")) && s.contains(&format!("Remove-LocalUser -Name '{old}Share'")), "{old}'s share goes too");
+            }
         }
+        // Files from before a rename move with their folder, newest name first.
+        assert!(setup_script("p", "x").contains("foreach ($name in @('Perch Share', 'Islet Share'))"));
     }
 
     /// PowerShell's own parser accepts both scripts (nothing runs: parse only).
@@ -225,8 +243,8 @@ mod tests {
     #[test]
     #[ignore]
     fn scripts_parse_in_powershell() {
-        for (name, script) in [("setup", setup_script("p'w", r"C:\Users\x\Perch Share")), ("remove", remove_script(r"C:\Users\x\Perch Share"))] {
-            let f = std::env::temp_dir().join(format!("perch-smb-{name}.ps1"));
+        for (name, script) in [("setup", setup_script("p'w", r"C:\Users\x\Piko Share")), ("remove", remove_script(r"C:\Users\x\Piko Share"))] {
+            let f = std::env::temp_dir().join(format!("piko-smb-{name}.ps1"));
             std::fs::write(&f, script).unwrap();
             let check = format!("$e=$null; [void][System.Management.Automation.Language.Parser]::ParseFile('{}', [ref]$null, [ref]$e); $e.Count", f.display());
             let out = std::process::Command::new("powershell").args(["-NoProfile", "-Command", &check]).output().unwrap();
@@ -254,7 +272,7 @@ mod tests {
 
     #[test]
     fn outbox_links_or_copies() {
-        let src = std::env::temp_dir().join("perch-smb-src.txt");
+        let src = std::env::temp_dir().join("piko-smb-src.txt");
         std::fs::write(&src, b"to the iphone").unwrap();
         let d = to_outbox(&src.to_string_lossy()).unwrap();
         assert_eq!(std::fs::read(&d).unwrap(), b"to the iphone");

@@ -4,7 +4,7 @@
 //! the keyboard language and search; whatever doesn't fit beside the notch is left out, least
 //! important first.
 //!
-//! Event-driven: what it shows comes from what Perch already watches (volume, network, battery,
+//! Event-driven: what it shows comes from what Piko already watches (volume, network, battery,
 //! the keyboard layout) and a foreground hook; one timer ticks on the minute for the clock.
 //! Nothing polls.
 //!
@@ -105,7 +105,7 @@ type Job = (HWND, Option<Item>, POINT);
 
 pub struct Bars {
     wins: Vec<Bar>,
-    /// The app in front: its window and name (Perch's own windows and the shell's don't count).
+    /// The app in front: its window and name (Piko's own windows and the shell's don't count).
     front: (isize, String),
     fg_hook: Option<HWINEVENTHOOK>,
     move_hook: Option<(Vec<HWINEVENTHOOK>, u32)>,
@@ -152,7 +152,7 @@ struct Bar {
     last: Instant,
 }
 
-/// Bars registered as app bars, for the panic hook (their strips must not outlive Perch).
+/// Bars registered as app bars, for the panic hook (their strips must not outlive Piko).
 static APPBARS: Mutex<Vec<isize>> = Mutex::new(Vec::new());
 /// Where the foreground hooks post to (the first bar).
 static TARGET: AtomicIsize = AtomicIsize::new(0);
@@ -274,7 +274,7 @@ fn drop_bar(b: Bar) {
 fn create(mon: HMONITOR) -> Option<Bar> {
     unsafe {
         let inst = GetModuleHandleW(None).ok()?;
-        let class = w!("PerchMenuBar");
+        let class = w!("PikoMenuBar");
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(wndproc),
@@ -448,7 +448,7 @@ unsafe extern "system" fn on_event(_: HWINEVENTHOOK, event: u32, h: HWND, obj: i
         return;
     }
     // A minimize starts before the window is minimized, and what comes forward after it may be
-    // Perch's own (the close fade's copy) or nothing, which say nothing: looked at again after.
+    // Piko's own (the close fade's copy) or nothing, which say nothing: looked at again after.
     if matches!(event, EVENT_SYSTEM_MINIMIZESTART | EVENT_OBJECT_HIDE | EVENT_OBJECT_DESTROY) {
         unsafe { SetTimer(Some(HWND(t as *mut _)), T_FRONT, FRONT_SETTLE_MS, None) };
     }
@@ -460,7 +460,7 @@ unsafe extern "system" fn on_event(_: HWINEVENTHOOK, event: u32, h: HWND, obj: i
 }
 
 /// The app in front, the displays it fills, and the hook on its moves (only its thread's events:
-/// a global location hook would wake Perch on every pointer move).
+/// a global location hook would wake Piko on every pointer move).
 fn front_changed(a: &mut App) {
     FRONT_POSTED.store(false, Ordering::Relaxed);
     let fg = unsafe { GetForegroundWindow() };
@@ -469,7 +469,7 @@ fn front_changed(a: &mut App) {
     let Some(bars) = a.menubar.as_mut() else { return };
     let mut pid = 0u32;
     let tid = unsafe { GetWindowThreadProcessId(fg, Some(&mut pid)) };
-    // Perch's own window in front (the close fade's copy) or none: the last app's hook stays.
+    // Piko's own window in front (the close fade's copy) or none: the last app's hook stays.
     if tid != 0 && pid != std::process::id() && bars.move_hook.as_ref().is_none_or(|m| m.1 != tid) {
         for h in bars.move_hook.take().map(|m| m.0).unwrap_or_default() {
             unsafe {
@@ -484,7 +484,7 @@ fn front_changed(a: &mut App) {
     }
     if tid != 0 && pid != std::process::id() {
         WATCH.store(fg.0 as isize, Ordering::Relaxed);
-    } else if let Some(t) = bars.wins.first().filter(|_| fg.is_invalid() || class_of(fg) == "PerchGenie") {
+    } else if let Some(t) = bars.wins.first().filter(|_| fg.is_invalid() || class_of(fg) == "PikoGenie") {
         // Nothing in front, or the close fade's copy (about to go): once more after.
         unsafe { SetTimer(Some(t.hwnd), T_FRONT, FRONT_SETTLE_MS, None) };
     }
@@ -506,7 +506,7 @@ fn front_changed(a: &mut App) {
 }
 
 /// What covers each display (the app in front where it is; elsewhere, and when the desktop,
-/// Start or Perch is in front, the topmost app window there) and whether an app is full screen,
+/// Start or Piko is in front, the topmost app window there) and whether an app is full screen,
 /// and each bar shown or hidden to match. Cheap: also run every second, so a missed event never
 /// leaves a bar hidden (or up) for good.
 fn recheck(a: &mut App) {
@@ -557,7 +557,7 @@ fn covers(w: HWND) -> bool {
 }
 
 /// What the menu bar calls the app that owns `h`: its Start menu name, else its program's.
-/// `None` for windows that aren't an app's (the desktop, the taskbar, Perch's own).
+/// `None` for windows that aren't an app's (the desktop, the taskbar, Piko's own).
 fn app_name(h: HWND, names: &[crate::launcher::AppEntry]) -> Option<String> {
     if h.is_invalid() {
         return None;
@@ -1319,16 +1319,16 @@ const M_NETWORK_SETTINGS: u32 = 61;
 const M_SWITCH_INPUT: u32 = 70;
 const M_LANGUAGE_SETTINGS: u32 = 71;
 const M_QUICK_SETTINGS: u32 = 81;
-const M_PERCH_SEARCH: u32 = 85;
+const M_PIKO_SEARCH: u32 = 85;
 const M_WINDOWS_SEARCH: u32 = 86;
 const M_NOTCH: u32 = 90;
 /// + 0..=2: the three hiding modes.
 const M_HIDE: u32 = 91;
 const M_EVERY_DISPLAY: u32 = 94;
 const M_BAR_SETTINGS: u32 = 95;
-const M_PERCH_SETTINGS: u32 = 96;
+const M_PIKO_SETTINGS: u32 = 96;
 const M_BAR_OFF: u32 = 97;
-const M_PERCH_NOTIFICATIONS: u32 = 36;
+const M_PIKO_NOTIFICATIONS: u32 = 36;
 const M_TRAY_SETTINGS: u32 = 98;
 const M_MIC_SETTINGS: u32 = 100;
 const M_CAM_SETTINGS: u32 = 101;
@@ -1378,7 +1378,7 @@ fn menu_for(c: &Ctx) -> Vec<crate::menu::Entry> {
         Some(Item::Clock) => vec![
             Entry::header(clock_text(2), "", None),
             Entry::item(M_CALENDAR, "Calendar").icon(ic::CALENDAR),
-            Entry::item(M_PERCH_NOTIFICATIONS, "Notifications").icon(ic::BELL),
+            Entry::item(M_PIKO_NOTIFICATIONS, "Notifications").icon(ic::BELL),
             Entry::item(M_NOTIFICATIONS, "Windows notification center	Win+N"),
             Entry::Sep,
             Entry::check(M_CLOCK_STYLE, "Show the time", c.cfg.clock == 0),
@@ -1439,7 +1439,7 @@ fn menu_for(c: &Ctx) -> Vec<crate::menu::Entry> {
             v
         }
         Some(Item::Search) => vec![
-            Entry::item(M_PERCH_SEARCH, "Search apps").icon(ic::SEARCH).enabled(c.notch),
+            Entry::item(M_PIKO_SEARCH, "Search apps").icon(ic::SEARCH).enabled(c.notch),
             Entry::item(M_WINDOWS_SEARCH, "Windows Search\tWin+S"),
         ],
         _ => {
@@ -1456,7 +1456,7 @@ fn menu_for(c: &Ctx) -> Vec<crate::menu::Entry> {
                 Entry::check(M_NOTCH, "Show the notch", c.notch),
                 Entry::Sep,
                 Entry::item(M_BAR_SETTINGS, "Menu bar settings…").icon(ic::SETTINGS),
-                Entry::item(M_PERCH_SETTINGS, format!("{} Settings…", crate::APP_NAME)),
+                Entry::item(M_PIKO_SETTINGS, format!("{} Settings…", crate::APP_NAME)),
                 Entry::Sep,
                 Entry::item(M_BAR_OFF, "Turn off the menu bar"),
             ]);
@@ -1644,7 +1644,7 @@ fn perform(c: &Ctx, id: u32) {
             }
         }
         M_NOTIFICATIONS => win_chord(Some(VK_N)),
-        M_PERCH_NOTIFICATIONS => {
+        M_PIKO_NOTIFICATIONS => {
             if crate::with_app_pub(|a| open_panel(a, c.hwnd, Item::Notes)) != Some(true) {
                 win_chord(Some(VK_N));
             }
@@ -1675,7 +1675,7 @@ fn perform(c: &Ctx, id: u32) {
         M_SWITCH_INPUT => win_chord(Some(VK_SPACE)),
         M_LANGUAGE_SETTINGS => open_path("ms-settings:regionlanguage"),
         M_QUICK_SETTINGS => win_chord(Some(VK_A)),
-        M_PERCH_SEARCH => {
+        M_PIKO_SEARCH => {
             crate::with_app_pub(|a| a.open_from_bar(2));
         }
         M_WINDOWS_SEARCH => win_chord(Some(VK_S)),
@@ -1685,7 +1685,7 @@ fn perform(c: &Ctx, id: u32) {
         n @ M_HIDE..=93 => set_cfg(|m| m.hide = (n - M_HIDE) as u8),
         M_EVERY_DISPLAY => set_cfg(|m| m.displays = if m.displays == 1 { 0 } else { 1 }),
         M_BAR_SETTINGS => crate::settings::open_at(crate::settings::SEC_MENUBAR),
-        M_PERCH_SETTINGS => crate::settings::open(),
+        M_PIKO_SETTINGS => crate::settings::open(),
         M_BAR_OFF => set_cfg(|m| m.on = false),
         _ => {}
     }
@@ -1800,8 +1800,8 @@ mod tests {
 
     /// A bar on the main display, drawn with everything on it and the notch's gap, without
     /// reserving any space (the "Always" hiding mode): the items land where `arrange` says and
-    /// nothing is left behind. Needs a desktop. `PERCH_MB_HOLD` (ms) keeps it up for a look,
-    /// `PERCH_MB_THEME` picks the theme (dark).
+    /// nothing is left behind. Needs a desktop. `PIKO_MB_HOLD` (ms) keeps it up for a look,
+    /// `PIKO_MB_THEME` picks the theme (dark).
     #[test]
     fn a_program_is_named_by_its_own_description() {
         assert_eq!(crate::sys::file_description(r"C:\Windows\explorer.exe").as_deref(), Some("Windows Explorer"));
@@ -1820,11 +1820,11 @@ mod tests {
         assert_eq!((artist.as_str(), short_title(&title).as_str()), ("Yabesh Thapa", "Laijau Hai Timro Ghar"));
     }
 
-    /// The music item as the bar draws it, saved as `bar-music.png` in `PERCH_SHOTS`.
+    /// The music item as the bar draws it, saved as `bar-music.png` in `PIKO_SHOTS`.
     #[test]
     #[ignore = "shows a bar for a moment"]
     fn native_bar_music_item_shot() {
-        let Some(dir) = std::env::var_os("PERCH_SHOTS") else { return };
+        let Some(dir) = std::env::var_os("PIKO_SHOTS") else { return };
         let mon = crate::sys::monitors()[0];
         let mut b = create(mon).expect("a bar");
         let look = crate::dock::theme::surface(&crate::dock::theme::GLASS, true, true, false, false);
@@ -1867,7 +1867,7 @@ mod tests {
     fn native_a_bar_draws_its_items_around_the_notch() {
         let mon = crate::sys::monitors()[0];
         let mut b = create(mon).expect("a bar");
-        let theme = std::env::var("PERCH_MB_THEME").unwrap_or_else(|_| "Glass".into());
+        let theme = std::env::var("PIKO_MB_THEME").unwrap_or_else(|_| "Glass".into());
         let look = crate::dock::theme::surface(&crate::dock::theme::resolve(&theme), true, true, false, false);
         let cfg = MenuBarCfg { on: true, hide: 2, ..Default::default() };
         place(&mut b, &cfg, mon);
@@ -1893,7 +1893,7 @@ mod tests {
     }
 
     fn hold_and_drop(b: Bar) {
-        let hold = std::env::var("PERCH_MB_HOLD").ok().and_then(|v| v.parse().ok()).unwrap_or(150u64);
+        let hold = std::env::var("PIKO_MB_HOLD").ok().and_then(|v| v.parse().ok()).unwrap_or(150u64);
         let end = Instant::now() + std::time::Duration::from_millis(hold);
         let mut msg = MSG::default();
         while Instant::now() < end {
