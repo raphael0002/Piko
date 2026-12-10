@@ -496,7 +496,8 @@ mod tests {
     /// Notch → Share → LocalSend → Settings: the button's deferred job opens Settings on Phone &
     /// sharing, and its first frame draws that page's controls (not a blank window).
     #[test]
-    fn the_notch_opens_settings_on_the_page_it_names() {
+    #[ignore = "needs an interactive desktop and a GPU device (not on CI)"]
+    fn native_the_notch_opens_settings_on_the_page_it_names() {
         unsafe {
             let _ = OleInitialize(None);
         }

@@ -368,7 +368,8 @@ mod tests {
     }
 
     #[test]
-    fn lists_are_readable() {
+    #[ignore = "reads the Bluetooth and Wi-Fi radios; hangs on machines without them (CI)"]
+    fn native_lists_are_readable() {
         crate::sys::com_mta();
         match super::bt_devices(false) {
             Ok(bt) => assert!(bt.iter().all(|b| b.paired && !b.name.is_empty())),
