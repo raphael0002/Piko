@@ -1,15 +1,15 @@
 <div align="center">
 
-<img src=".github/assets/hero.svg" alt="Piko: the notch open on the song playing, a timer beside it, the menu bar across the top and the dock at the bottom" width="100%">
+<a href="https://github.com/raphael0002/Piko/releases/latest"><img src=".github/assets/banner.png" alt="Piko: the notch, dock and menu bar Windows never had. Native Rust, 3.8 MB, no telemetry, Windows 10 and 11." width="100%"></a>
 
 <br>
 
-<img src="brand/piko-logo/02-app-icon/svg/piko-app-icon-gradient.svg" width="88" alt="Piko app icon">
+[Download](https://github.com/raphael0002/Piko/releases/latest/download/piko.exe) &nbsp;|&nbsp; [Android companion](https://github.com/raphael0002/Piko/releases/latest/download/piko-companion.apk) &nbsp;|&nbsp; [Features](#features) &nbsp;|&nbsp; [Install](#install) &nbsp;|&nbsp; [Privacy](#privacy--security) &nbsp;|&nbsp; [Build from source](#build-from-source)
 
-# Piko
+<br>
 
-**A Dynamic Island, dock and menu bar for Windows.**<br>
-Native Rust, drawn with Direct2D on the Windows visual layer. One small exe. No webview, no Electron, no telemetry.
+**A Dynamic Island, a dock and a menu bar for Windows, in one 3.8 MB exe.**<br>
+Native Rust drawn with Direct2D on the Windows visual layer. No webview, no Electron, no account, no telemetry.
 
 [![Latest release](https://img.shields.io/github/v/release/raphael0002/Piko?style=flat-square&color=4F6BFF&label=release)](https://github.com/raphael0002/Piko/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/raphael0002/Piko/total?style=flat-square&color=4F6BFF)](https://github.com/raphael0002/Piko/releases)
@@ -20,13 +20,60 @@ Native Rust, drawn with Direct2D on the Windows visual layer. One small exe. No 
 
 <br>
 
-[<img src="https://img.shields.io/badge/Download_for_Windows-piko.exe-4F6BFF?style=for-the-badge&logo=windows11&logoColor=white" alt="Download for Windows" height="40">](https://github.com/raphael0002/Piko/releases/latest/download/piko.exe)
-&nbsp;
-[<img src="https://img.shields.io/badge/Android_companion-.apk-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Download the Android companion" height="40">](https://github.com/raphael0002/Piko/releases/latest/download/piko-companion.apk)
+<img src=".github/assets/demo.webp" alt="A screen recording of Piko: the menu bar across the top and the dock at the bottom while the notch opens on the song playing, every module, the calendar and tasks; then the clock calendar and Control Center open from the menu bar, and the light theme" width="100%">
+
+<sub>The notch, the menu bar and the dock, exactly as Piko runs.</sub>
 
 </div>
 
----
+## What is Piko?
+
+**Piko** puts three quiet surfaces on your desktop and keeps them out of the way until they matter:
+
+- **The notch** sits at the top of the screen like a Dynamic Island. It shows what is happening now (the song, the next call, a timer, a file arriving from your phone) and opens into 22 modules when you hover it.
+- **The dock** replaces the taskbar with a magnifying shelf of apps, live window previews and a downloads stack, and hands the taskbar back when you turn it off.
+- **The menu bar** runs across the top with the app in front, your tray apps, Control Center and a clock that opens today's calendar.
+
+One theme styles all three, and everything stays on your PC: sharing runs over your own network, keys are encrypted for your Windows account and updates are signed.
+
+## Try Piko
+
+Download **[piko.exe](https://github.com/raphael0002/Piko/releases/latest/download/piko.exe)**, run it and choose **Install**. No administrator prompt. Or from PowerShell:
+
+```powershell
+irm https://github.com/raphael0002/Piko/releases/latest/download/piko.exe -OutFile "$env:TEMP\piko.exe"; & "$env:TEMP\piko.exe"
+```
+
+<p>
+<a href="https://github.com/raphael0002/Piko/releases/latest/download/piko.exe"><img src="https://img.shields.io/badge/Download_for_Windows-piko.exe-4F6BFF?style=for-the-badge&logo=windows11&logoColor=white" alt="Download for Windows" height="40"></a>
+&nbsp;
+<a href="https://github.com/raphael0002/Piko/releases/latest/download/piko-companion.apk"><img src="https://img.shields.io/badge/Android_companion-.apk-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Download the Android companion" height="40"></a>
+</p>
+
+## How it fits together
+
+Piko listens to what Windows, your apps and your phone already report, and draws it in the notch, the dock and the menu bar. There is nothing to sign in to and no service in between.
+
+<img src=".github/assets/diagram.png" alt="Sources on the top row (media players, calendars, your phone, AI providers and Windows itself) flow into Piko in the middle, which draws the notch, the dock, the menu bar, the shelf and themes on the bottom row" width="100%">
+
+## The modules
+
+<table>
+<tr>
+<td width="50%" valign="top"><img src="site/assets/media/m-music.webp" alt="The notch open on the song playing, with art-tinted controls" width="100%"><br><b>Music and lyrics</b><br><sub>Any player in one place, an art-tinted scrubber and synced lyrics that roll through the closed notch.</sub></td>
+<td width="50%" valign="top"><img src="site/assets/media/m-calendar.webp" alt="The calendar module: a month view beside today's events with Join buttons" width="100%"><br><b>Calendar and meetings</b><br><sub>A month with the day's agenda and Join buttons for Meet, Zoom, Teams and Webex.</sub></td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="site/assets/media/m-share.webp" alt="The share module with Quick Share, LocalSend, Android link and the phone browser" width="100%"><br><b>Your phone</b><br><sub>Quick Share from any Android, the Piko Companion app, LocalSend and iPhone Shortcuts.</sub></td>
+<td width="50%" valign="top"><img src="site/assets/media/m-tasks.webp" alt="The tasks module with three reminders and one done" width="100%"><br><b>Tasks</b><br><sub>Type "Call Sam @ 18:30" or "tea in 20m" and the notch reminds you.</sub></td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="site/assets/media/m-monitor.webp" alt="The system module: CPU, GPU, memory, network, disk and power" width="100%"><br><b>System</b><br><sub>CPU, GPU, memory, network, disk and power, read only while you look.</sub></td>
+<td width="50%" valign="top"><img src="site/assets/media/m-control.webp" alt="The control module: Wi-Fi, Bluetooth, microphone, display and sound" width="100%"><br><b>Control</b><br><sub>Wi-Fi, Bluetooth, the microphone and brightness without opening Settings.</sub></td>
+</tr>
+</table>
+
+<p align="center"><img src="site/assets/media/modules.webp" alt="All 22 modules in the notch: media, calendar, shelf, focus, clipboard, tasks, launcher, control, notifications, share, monitor, downloads, screenshots, meetings, notes, developer, workspaces, AI, gaming, packages, widgets and settings" width="100%"></p>
 
 ## Why Piko
 
@@ -35,13 +82,13 @@ Native Rust, drawn with Direct2D on the Windows visual layer. One small exe. No 
 <td width="33%" valign="top">
 
 ### Light as air
-Piko sleeps in the Windows message queue until something actually changes. No polling loops, no browser engine, no runtime to download. At idle it barely registers in Task Manager.
+Piko sleeps in the Windows message queue until something actually changes. No polling loops, no browser engine, no runtime to download.
 
 </td>
 <td width="33%" valign="top">
 
 ### Feels native
-Springs, not keyframes. Mica and acrylic where Windows offers them, crisp per-monitor DPI, light and dark themes that follow the system, and keyboard control in every menu.
+Springs, not keyframes. Mica and acrylic where Windows offers them, crisp per-monitor DPI, light and dark themes and keyboard control in every menu.
 
 </td>
 <td width="33%" valign="top">
@@ -112,7 +159,10 @@ To see what wakes the UI thread, start Piko with `PIKO_TRACE=1`. It writes a 10-
 </tr>
 </table>
 
+
 ## Features
+
+<p align="center"><img src="site/assets/media/desk-dark.webp" alt="A Windows desktop with Piko: the menu bar across the top, the notch in its middle showing the next meeting, and the dock at the bottom" width="100%"></p>
 
 ### The notch
 
@@ -272,6 +322,10 @@ It needs these repository secrets (Settings → Secrets and variables → Action
 
 > [!IMPORTANT]
 > Keep offline backups of the update key and the keystore. Without the update key, installed copies can't be updated; without the keystore, Android can't update the companion in place.
+
+## Contributing
+
+Bug reports and pull requests are welcome. Before a pull request, run `cargo test --locked` and describe how you checked the change on a real desktop. Please report security problems privately through the repository's Security tab rather than in a public issue.
 
 ## License
 

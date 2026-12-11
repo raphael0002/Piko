@@ -11,9 +11,20 @@
 <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
 <link rel="preload" href="assets/fonts/inter-tight.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="assets/style.css">
+<script>if(!matchMedia("(prefers-reduced-motion: reduce)").matches){document.documentElement.classList.add("js");setTimeout(function(){document.documentElement.classList.add("ready")},2500)}</script>
+<script src="assets/vendor/gsap.min.js" defer></script>
+<script src="assets/vendor/ScrollTrigger.min.js" defer></script>
+<script src="assets/vendor/SplitText.min.js" defer></script>
 <script src="assets/site.js" defer></script>
 </head>
 <body>
+<!-- icons:start -->
+<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden">
+<symbol id="logo" viewBox="0 0 256 256" fill="currentColor"><path d="M96 40H150A32 32 0 0 1 181.63 67.12A20 20 0 0 0 202.48 84.04A28 28 0 1 1 178.58 123.74A34 34 0 0 0 147.72 104H96A32 32 0 0 1 96 40ZM160 216H106A32 32 0 0 1 74.37 188.88A20 20 0 0 0 53.52 171.96A28 28 0 1 1 77.42 132.26A34 34 0 0 0 108.28 152H160A32 32 0 0 1 160 216Z"/></symbol>
+<symbol id="github-logo" viewBox="0 0 256 256" fill="currentColor"><path d="M208.31,75.68A59.78,59.78,0,0,0,202.93,28,8,8,0,0,0,196,24a59.75,59.75,0,0,0-48,24H124A59.75,59.75,0,0,0,76,24a8,8,0,0,0-6.93,4,59.78,59.78,0,0,0-5.38,47.68A58.14,58.14,0,0,0,56,104v8a56.06,56.06,0,0,0,48.44,55.47A39.8,39.8,0,0,0,96,192v8H72a24,24,0,0,1-24-24A40,40,0,0,0,8,136a8,8,0,0,0,0,16,24,24,0,0,1,24,24,40,40,0,0,0,40,40H96v16a8,8,0,0,0,16,0V192a24,24,0,0,1,48,0v40a8,8,0,0,0,16,0V192a39.8,39.8,0,0,0-8.44-24.53A56.06,56.06,0,0,0,216,112v-8A58.14,58.14,0,0,0,208.31,75.68ZM200,112a40,40,0,0,1-40,40H112a40,40,0,0,1-40-40v-8a41.74,41.74,0,0,1,6.9-22.48A8,8,0,0,0,80,73.83a43.81,43.81,0,0,1,.79-33.58,43.88,43.88,0,0,1,32.32,20.06A8,8,0,0,0,119.82,64h32.35a8,8,0,0,0,6.74-3.69,43.87,43.87,0,0,1,32.32-20.06A43.81,43.81,0,0,1,192,73.83a8.09,8.09,0,0,0,1,7.65A41.72,41.72,0,0,1,200,104Z"/></symbol>
+<symbol id="arrow-right" viewBox="0 0 256 256" fill="currentColor"><path d="M221.66,133.66l-72,72a8,8,0,0,1-11.32-11.32L196.69,136H40a8,8,0,0,1,0-16H196.69L138.34,61.66a8,8,0,0,1,11.32-11.32l72,72A8,8,0,0,1,221.66,133.66Z"/></symbol>
+</svg>
+<!-- icons:end -->
 <a class="skip" href="#main">Skip to content</a>
 
 <header class="nav">
@@ -24,8 +35,9 @@
       <a href="index.html#made-for">Made for</a>
       <a href="privacy.html" aria-current="page">Privacy</a>
     </nav>
-    <a class="nav-logo" href="index.html" aria-label="Piko home"><svg><use href="assets/icons.svg#logo"/></svg></a>
+    <a class="nav-logo" href="index.html" aria-label="Piko home"><svg><use href="#logo"/></svg></a>
     <div class="nav-right">
+      <a class="gh" href="https://github.com/raphael0002/Piko" target="_blank" rel="noopener"><svg class="i"><use href="#github-logo"/></svg><span>GitHub</span></a>
       <a href="download.html#android">Android app</a>
       <a href="download.html#faq">Help</a>
       <a class="btn btn-primary btn-sm" href="download.html">Download</a>
@@ -38,6 +50,7 @@
       <a href="download.html#android">Android app</a>
       <a href="download.html#faq">Help</a>
       <a href="privacy.html">Privacy</a>
+      <a href="https://github.com/raphael0002/Piko" target="_blank" rel="noopener">GitHub</a>
     </div>
   </div>
 </header>
@@ -45,13 +58,13 @@
 <main id="main">
 <div class="page-hero">
   <div class="wrap">
-    <h1 class="display reveal">Private by design.</h1>
-    <p class="lede reveal" style="--i:1">No telemetry, no accounts, no cloud. Everything Piko knows stays on your PC.</p>
+    <h1 class="display" data-split>Private by design.</h1>
+    <p class="lede" data-anim="hero">No telemetry, no accounts, no cloud. Everything Piko knows stays on your PC.</p>
   </div>
 </div>
 
 <article class="wrap">
-  <div class="prose reveal">
+  <div class="prose" data-anim="up">
     <p class="upd">Last updated December 11, 2026</p>
 
     <h2>What Piko connects to</h2>
@@ -85,8 +98,8 @@
 
 <div class="cta">
   <div class="wrap">
-    <h2 class="display reveal">Give your desktop a notch.</h2>
-    <div class="btn-row reveal" style="--i:1">
+    <h2 class="display" data-split>Give your desktop a notch.</h2>
+    <div class="btn-row" data-anim="up">
       <a class="btn btn-primary" href="download.html">Download free</a>
       <a class="btn btn-soft" href="download.html#faq">Read the FAQ</a>
     </div>
@@ -98,12 +111,12 @@
   <div class="wrap">
     <div class="foot">
       <div>
-        <a class="brand" href="index.html"><svg><use href="assets/icons.svg#logo"/></svg>Piko</a>
+        <a class="brand" href="index.html"><svg><use href="#logo"/></svg>Piko</a>
         <blockquote class="quote">“Less, but better.”<cite>Dieter Rams</cite></blockquote>
       </div>
       <nav aria-label="Product"><h2>Product</h2><ul>
         <li><a href="index.html#features">The notch</a></li><li><a href="index.html#desktop">Dock &amp; menu bar</a></li><li><a href="index.html#made-for">Made for</a></li><li><a href="download.html">Download</a></li></ul>
-        <a class="explore" href="download.html#faq">Questions<svg><use href="assets/icons.svg#arrow-right"/></svg></a></nav>
+        <a class="explore" href="download.html#faq">Questions<svg class="i"><use href="#arrow-right"/></svg></a></nav>
       <nav aria-label="Download"><h2>Download</h2><ul>
         <li><a href="download.html#windows">Windows</a></li><li><a href="download.html#android">Android companion</a></li><li><a href="download.html#requirements">Requirements</a></li><li><a href="download.html#verify">Verify a download</a></li></ul></nav>
       <nav aria-label="Trust"><h2>Trust</h2><ul>
