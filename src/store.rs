@@ -1,5 +1,5 @@
-//! Persistent state + pure feature logic (focus timer, water, to-do time parsing).
-//! Saved atomically to %APPDATA%\Islet\state.json. A corrupt file is moved aside,
+//! Persistent state + pure feature logic (focus, timers, to-do time parsing, notes).
+//! Saved atomically to %APPDATA%\Piko\state.json. A corrupt file is moved aside,
 //! never silently overwritten.
 
 use std::collections::BTreeMap;
@@ -64,7 +64,7 @@ pub fn mmss(ms: i64) -> String {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Settings {
-    /// Fetch synced lyrics from lrclib.net (the only network call Islet makes).
+    /// Fetch synced lyrics from lrclib.net (the only network call Piko makes).
     pub lyrics: bool,
     /// Show the sung lyric line inside the collapsed notch.
     pub lyrics_compact: bool,
@@ -72,7 +72,7 @@ pub struct Settings {
     pub track_peek: bool,
     /// Show peeks for volume/brightness/battery/etc.
     pub peeks: bool,
-    /// Hide the Windows volume/brightness flyout while Islet shows its own.
+    /// Hide the Windows volume/brightness flyout while Piko shows its own.
     pub hide_native_osd: bool,
     pub clipboard_history: bool,
     /// Expanded island is smoked frosted glass (DWM backdrop blur) instead of solid black.
@@ -100,20 +100,28 @@ pub struct Settings {
     pub show_clock: bool,
     /// A slim notch for screens with thick bezels: idle it's a thin bar, nothing written on it.
     pub minimal: bool,
-    /// Islet's icon in the notification area (left click: Settings, right click: menu).
+    /// The notch is shown at all (off: Piko works without it, the menu bar opens Windows' own panels).
+    pub notch: bool,
+    /// Piko's icon in the notification area (left click: Settings, right click: menu).
     pub tray_icon: bool,
     /// Ctrl+Alt+T copies text from the screen (offline OCR).
     pub ocr: bool,
     /// Ctrl+Alt+Space opens the Ask bar.
     pub ask_hotkey: bool,
-    /// Camera mirror button in the notch header.
-    pub mirror_button: bool,
     /// Nearby sharing with the LocalSend app on phones, and the phones that skip the Accept prompt.
     pub ls_enabled: bool,
     pub ls_trusted: Vec<String>,
     /// Android link (KDE Connect) and the paired phones: [device id, name, certificate SHA-256].
     pub kde_enabled: bool,
     pub kde_paired: Vec<[String; 3]>,
+    /// Quick Share with Android phones (no app), and whether phones can see this PC.
+    pub qs_enabled: bool,
+    pub qs_visible: bool,
+    /// Also visible on networks Windows calls Public (Windows 11 makes new networks Public by default).
+    pub qs_public: bool,
+    /// iPhone folder (SMB share) set up, and its password (DPAPI-encrypted for this Windows account).
+    pub smb_on: bool,
+    pub smb_password: String,
     /// Peek in the notch when a phone's clipboard syncs (off: quiet, like Universal Clipboard).
     pub phone_clip_peek: bool,
     /// New screenshots on this PC go to paired Android phones.
@@ -136,10 +144,35 @@ pub struct Settings {
     pub cal_remind_min: u32,
     /// The island floats a little below the top edge, fully rounded.
     pub floating: bool,
-    /// Page order (indices into `app::ALL_PAGES`) and which ones are shown.
-    pub page_order: Vec<u8>,
-    pub page_show: [bool; 8],
+    /// Modules pinned to the tab bar, in order (ids from `Page::id`). Everything else is under More.
+    pub tabs: Vec<String>,
+    /// Motion profile: 0 snappy, 1 balanced, 2 expressive, 3 reduced.
+    pub motion: u8,
+    /// The app's appearance (dock, menu bar, menus, Settings): 0 follows Windows, 1 light, 2 dark.
+    pub appearance: u8,
+    /// Reduce transparency: solid surfaces instead of glass, everywhere.
+    pub solid: bool,
+    /// Settings window backdrop (0 Mica, 1 Acrylic, 2 Mica Alt).
+    pub settings_backdrop: u8,
+    /// Game mode switches on by itself while a full-screen app runs.
+    pub game_auto: bool,
+    /// Peek when CPU stays above 90 % for half a minute (samples every 5 s in the background).
+    pub cpu_alerts: bool,
+    /// Peek when a download in the Downloads folder finishes.
+    pub download_peek: bool,
+    /// Peek with a preview when a screenshot is saved.
+    pub screenshot_peek: bool,
+    /// Settings migrations already applied (0 = a file from before they existed).
+    #[serde(default)]
+    pub rev: u32,
+    /// Look for a new version once a day (nothing installs without the user).
+    pub auto_update: bool,
+    /// When updates were last looked for (ms since the epoch).
+    pub update_checked: u64,
 }
+
+/// Default tab bar: the everyday modules (the rest live under More).
+pub const DEFAULT_TABS: [&str; 7] = ["media", "calendar", "shelf", "focus", "clipboard", "tasks", "launcher"];
 
 impl Default for Settings {
     fn default() -> Self {
@@ -157,21 +190,28 @@ impl Default for Settings {
             notifications: true,
             hotkey: true,
             hide_fullscreen: true,
-            hover_delay_ms: 0,
+            hover_delay_ms: 90,
             close_delay_ms: 80,
             display: 0,
             share: false,
             share_key: String::new(),
             show_clock: true,
             minimal: false,
+            notch: true,
             tray_icon: true,
             ocr: true,
             ask_hotkey: true,
-            mirror_button: true,
             ls_enabled: false,
             ls_trusted: Vec::new(),
             kde_enabled: false,
             kde_paired: Vec::new(),
+            qs_enabled: !cfg!(test), // tests never advertise on the real network
+            qs_visible: true,
+            // On: Windows makes new home networks Public, so hiding there hides it from most people.
+            // Safe enough: every transfer asks, shows a code, and connections are rate-limited.
+            qs_public: true,
+            smb_on: false,
+            smb_password: String::new(),
             phone_clip_peek: false,
             phone_screens: true,
             ai_key: String::new(),
@@ -185,40 +225,24 @@ impl Default for Settings {
             ics_url: String::new(),
             cal_remind_min: 10,
             floating: false,
-            page_order: (0..8).collect(),
-            page_show: [true; 8],
+            tabs: DEFAULT_TABS.iter().map(|s| s.to_string()).collect(),
+            motion: 1,
+            appearance: 0,
+            solid: false,
+            settings_backdrop: 0,
+            game_auto: true,
+            cpu_alerts: false,
+            download_peek: true,
+            screenshot_peek: true,
+            auto_update: true,
+            update_checked: 0,
+            rev: 2,
         }
     }
 }
 
-#[derive(Serialize, Deserialize, Clone)]
-#[serde(default)]
-pub struct PrayerCfg {
-    pub enabled: bool,
-    pub lat: f64,
-    pub lng: f64,
-    pub place: String,
-    pub method: crate::prayer::Method,
-    pub hanafi: bool,
-    pub remind: bool,
-    /// Remind this many minutes before (0 = at the time).
-    pub before_min: u32,
-    /// Pause playing media when a prayer time arrives.
-    pub pause_media: bool,
-}
-
-impl Default for PrayerCfg {
-    fn default() -> Self {
-        Self { enabled: false, lat: 0.0, lng: 0.0, place: String::new(), method: crate::prayer::Method::Mwl, hanafi: false, remind: true, before_min: 0, pause_media: true }
-    }
-}
-
-impl PrayerCfg {
-    pub fn located(&self) -> bool {
-        self.lat != 0.0 || self.lng != 0.0
-    }
-}
-
+/// The retired kinds (prayer, water, weather) stay in the enum so older state files still load;
+/// `Store::load` swaps them for current ones and they're never offered again.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Widget {
     Week,
@@ -232,20 +256,18 @@ pub enum Widget {
     Weather,
 }
 
-pub const WIDGETS: [Widget; 9] = [Widget::Week, Widget::NextPrayer, Widget::Water, Widget::Focus, Widget::WorldClock, Widget::Battery, Widget::Moon, Widget::Countdown, Widget::Weather];
+pub const WIDGETS: [Widget; 6] = [Widget::Week, Widget::Focus, Widget::WorldClock, Widget::Battery, Widget::Moon, Widget::Countdown];
 
 impl Widget {
     pub fn label(self) -> &'static str {
         match self {
             Widget::Week => "Your week",
-            Widget::NextPrayer => "Next prayer",
-            Widget::Water => "Water",
+            Widget::NextPrayer | Widget::Water | Widget::Weather => "Your week",
             Widget::Focus => "Focus",
             Widget::WorldClock => "World clock",
             Widget::Battery => "Battery",
             Widget::Moon => "Moon",
             Widget::Countdown => "Countdown",
-            Widget::Weather => "Weather",
         }
     }
 }
@@ -359,60 +381,26 @@ pub struct Todo {
     pub notified: bool,
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+/// A quick note (Notes module). The first line is its title.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 #[serde(default)]
-pub struct Water {
-    pub bottle_ml: u32,
-    pub sip_ml: u32,
-    pub goal_ml: u32,
-    pub start_hour: u16,
-    pub end_hour: u16,
-    pub every_min: u32,
-    pub reminders: bool,
-    pub log: BTreeMap<String, u32>,
-    pub last_event: i64,
+pub struct NoteDoc {
+    pub text: String,
+    pub updated: i64,
 }
 
-impl Default for Water {
-    fn default() -> Self {
-        Self { bottle_ml: 500, sip_ml: 250, goal_ml: 2000, start_hour: 9, end_hour: 21, every_min: 60, reminders: true, log: BTreeMap::new(), last_event: 0 }
+impl NoteDoc {
+    pub fn title(&self) -> &str {
+        self.text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("New note")
     }
 }
 
-impl Water {
-    pub fn on(&self, ms: i64) -> u32 {
-        self.log.get(&local_at(ms).key()).copied().unwrap_or(0)
-    }
-
-    pub fn add(&mut self, ml: i32, now: i64) {
-        let key = local_at(now).key();
-        let v = self.log.entry(key).or_insert(0);
-        *v = (*v as i32 + ml).max(0) as u32;
-        self.last_event = now;
-        // keep ~2 months of history
-        while self.log.len() > 62 {
-            let first = self.log.keys().next().cloned();
-            if let Some(k) = first {
-                self.log.remove(&k);
-            }
-        }
-    }
-
-    /// Next instant a reminder may fire (None if reminders off or goal reached today).
-    pub fn next_reminder(&self, now: i64) -> Option<i64> {
-        if !self.reminders || self.on(now) >= self.goal_ml {
-            return None;
-        }
-        // >= now by construction; equal to now means "due" (the scheduler clamps its own minimum).
-        let mut t = self.last_event.max(now - self.every_min as i64 * 60_000) + self.every_min as i64 * 60_000;
-        let l = local_at(t);
-        if l.hour < self.start_hour {
-            t += (self.start_hour as i64 * 3600 - l.sec_of_day()) * 1000;
-        } else if l.hour >= self.end_hour {
-            t += (24 * 3600 - l.sec_of_day() + self.start_hour as i64 * 3600) * 1000;
-        }
-        Some(t)
-    }
+/// A saved set of apps that launch together (Workspaces module): full program paths.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct Workspace {
+    pub name: String,
+    pub apps: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy)]
@@ -430,51 +418,539 @@ impl Default for FocusCfg {
     }
 }
 
+/// What a dock slot holds.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DockKind {
+    /// Apps-folder id (AUMID or known-folder path) or a program's full path.
+    App { app: String },
+    /// Any other file or folder, opened with its default handler.
+    File { path: String },
+    Separator,
+    /// Empty space, in tiles.
+    Spacer { w: f32 },
+    RecycleBin,
+    /// Several apps behind one tile (app ids, like `App`).
+    Group { name: String, apps: Vec<String> },
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct DockItem {
+    /// Stable identity (animations follow the item, not its index).
+    pub id: u32,
+    #[serde(flatten)]
+    pub kind: DockKind,
+    /// User rename; None = the app's own name.
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+/// The dock (`crate::dock`): its items and every option. Sizes are DIPs.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct DockCfg {
+    pub on: bool,
+    pub items: Vec<DockItem>,
+    pub next_id: u32,
+    /// Taskbar pins were imported once (first time the dock is turned on).
+    pub seeded: bool,
+    /// 0 bottom, 1 left, 2 right.
+    pub edge: u8,
+    /// 0 = primary display, then the others in Windows order (like the notch).
+    pub display: u32,
+    /// 0 the display above, 1 follow the active window, 2 every display.
+    pub mode: u8,
+    /// The app-wide theme (Settings ▸ Appearance): built in (`dock::theme::BUILTIN`) or a file in
+    /// `themes\`. Styles the dock, the menu bar and every menu and panel.
+    pub theme: String,
+    /// Distance between the shelf and the screen edge (DIPs, 0–40).
+    pub gap: f32,
+    /// Where the row sits along its edge: 0 start (left / top), 0.5 centre, 1 end.
+    pub along: f32,
+    /// Extra space between icons (DIPs at the chosen size, 0–32; shrinks with the icons).
+    pub spacing: f32,
+    /// Dock size: the shelf's icon cell across the edge (DIPs).
+    pub tile: f32,
+    /// Icon size inside it (DIPs, never above `tile`); 0 = the usual fill of the cell.
+    pub icon: f32,
+    pub magnify: bool,
+    pub max: f32,
+    /// Wave half-width, in tiles.
+    pub wave: f32,
+    /// Magnification style: 0 Smooth, 1 Wave, 2 Hop, 3 Lens (`dock::geom::Style`).
+    pub mag_style: u8,
+    /// Magnify only while a key is held: 0 always, 1 Ctrl, 2 Alt, 3 Shift.
+    pub mag_key: u8,
+    /// Magnify enter / exit speed (× the default springs, 0.5–2).
+    pub mag_speed: f32,
+    /// How far the icon under the pointer rises, in tiles (0–0.2).
+    pub mag_lift: f32,
+    /// Pointer smoothing for jittery trackpads: 0 off, 1 light, 2 medium.
+    pub smoothing: u8,
+    /// Corner radius as a fraction of the shelf's height.
+    pub radius: f32,
+    pub shadow: bool,
+    pub dots: bool,
+    /// Hold the pointer on an open app (or scroll up on it) to see its windows.
+    pub previews: bool,
+    /// Middle-click on an app: 0 opens a new window, 1 closes its windows.
+    pub middle_click: u8,
+    pub labels: bool,
+    /// Unread notifications per app (from the Notifications module).
+    pub badges: bool,
+    pub only_running: bool,
+    pub dim_minimized: bool,
+    pub autohide: bool,
+    /// Hide while the app in front is maximized on the dock's display (point at the edge to
+    /// bring it back), show again when it's restored or minimized. `autohide` overrides it.
+    pub dodge: bool,
+    pub reveal_ms: u32,
+    /// Slide-speed multiplier (0 = instant).
+    pub slide: f32,
+    pub hide_fullscreen: bool,
+    pub bounce_launch: bool,
+    pub bounce_attention: bool,
+    /// Motion profile: 0 Apple, 1 Snappy, 2 Playful, 3 Calm, 4 Instant (`dock::MOTIONS`).
+    pub motion: u8,
+    /// Every dock animation's speed (× durations, 0.5–2).
+    pub motion_speed: f32,
+    /// Launch bounce height in tiles (0.2–1.2); attention bounces go a little higher.
+    pub bounce_height: f32,
+    /// Launch bounces: 0 until the app opens, else 1–5.
+    pub bounce_count: u8,
+    /// 0 hop, 1 hop that decays (1, ½, ¼ …), 2 glow pulse instead of moving.
+    pub bounce_style: u8,
+    /// Auto-hide: 0 slides off the edge, 1 fades in place.
+    pub hide_style: u8,
+    /// Clicking the app that's already in front: 0 minimize (like the taskbar), 1 nothing, 2 next window.
+    pub front_click: u8,
+    /// Ctrl+Alt+D shows / hides the dock.
+    pub hotkey: bool,
+    /// The taskbar's auto-hide state before "Hide Windows taskbar" changed it (restored later).
+    pub taskbar_saved: Option<u32>,
+    /// Genie: windows are sucked into their dock icon when minimized and fly back out
+    /// (`dock::flight`).
+    pub genie: bool,
+    /// Genie speed: 0 Normal (0.5 s), 1 Fast (0.35 s), 2 Faster (0.25 s); the motion profile and
+    /// speed re-time it like every dock animation.
+    pub genie_speed: u8,
+    /// How windows go into their icon: 0 Genie, 1 Scale.
+    pub min_effect: u8,
+    /// Dodging also hides for a window that merely overlaps the dock, not only a maximized one.
+    pub smart_hide: bool,
+    /// Recently closed apps that aren't pinned stay on the dock, like the Mac's (newest first).
+    pub show_recents: bool,
+    /// How many recently closed apps it keeps (`RECENT_COUNTS`).
+    pub recents: u8,
+    /// Minimized windows get a live thumbnail of their own at the end of the dock instead of going
+    /// into their app's icon (Muelle's "show minimized windows").
+    pub show_minimized: bool,
+    /// With a dock on every display, each shows only the windows on its own display (pins stay on
+    /// all of them), as Muelle's "dock apps: this display".
+    pub per_display: bool,
+    /// The dock's size on particular displays, in percent of the set size, by the display's
+    /// device name (`\\.\DISPLAY2`); displays not listed use 100.
+    pub display_sizes: Vec<(String, u16)>,
+    /// Also list windows on other virtual desktops; a click switches there.
+    pub show_other_desktops: bool,
+    /// The Windows taskbar's pins when the dock last looked (`None` before the first look).
+    pub taskbar_pins: Option<Vec<String>>,
+    /// The Downloads folder as a stack before the Recycle Bin, and the item that added it.
+    pub show_downloads: bool,
+    pub downloads_item: Option<u32>,
+    /// Set once the dock has been moved onto Muelle's look and feel (`use_muelle_look`); absent in
+    /// settings saved before it, so those docks get it once.
+    #[serde(default)]
+    pub muelle_look: bool,
+    /// Which of Muelle's later settings the dock has had (`MUELLE_REV`).
+    #[serde(default)]
+    pub muelle_rev: u8,
+    /// The Mac's standing items (Start, File Explorer, Settings, Store, Downloads, Recycle Bin)
+    /// were added once; removing them afterwards sticks.
+    #[serde(default)]
+    pub essentials: bool,
+    /// The Mac dock's apps (Brave as the browser, Mail, Calendar, Photos, Notes...) were added
+    /// once, those installed; removing them afterwards sticks.
+    #[serde(default)]
+    pub mac_apps: bool,
+    pub recent: Vec<String>,
+}
+
+/// The menu bar (`crate::menubar`).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct MenuBarCfg {
+    pub on: bool,
+    /// Hide automatically: 0 never (it reserves its strip), 1 smart (over maximized windows),
+    /// 2 always. Every mode steps aside for full-screen apps.
+    pub hide: u8,
+    /// 0 the notch's display, 1 every display.
+    pub displays: u8,
+    /// 0 time, 1 day and time, 2 date and time.
+    pub clock: u8,
+    pub control: bool,
+    pub battery: bool,
+    pub battery_pct: bool,
+    pub language: bool,
+    pub search: bool,
+    /// Running apps' notification-area icons.
+    pub tray: bool,
+    /// Bluetooth's own item (its panel is also in the Control Center).
+    pub bluetooth: bool,
+    /// The bell: notifications, with a dot while there are some.
+    pub notes: bool,
+    /// What's playing, while the notch (which shows it otherwise) is off.
+    pub music: bool,
+    /// An orange (microphone) or green (camera) dot while an app uses them.
+    pub privacy: bool,
+    /// CPU and memory use, opening Task Manager.
+    pub monitor: bool,
+    /// Task View, next to Start.
+    pub taskview: bool,
+    /// Light and dark mode, one click to switch.
+    pub theme: bool,
+}
+
+impl Default for MenuBarCfg {
+    fn default() -> Self {
+        Self { on: true, hide: 0, displays: 0, clock: 2, control: true, battery: true, battery_pct: true, language: true, search: true, tray: true, bluetooth: false, notes: true, music: true, privacy: true, monitor: false, taskview: false, theme: true }
+    }
+}
+
+/// Hot corners (`crate::corners`).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct CornersCfg {
+    /// Top left, top right, bottom left, bottom right: an index into `corners::ACTIONS` (0 nothing).
+    pub actions: [u8; 4],
+    /// How long the pointer rests in the corner first (ms): stray flicks do nothing.
+    pub delay_ms: u16,
+}
+
+impl Default for CornersCfg {
+    fn default() -> Self {
+        Self { actions: [0; 4], delay_ms: 150 }
+    }
+}
+
+/// Muelle settings revision: docks that moved to its look before its motion was added get that once.
+const MUELLE_REV: u8 = 1;
+
+/// How much of its cell an icon fills by default (the Mac's proportion).
+pub const ICON_FILL: f32 = 0.86;
+
+impl Default for DockCfg {
+    fn default() -> Self {
+        let mut c = Self {
+            on: false,
+            items: Vec::new(),
+            next_id: 1,
+            seeded: false,
+            edge: 0,
+            display: 0,
+            mode: 0,
+            theme: "Glass".into(),
+            gap: 6.0,
+            along: 0.5,
+            spacing: 0.0,
+            tile: 48.0,
+            icon: 0.0,
+            magnify: true,
+            max: 96.0,
+            wave: 3.0,
+            mag_style: 0,
+            mag_key: 0,
+            mag_speed: 1.0,
+            mag_lift: 0.0,
+            smoothing: 0,
+            radius: 0.27,
+            shadow: true,
+            dots: true,
+            previews: true,
+            middle_click: 0,
+            labels: true,
+            badges: false,
+            only_running: false,
+            dim_minimized: false,
+            autohide: false,
+            dodge: true,
+            reveal_ms: 200,
+            slide: 1.0,
+            hide_fullscreen: true,
+            bounce_launch: true,
+            bounce_attention: true,
+            motion: 0,
+            motion_speed: 1.0,
+            bounce_height: 0.55,
+            bounce_count: 0,
+            bounce_style: 0,
+            hide_style: 0,
+            front_click: 0,
+            hotkey: true,
+            taskbar_saved: None,
+            genie: true,
+            genie_speed: 1,
+            min_effect: 0,
+            smart_hide: false,
+            show_recents: false,
+            recents: 3,
+            show_minimized: false,
+            per_display: false,
+            display_sizes: Vec::new(),
+            show_other_desktops: false,
+            taskbar_pins: None,
+            show_downloads: false,
+            downloads_item: None,
+            muelle_look: false,
+            muelle_rev: 0,
+            essentials: true, // new docks get them from `seed`; older files lack the field
+            mac_apps: false, // added once Start's list is in
+            recent: Vec::new(),
+        };
+        c.use_muelle_look();
+        c
+    }
+}
+
+impl DockCfg {
+    pub fn add(&mut self, at: usize, kind: DockKind) -> u32 {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.items.insert(at.min(self.items.len()), DockItem { id, kind, label: None });
+        id
+    }
+
+    /// Choose motion profile `i`: its timing, plus the magnification and bounce styles that go with it.
+    pub fn set_motion(&mut self, i: u8) {
+        self.motion = i.min(4);
+        (self.mag_style, self.bounce_style) = match self.motion {
+            2 => (1, 0), // Playful: Wave
+            3 => (4, 2), // Calm: launch bounce becomes a glow
+            _ => (4, 0), // Elastic, Muelle's
+        };
+    }
+
+    /// Choose theme `name`: its look, plus the size and magnification it was designed with.
+    pub fn set_theme(&mut self, name: &str) {
+        let t = crate::dock::theme::resolve(name);
+        self.theme = name.to_string();
+        if let Some(tile) = t.tile {
+            self.set_tile(tile);
+            self.icon = 0.0; // a theme's size brings its own proportions
+        }
+        if let Some(m) = t.magnify {
+            self.magnify = m;
+        }
+        self.gap = t.edge_gap;
+    }
+
+    /// The icon drawn in a resting cell (DIPs): the chosen size, or the usual 86 % of the cell.
+    pub fn icon_px(&self) -> f32 {
+        if self.icon > 0.0 { self.icon.min(self.tile) } else { self.tile * ICON_FILL }
+    }
+
+    /// Dock size `t`; the icons keep their size while they fit.
+    pub fn set_tile(&mut self, t: f32) {
+        if self.icon <= 0.0 {
+            self.icon = (self.tile * ICON_FILL).round(); // from now on its own size
+        }
+        self.tile = t.clamp(16.0, 128.0);
+        self.max = self.max.max(self.tile);
+        if self.icon > 0.0 {
+            self.icon = self.icon.min(self.tile);
+        }
+    }
+
+    /// Icon size `px`; the dock grows when they wouldn't fit.
+    pub fn set_icon(&mut self, px: f32) {
+        self.icon = px.clamp(16.0, 128.0);
+        if self.icon > self.tile {
+            self.set_tile(self.icon);
+        }
+    }
+
+    /// Muelle's dock (crafter-station/Muelle, MIT): its theme, 48 px icons that fill their cell,
+    /// 12 px between them, magnified to 77 px over a reach of three icons, on its elastic band.
+    /// Only size, theme and magnification change; items and behaviour stay as they are.
+    pub fn use_muelle_look(&mut self) {
+        self.set_theme("Glass");
+        self.icon = self.tile; // Windows icons fill their square: the dock spaces them
+        // A cell is the icon's room (icon / ICON_FILL) plus the spacing: 48 + 12 = 60.
+        self.spacing = 48.0 + 12.0 - self.icon / ICON_FILL;
+        (self.max, self.wave, self.mag_style, self.magnify) = (77.0, 3.0, 4, true);
+        self.muelle_look = true;
+        self.use_muelle_motion();
+    }
+
+    /// Muelle's motion: icons bounce half their height; auto-hide slides at its "Fast" speed
+    /// (ω = 36 rad/s, ~0.18 s; Piko's slide takes 0.3 s at 1.0).
+    fn use_muelle_motion(&mut self) {
+        self.bounce_height = 0.5;
+        self.slide = 0.6;
+        self.muelle_rev = MUELLE_REV;
+    }
+
+    /// Values from a hand-edited or older file pulled into their ranges.
+    pub fn clamp(&mut self) {
+        if !self.muelle_look {
+            self.use_muelle_look();
+        } else if self.muelle_rev < MUELLE_REV {
+            self.use_muelle_motion();
+        }
+        // The first dock's untouched defaults (56 / 112 / 0.33) → the Mac proportions.
+        if (self.tile, self.max, self.radius) == (56.0, 112.0, 0.33) {
+            (self.tile, self.max, self.radius) = (48.0, 96.0, 0.27);
+        }
+        self.tile = self.tile.clamp(16.0, 128.0);
+        self.max = self.max.clamp(self.tile, 256.0);
+        self.icon = if self.icon.is_finite() && self.icon > 0.0 { self.icon.clamp(16.0, self.tile) } else { 0.0 };
+        self.wave = self.wave.clamp(1.5, 6.0);
+        self.mag_style = self.mag_style.min(4);
+        self.mag_speed = if self.mag_speed.is_finite() { self.mag_speed.clamp(0.5, 2.0) } else { 1.0 };
+        self.mag_lift = if self.mag_lift.is_finite() { self.mag_lift.clamp(0.0, 0.2) } else { 0.0 };
+        self.smoothing = self.smoothing.min(2);
+        self.gap = if self.gap.is_finite() { self.gap.clamp(0.0, 40.0) } else { 6.0 };
+        self.spacing = if self.spacing.is_finite() { self.spacing.clamp(0.0, 32.0) } else { 0.0 };
+        self.along = if self.along.is_finite() { self.along.clamp(0.0, 1.0) } else { 0.5 };
+        self.radius = self.radius.clamp(0.2, 0.5);
+        self.slide = self.slide.clamp(0.0, 2.0);
+        self.motion = self.motion.min(4);
+        self.motion_speed = if self.motion_speed.is_finite() { self.motion_speed.clamp(0.5, 2.0) } else { 1.0 };
+        self.bounce_height = if self.bounce_height.is_finite() { self.bounce_height.clamp(0.2, 1.2) } else { 0.55 };
+        self.bounce_count = self.bounce_count.min(5);
+        self.bounce_style = self.bounce_style.min(2);
+        self.hide_style = self.hide_style.min(1);
+        self.middle_click = self.middle_click.min(1);
+        self.reveal_ms = self.reveal_ms.min(2000);
+        self.edge = self.edge.min(2);
+        self.front_click = self.front_click.min(2);
+        self.mode = self.mode.min(2);
+        self.next_id = self.next_id.max(self.items.iter().map(|i| i.id + 1).max().unwrap_or(1));
+    }
+}
+
+/// Shelf capacity: references to files (never copies), so this bounds thumbnails and the list.
+pub const SHELF_MAX: usize = 120;
+
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct Store {
     pub settings: Settings,
     pub shelf: Vec<String>,
     pub todos: Vec<Todo>,
-    pub water: Water,
     pub focus: FocusCfg,
-    pub prayer: PrayerCfg,
     pub widgets: WidgetCfg,
-    pub page: u8,
-    /// Notifications at or before this instant are hidden on Today ("Clear").
+    /// Module the notch opens on (a `Page::id`).
+    pub last_page: String,
+    /// Notifications at or before this instant are hidden ("Clear").
     pub notes_cleared_at: i64,
+    pub notes: Vec<NoteDoc>,
+    /// Apps pinned in the launcher (AppUserModelIDs / parsing names).
+    pub launcher_pins: Vec<String>,
+    /// Launch counts, so frequent apps rank first.
+    pub launcher_uses: BTreeMap<String, u32>,
+    pub workspaces: Vec<Workspace>,
+    /// Countdown timer length in seconds (Focus → Timer).
+    pub timer_secs: u32,
+    pub dock: DockCfg,
+    pub corners: CornersCfg,
+    pub menubar: MenuBarCfg,
 }
 
 fn path() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("APPDATA")?).join("Islet").join("state.json"))
+    Some(data_dir()?.join("state.json"))
+}
+
+/// `%APPDATA%\Piko`. The first call moves an older `%APPDATA%\Perch` or `%APPDATA%\Islet` there
+/// (the app's former names); if that move fails (a file still open) the old folder keeps being used.
+pub fn data_dir() -> Option<PathBuf> {
+    static DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        // Tests never read or write the user's data (or start their sharing with their key).
+        let base = if cfg!(test) { std::env::temp_dir().join(format!("piko-test-{}", std::process::id())) } else { PathBuf::from(std::env::var_os("APPDATA")?) };
+        let new = base.join(crate::APP_NAME);
+        if !new.exists() {
+            // The newest former name's folder moves; if it can't (a file still open) it keeps being used.
+            if let Some(old) = crate::LEGACY_NAMES.iter().map(|n| base.join(n)).find(|p| p.is_dir()) {
+                if std::fs::rename(&old, &new).is_err() {
+                    return Some(old);
+                }
+            }
+        }
+        Some(new)
+    })
+    .clone()
 }
 
 impl Store {
     pub fn load() -> Self {
         let Some(p) = path() else { return Self::default() };
         let Ok(text) = std::fs::read_to_string(&p) else { return Self::default() };
+        let bak = p.with_extension("bak.json");
+        match Self::from_text(&text) {
+            Some(s) => {
+                // A known-good copy for the day state.json is damaged.
+                let _ = std::fs::write(&bak, &text);
+                s
+            }
+            None => {
+                // Keep the user's data for inspection instead of clobbering it on next save, and
+                // fall back to the last good copy before the defaults.
+                let _ = std::fs::rename(&p, p.with_extension("corrupt.json"));
+                std::fs::read_to_string(&bak).ok().and_then(|t| Self::from_text(&t)).unwrap_or_default()
+            }
+        }
+    }
+
+    /// Parse a state file and bring old values up to date.
+    fn from_text(text: &str) -> Option<Self> {
         match serde_json::from_str::<Store>(text.trim_start_matches('\u{feff}')) {
             Ok(mut s) => {
                 // Old defaults -> new snappier defaults (only if never customised).
-                if s.settings.hover_delay_ms == 70 {
-                    s.settings.hover_delay_ms = 0;
+                // Hover intent (design reference: 150–250 ms) so passing the pointer to a browser
+                // tab doesn't open the notch. Replaces the old instant/70 ms defaults.
+                if s.settings.rev < 2 {
+                    // 90 ms: enough to ignore a pointer passing over, short enough to feel instant.
+                    if matches!(s.settings.hover_delay_ms, 0 | 70 | 180) {
+                        s.settings.hover_delay_ms = 90;
+                    }
+                    s.settings.rev = 2;
                 }
-                // A page order must be a permutation of all pages (new pages may have been added).
-                let mut o = s.settings.page_order.clone();
-                o.sort_unstable();
-                if o != (0..8).collect::<Vec<u8>>() {
-                    s.settings.page_order = (0..8).collect();
+                // Removed themes (Muelle's materials) become the one that replaced them.
+                if let Some(n) = crate::dock::theme::renamed(&s.dock.theme) {
+                    s.dock.theme = n.into();
                 }
+                // The app's own tiles (`piko:start`) saved under a former name.
+                for item in &mut s.dock.items {
+                    if let DockKind::App { app } = &mut item.kind {
+                        if let Some(rest) = crate::LEGACY_NAMES.iter().find_map(|n| app.strip_prefix(&format!("{}:", n.to_ascii_lowercase()))) {
+                            *app = format!("{}:{rest}", crate::APP_NAME.to_ascii_lowercase());
+                        }
+                    }
+                }
+                // iPhone folder set up under the old name: offer the setup again (it moves it over).
+                if s.settings.smb_on && crate::smb::legacy_setup() {
+                    s.settings.smb_on = false;
+                    s.settings.smb_password.clear();
+                }
+                // Retired widgets (prayer, water, weather) become current ones.
+                for (i, slot) in s.widgets.slots.iter_mut().enumerate() {
+                    if !WIDGETS.contains(slot) {
+                        *slot = if i == 0 { Widget::Week } else { Widget::Moon };
+                    }
+                }
+                s.settings.motion = s.settings.motion.min(3);
+                if s.settings.tabs.is_empty() {
+                    s.settings.tabs = DEFAULT_TABS.iter().map(|t| t.to_string()).collect();
+                }
+                s.shelf.truncate(SHELF_MAX);
+                s.dock.clamp();
                 if matches!(s.settings.close_delay_ms, 260 | 150) {
                     s.settings.close_delay_ms = 80; // old defaults → snappier close
                 }
-                s
+                Some(s)
             }
-            Err(_) => {
-                // Keep the user's data for inspection instead of clobbering it on next save.
-                let _ = std::fs::rename(&p, p.with_extension("corrupt.json"));
-                Self::default()
-            }
+            Err(_) => None,
         }
     }
 
@@ -580,7 +1056,7 @@ impl Focus {
     pub fn advance(&mut self, cfg: &FocusCfg, now: i64) -> Option<FocusEvent> {
         match self.phase {
             Phase::Focus => {
-                let long = self.round % cfg.rounds.max(1) == 0;
+                let long = self.round.is_multiple_of(cfg.rounds.max(1));
                 self.begin(if long { Phase::Long } else { Phase::Short }, cfg, now);
                 Some(FocusEvent::FocusDone { long })
             }
@@ -599,6 +1075,139 @@ impl Focus {
             _ => None,
         }
     }
+}
+
+// ---------------- moon ----------------
+
+/// Moon phase for a unix-ms instant: (cycle fraction 0..1 where 0 = new, 0.5 = full,
+/// illuminated fraction 0..1). Mean synodic month from the 2000-01-06 new moon.
+pub fn moon(ms: i64) -> (f64, f64) {
+    let jd = ms as f64 / 86_400_000.0 + 2440587.5;
+    let age = (jd - 2451550.1).rem_euclid(29.530588853) / 29.530588853;
+    (age, (1.0 - (std::f64::consts::TAU * age).cos()) / 2.0)
+}
+
+pub fn moon_name(age: f64) -> &'static str {
+    match (age * 8.0).round() as i32 % 8 {
+        0 => "New moon",
+        1 => "Waxing crescent",
+        2 => "First quarter",
+        3 => "Waxing gibbous",
+        4 => "Full moon",
+        5 => "Waning gibbous",
+        6 => "Last quarter",
+        _ => "Waning crescent",
+    }
+}
+
+// ---------------- countdown timer & stopwatch (monotonic) ----------------
+
+/// Focus → Timer. Runs on the monotonic clock so a changed system time can't shift it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Countdown {
+    pub total_ms: i64,
+    pub ends_at: Option<std::time::Instant>,
+    pub paused_left: Option<i64>,
+}
+
+impl Countdown {
+    pub fn running(&self) -> bool {
+        self.ends_at.is_some()
+    }
+    pub fn active(&self) -> bool {
+        self.ends_at.is_some() || self.paused_left.is_some()
+    }
+    pub fn left(&self, now: std::time::Instant) -> i64 {
+        match (self.ends_at, self.paused_left) {
+            (Some(e), _) => e.saturating_duration_since(now).as_millis() as i64,
+            (None, Some(p)) => p,
+            _ => self.total_ms,
+        }
+    }
+    pub fn progress(&self, now: std::time::Instant) -> f32 {
+        1.0 - self.left(now) as f32 / self.total_ms.max(1) as f32
+    }
+    pub fn start(&mut self, total_ms: i64, now: std::time::Instant) {
+        self.total_ms = total_ms.max(1000);
+        self.paused_left = None;
+        self.ends_at = Some(now + std::time::Duration::from_millis(self.total_ms as u64));
+    }
+    pub fn toggle(&mut self, total_ms: i64, now: std::time::Instant) {
+        match (self.ends_at, self.paused_left) {
+            (Some(_), _) => {
+                self.paused_left = Some(self.left(now));
+                self.ends_at = None;
+            }
+            (None, Some(p)) => {
+                self.ends_at = Some(now + std::time::Duration::from_millis(p as u64));
+                self.paused_left = None;
+            }
+            (None, None) => self.start(total_ms, now),
+        }
+    }
+    pub fn reset(&mut self) {
+        self.ends_at = None;
+        self.paused_left = None;
+    }
+    /// True once, when a running timer reaches zero.
+    pub fn finished(&mut self, now: std::time::Instant) -> bool {
+        if self.ends_at.is_some_and(|e| e <= now) {
+            self.reset();
+            return true;
+        }
+        false
+    }
+}
+
+/// Focus → Stopwatch.
+#[derive(Clone, Debug, Default)]
+pub struct Stopwatch {
+    pub started: Option<std::time::Instant>,
+    pub acc_ms: i64,
+    /// Lap split times (elapsed at each lap), newest last.
+    pub laps: Vec<i64>,
+}
+
+impl Stopwatch {
+    pub fn running(&self) -> bool {
+        self.started.is_some()
+    }
+    pub fn active(&self) -> bool {
+        self.started.is_some() || self.acc_ms > 0
+    }
+    pub fn elapsed(&self, now: std::time::Instant) -> i64 {
+        self.acc_ms + self.started.map_or(0, |s| now.saturating_duration_since(s).as_millis() as i64)
+    }
+    pub fn toggle(&mut self, now: std::time::Instant) {
+        match self.started.take() {
+            Some(s) => self.acc_ms += now.saturating_duration_since(s).as_millis() as i64,
+            None => self.started = Some(now),
+        }
+    }
+    pub fn lap(&mut self, now: std::time::Instant) {
+        if self.running() {
+            self.laps.push(self.elapsed(now));
+            if self.laps.len() > 99 {
+                self.laps.remove(0);
+            }
+        }
+    }
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
+/// "12:34.5" under an hour, "1:02:03" past it.
+pub fn stopwatch_text(ms: i64) -> String {
+    let ms = ms.max(0);
+    let (h, m, s, t) = (ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms / 100 % 10);
+    if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m:02}:{s:02}.{t}") }
+}
+
+/// "1:05:00" past an hour, else "25:00".
+pub fn hmmss(ms: i64) -> String {
+    let s = (ms.max(0) + 999) / 1000;
+    if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
 }
 
 // ---------------- to-do time parsing ----------------
@@ -732,15 +1341,37 @@ mod tests {
         assert_eq!((f.phase, f.round), (Phase::Ready, 1));
     }
 
+
     #[test]
-    fn water_math() {
-        let mut w = Water::default();
-        let now = now_ms();
-        w.add(250, now);
-        w.add(-500, now);
-        assert_eq!(w.on(now), 0);
-        w.add(2000, now);
-        assert!(w.next_reminder(now).is_none(), "goal met → no reminder");
+    fn timer_pauses_and_finishes_once() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let mut c = Countdown::default();
+        c.toggle(60_000, t0);
+        assert!(c.running());
+        c.toggle(60_000, t0 + Duration::from_secs(20)); // pause with 40 s left
+        assert_eq!(c.left(t0 + Duration::from_secs(500)), 40_000);
+        c.toggle(60_000, t0 + Duration::from_secs(30)); // resume
+        assert!(!c.finished(t0 + Duration::from_secs(60)));
+        assert!(c.finished(t0 + Duration::from_secs(71)));
+        assert!(!c.finished(t0 + Duration::from_secs(72)), "fires once");
+        assert!(!c.active());
+    }
+
+    #[test]
+    fn stopwatch_laps_and_text() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let mut s = Stopwatch::default();
+        s.toggle(t0);
+        s.lap(t0 + Duration::from_millis(1500));
+        s.toggle(t0 + Duration::from_secs(3)); // stop at 3 s
+        assert_eq!(s.elapsed(t0 + Duration::from_secs(99)), 3000);
+        assert_eq!(s.laps, vec![1500]);
+        assert_eq!(stopwatch_text(61_250), "01:01.2");
+        assert_eq!(stopwatch_text(3_723_000), "1:02:03");
+        assert_eq!(hmmss(25 * 60_000), "25:00");
+        assert_eq!(hmmss(3_900_000), "1:05:00");
     }
 
     #[test]
@@ -751,13 +1382,32 @@ mod tests {
     }
 
     #[test]
-    fn water_reminder_fires_when_interval_elapses() {
-        let noon = local_midnight(now_ms()) + 12 * 3_600_000;
-        let w = Water { last_event: noon - 2 * 3_600_000, ..Water::default() };
-        let t = w.next_reminder(noon).expect("reminders on, goal not met");
-        assert!(t <= noon, "due at noon, got +{} ms", t - noon);
-        let after = Water { last_event: noon, ..Water::default() };
-        assert_eq!(after.next_reminder(noon), Some(noon + 3_600_000));
+    fn old_state_files_still_load() {
+        // A state file from before the redesign: water, prayer, page indices, a weather widget.
+        let old = r#"{"settings":{"page_order":[0,1,2,3,4,5,6,7],"page_show":[true,true,true,true,true,true,true,true],"mirror_button":true},
+            "water":{"goal_ml":3000},"prayer":{"enabled":true},"page":3,"widgets":{"slots":["Weather","NextPrayer"]},
+            "shelf":["C:\\a.txt"],"todos":[{"text":"x","done":false,"due":null}]}"#;
+        let s: Store = serde_json::from_str(old).expect("loads");
+        assert_eq!(s.shelf.len(), 1);
+        assert_eq!(s.todos.len(), 1);
+        assert_eq!(s.settings.tabs.len(), DEFAULT_TABS.len(), "fresh tab bar");
+        assert_eq!(s.settings.motion, 1);
+    }
+
+    #[test]
+    fn note_titles() {
+        let n = NoteDoc { text: "\n  Groceries \n milk".into(), updated: 0 };
+        assert_eq!(n.title(), "Groceries");
+        assert_eq!(NoteDoc::default().title(), "New note");
+    }
+
+    #[test]
+    fn moon_phase() {
+        // 2024-04-08 18:00 UTC was a new moon (total solar eclipse).
+        let (age, lit) = moon(1_712_599_200_000);
+        assert!(age < 0.03 || age > 0.97, "{age}");
+        assert!(lit < 0.01);
+        assert_eq!(moon_name(0.5), "Full moon");
     }
 
     #[test]
@@ -784,8 +1434,104 @@ mod tests {
         let j = serde_json::to_string(&s).unwrap();
         let back: Store = serde_json::from_str(&j).unwrap();
         assert_eq!(back.todos, s.todos);
-        let partial: Store = serde_json::from_str(r#"{"water":{"goal_ml":3000}}"#).unwrap();
-        assert_eq!(partial.water.goal_ml, 3000);
-        assert_eq!(partial.water.sip_ml, 250);
+        let partial: Store = serde_json::from_str(r#"{"focus":{"focus_min":50}}"#).unwrap();
+        assert_eq!(partial.focus.focus_min, 50);
+        assert_eq!(partial.focus.short_min, 5);
+    }
+
+    #[test]
+    fn dock_roundtrip_and_old_files() {
+        let mut s = Store::default();
+        s.dock.add(0, DockKind::App { app: "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App".into() });
+        s.dock.add(1, DockKind::Separator);
+        s.dock.add(0, DockKind::Spacer { w: 0.5 });
+        let j = serde_json::to_string(&s).unwrap();
+        let back: Store = serde_json::from_str(&j).unwrap();
+        assert_eq!(back.dock.items, s.dock.items);
+        assert_eq!(back.dock.items.iter().map(|i| i.id).collect::<Vec<_>>(), vec![3, 1, 2]);
+        // A file from before the dock: off, defaults, no items.
+        let old: Store = serde_json::from_str(r#"{"timer_secs":60}"#).unwrap();
+        assert!(!old.dock.on && old.dock.items.is_empty() && old.dock.tile == 48.0);
+        let mut first = DockCfg { tile: 56.0, max: 112.0, radius: 0.33, ..DockCfg::default() };
+        first.clamp();
+        assert_eq!((first.tile, first.max, first.radius), (48.0, 96.0, 0.27), "first-version defaults move on");
+        let mut mine = DockCfg { tile: 56.0, max: 128.0, ..DockCfg::default() };
+        mine.clamp();
+        assert_eq!(mine.tile, 56.0, "a chosen size stays");
+        // Out-of-range values come back into range; next_id never reuses an id.
+        let mut d: DockCfg = serde_json::from_str(r#"{"muelle_look":true,"tile":500,"max":10,"next_id":1,"items":[{"id":9,"kind":"separator"}]}"#).unwrap();
+        d.clamp();
+        assert_eq!((d.tile, d.max, d.next_id), (128.0, 128.0, 10));
+    }
+
+    #[test]
+    fn state_text_parses_or_is_rejected_for_the_backup() {
+        assert!(Store::from_text("{").is_none(), "a damaged file falls back to state.bak.json");
+        let good = serde_json::to_string(&Store::default()).unwrap();
+        assert!(Store::from_text(&good).is_some());
+        assert!(Store::from_text(&format!("\u{feff}{good}")).is_some(), "a BOM is fine");
+    }
+
+    /// Files from before icon packs, custom icons and dock profiles were removed still load, and
+    /// the profile that was in use keeps its items.
+    #[test]
+    fn old_dock_icon_and_profile_settings_load_with_the_current_items() {
+        let old = r#"{"dock":{"items":[{"id":3,"kind":"app","app":"a"}],"icon_pack":"Neon","icons":{"a":"C:\\x.png"},"icon_style":2,"look_undo":[["",0]],"profile":"Work","profiles":{"Main":[{"id":1,"kind":"app","app":"b"}]},"next_id":4}}"#;
+        let s = Store::from_text(old).expect("loads");
+        assert_eq!(s.dock.items, [DockItem { id: 3, kind: DockKind::App { app: "a".into() }, label: None }]);
+        let g = serde_json::to_string(&DockKind::Group { name: "Dev".into(), apps: vec!["x".into()] }).unwrap();
+        assert!(serde_json::from_str::<DockKind>(&g).is_ok(), "{g}");
+    }
+
+    #[test]
+    fn start_tiles_saved_under_a_former_name_become_piko_s() {
+        let s = Store::from_text(r#"{"dock":{"items":[{"id":1,"kind":"app","app":"perch:start"},{"id":2,"kind":"app","app":"islet:start"},{"id":3,"kind":"app","app":"notepad.exe"}],"next_id":4}}"#).expect("loads");
+        let apps: Vec<_> = s.dock.items.iter().map(|i| match &i.kind { DockKind::App { app } => app.as_str(), _ => "" }).collect();
+        assert_eq!(apps, [crate::dock::START, crate::dock::START, "notepad.exe"]);
+    }
+
+    #[test]
+    fn dock_themes_set_their_size_and_unknown_ones_load() {
+        let mut d = DockCfg::default();
+        assert_eq!(d.theme, "Glass");
+        d.set_theme("Pill");
+        assert_eq!((d.theme.as_str(), d.tile, d.magnify), ("Pill", 40.0, false));
+        d.set_theme("Graphite");
+        assert_eq!((d.tile, d.magnify), (40.0, false), "themes without a size keep the user's");
+        d.set_theme("Apple");
+        assert_eq!((d.tile, d.magnify), (48.0, true));
+        let old: DockCfg = serde_json::from_str(r#"{"on": true}"#).unwrap();
+        assert!(!old.muelle_look, "files from before the Muelle look get it once, on load");
+        let mut old = old;
+        old.clamp();
+        assert_eq!((old.theme.as_str(), old.tile, old.icon, old.max, old.mag_style), ("Glass", 48.0, 48.0, 77.0, 4));
+        assert!((old.icon / ICON_FILL + old.spacing - 60.0).abs() < 1e-3, "a 60 px cell: 48 px icon + 12 px gap");
+        old.set_theme("Apple");
+        old.clamp();
+        assert_eq!(old.theme, "Apple", "only once: a theme chosen later stays");
+        assert_eq!((old.bounce_height, old.slide), (0.5, 0.6), "Muelle's motion too");
+        let mut earlier: DockCfg = serde_json::from_str(r#"{"muelle_look": true, "theme": "Apple", "slide": 1.0}"#).unwrap();
+        earlier.clamp();
+        assert_eq!((earlier.theme.as_str(), earlier.slide, earlier.muelle_rev), ("Apple", 0.6, MUELLE_REV), "a dock from before the motion gets only that");
+        let j = serde_json::to_string(&DockItem { id: 1, kind: DockKind::RecycleBin, label: None }).unwrap();
+        assert!(j.contains("recycle_bin"), "{j}");
+    }
+
+    #[test]
+    fn dock_and_icon_sizes_move_independently_while_icons_fit() {
+        let mut d = DockCfg { icon: 0.0, ..DockCfg::default() };
+        assert!((d.icon_px() - 48.0 * ICON_FILL).abs() < 1e-3, "auto: the usual fill");
+        d.set_tile(80.0);
+        assert_eq!((d.tile, d.icon_px()), (80.0, 41.0), "a bigger dock keeps the icons");
+        d.set_icon(30.0);
+        assert_eq!((d.tile, d.icon_px()), (80.0, 30.0), "smaller icons keep the dock");
+        d.set_icon(100.0);
+        assert_eq!((d.tile, d.icon_px()), (100.0, 100.0), "icons that wouldn't fit grow the dock");
+        d.set_tile(60.0);
+        assert_eq!((d.tile, d.icon_px()), (60.0, 60.0), "a dock smaller than its icons shrinks them");
+        assert!(d.max >= d.tile);
+        let mut j: DockCfg = serde_json::from_str(r#"{"muelle_look": true, "tile": 50, "icon": 900}"#).unwrap();
+        j.clamp();
+        assert_eq!(j.icon, 50.0, "a hand-edited icon size fits its dock");
     }
 }

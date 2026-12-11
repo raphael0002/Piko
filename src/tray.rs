@@ -1,8 +1,8 @@
-//! Hidden tray icons in the quick panel. Windows 11 keeps every notification-area icon's
+//! Hdecode_read("IconSnapshot").and_then(|png| decode_png(&png, 32))(crate::share::APP_ICON_PNG, LOGO_PX as u32)dden tray icons in the quick panel. Windows 11 keeps every notification-area icon's
 //! program, tooltip, "shown on the taskbar" flag and a PNG snapshot under
-//! HKCU\Control Panel\NotifyIconSettings; Islet lists the hidden ones whose program is running.
-//! Left clicks use UI Automation on the real icon. For a context menu, Explorer delivers
-//! the click and we anchor the app's native menu to the selected tile in Islet.
+//! HKCU\Control Panel\NotifyIconSettings; Piko lists the hidden ones whose program is running.
+//! Clicks go to the real icon (UI Automation; right clicks via Explorer), and whatever popup
+//! the app opens (classic menu or its own flyout) is moved just below the notch.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,6 +17,9 @@ use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::Win32::System::Variant::VARIANT;
+
+/// Pixels an app's logo is loaded at: crisp at the panel's 24 px on a 250% display.
+const LOGO_PX: i32 = 64;
 
 /// One hidden tray icon.
 pub struct TrayIcon {
@@ -55,11 +58,30 @@ fn running_exes() -> HashMap<String, Vec<u32>> {
     out
 }
 
+/// The processes running program `exe` (a path as the tray lists it).
+pub fn pids(exe: &str) -> Vec<u32> {
+    running_exes().remove(&exe_name(exe)).unwrap_or_default()
+}
+
 fn exe_name(path: &str) -> String {
     path.rsplit(['\\', '/']).next().unwrap_or(path).to_lowercase()
 }
 
+/// This program's file name, lowercase (`piko.exe`).
+fn own_exe() -> String {
+    std::env::current_exe().map(|p| exe_name(&p.to_string_lossy())).unwrap_or_default()
+}
+
 pub fn hidden_icons() -> Vec<TrayIcon> {
+    icons(false, 12)
+}
+
+/// Every running app's notification-area icon (shown on the taskbar or not), for the menu bar.
+pub fn running_icons() -> Vec<TrayIcon> {
+    icons(true, 16)
+}
+
+fn icons(promoted_too: bool, max: usize) -> Vec<TrayIcon> {
     let running = running_exes();
     let mut out: Vec<TrayIcon> = Vec::new();
     unsafe {
@@ -87,40 +109,41 @@ pub fn hidden_icons() -> Vec<TrayIcon> {
                 Some(buf)
             };
             let text = |b: Vec<u8>| {
-                let w: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
+                let w: Vec<u16> = b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
                 String::from_utf16_lossy(&w)
             };
             let promoted = read("IsPromoted").is_some_and(|b| b.first().copied().unwrap_or(0) != 0);
             let Some(exe) = read("ExecutablePath").map(text) else { continue };
             let stem = exe_name(&exe);
-            if promoted || !running.contains_key(&stem) || stem == "explorer.exe" || out.iter().any(|t| exe_name(&t.exe) == stem) {
+            if (promoted && !promoted_too) || !running.contains_key(&stem) || stem == "explorer.exe" || out.iter().any(|t| exe_name(&t.exe) == stem) {
                 continue;
             }
             let tip = read("InitialTooltip").map(text).unwrap_or_default();
             let tip = tip.lines().next().unwrap_or("").trim().to_string();
-            let fallback = stem.trim_end_matches(".exe").to_string();
-            let img = read("IconSnapshot").and_then(|png| decode_png(&png));
-            out.push(TrayIcon { name: if tip.is_empty() { fallback } else { tip }, exe, img });
+            let fallback = crate::sys::file_description(&resolve(&exe)).unwrap_or_else(|| stem.trim_end_matches(".exe").to_string());
+            // The app's own logo, sharp at any scale; Windows' snapshot of its tray icon (16-32 px,
+            // taken once, sometimes a status glyph) only when the program has no icon of its own.
+            // Piko's own: the brand icon (the shell may still cache an earlier build's).
+            let img = if stem == own_exe() {
+                decode_png(crate::share::APP_ICON_PNG, LOGO_PX as u32)
+            } else {
+                crate::sys::app_logo(&resolve(&exe), LOGO_PX).or_else(|| read("IconSnapshot").and_then(|png| decode_png(&png, 32)))
+            };
+            let name = if tip.is_empty() { fallback } else { tip };
+            if out.iter().any(|t| t.name == name) {
+                continue; // one program's helpers often share its tooltip
+            }
+            out.push(TrayIcon { name, exe, img });
         }
         let _ = RegCloseKey(root);
     }
-    out.truncate(12);
+    out.truncate(max);
     out
 }
 
-fn decode_png(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+fn decode_png(bytes: &[u8], max: u32) -> Option<(u32, u32, Vec<u8>)> {
     let stream = unsafe { windows::Win32::UI::Shell::SHCreateMemStream(Some(bytes))? };
-    crate::sys::decode_stream(&stream, 32)
-}
-
-/// Click a hidden icon off the UI thread.
-pub fn click(name: String, exe: String) {
-    std::thread::spawn(move || {
-        crate::sys::com_mta();
-        if uia_click(&name, &exe, None).is_none() {
-            crate::sys::open_path(&resolve(&exe)); // fallback: open the program
-        }
-    });
+    crate::sys::decode_stream(&stream, max)
 }
 
 static MENU_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -129,25 +152,35 @@ pub fn menu_active() -> bool {
     MENU_ACTIVE.load(Ordering::Acquire)
 }
 
-pub fn show_app_menu(name: String, exe: String, anchor: POINT) {
+/// Click a hidden icon (left: the app's own action, right: its menu). Whatever popup the app
+/// opens (a classic menu or its own flyout) is moved to `anchor`, just below the notch, and the
+/// notch stays open until it closes. If the app opened a window instead, the notch closes.
+pub fn activate(name: String, exe: String, anchor: POINT, right: bool) {
     if MENU_ACTIVE.swap(true, Ordering::AcqRel) {
         return;
     }
     std::thread::spawn(move || {
         crate::sys::com_mta();
-        if let Some(ClickResult::Menu { hwnd, placement: Ok(()) }) = uia_click(&name, &exe, Some(anchor)) {
-            // Keep the notch expanded while the pointer is over the app's menu.
-            while unsafe { IsWindowVisible(hwnd).as_bool() } {
-                std::thread::sleep(Duration::from_millis(50));
+        let mut collapse = !right;
+        match uia_click(&name, &exe, anchor, right) {
+            Some(ClickResult::Menu { hwnd, placement: Ok(()) }) => {
+                collapse = false;
+                // Keep the notch expanded (and below the menu) while the app's menu is open.
+                while unsafe { IsWindowVisible(hwnd).as_bool() } {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
             }
+            // The icon isn't in the tray any more: open the program instead of doing nothing.
+            None => crate::sys::open_path(&resolve(&exe)),
+            _ => {}
         }
         MENU_ACTIVE.store(false, Ordering::Release);
-        crate::sys::post_raw(crate::sys::WM_APP_TRAY_MENU_END, 0, 0);
+        crate::sys::post_raw(crate::sys::WM_APP_TRAY_MENU_END, collapse as usize, 0);
     });
 }
 
 /// `{KnownFolderGuid}\rest` → a real path.
-fn resolve(path: &str) -> String {
+pub fn resolve(path: &str) -> String {
     if let (Some(rest), true) = (path.strip_prefix('{').and_then(|p| p.split_once('}')), path.starts_with('{')) {
         if let Ok(g) = windows::core::GUID::try_from(rest.0) {
             if let Ok(p) = unsafe { windows::Win32::UI::Shell::SHGetKnownFolderPath(&g, windows::Win32::UI::Shell::KNOWN_FOLDER_FLAG(0), None) } {
@@ -177,42 +210,17 @@ fn taskbar_root(ua: &IUIAutomation) -> Option<IUIAutomationElement> {
 }
 
 enum ClickResult {
-    Invoked,
     Menu { hwnd: HWND, placement: windows::core::Result<()> },
     Unobserved,
 }
 
-fn uia_click(name: &str, exe: &str, anchor: Option<POINT>) -> Option<ClickResult> {
+fn uia_click(name: &str, exe: &str, anchor: POINT, right: bool) -> Option<ClickResult> {
     unsafe {
         let ua: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).ok()?;
-        // 1. Open Windows' hidden-icons flyout with the taskbar's chevron.
         let bar = taskbar_root(&ua)?;
         let buttons = bar.FindAll(TreeScope_Descendants, &ua.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_ButtonControlTypeId.0)).ok()?).ok()?;
-        let mut chevron = None;
-        for k in 0..buttons.Length().ok()? {
-            let b = buttons.GetElement(k).ok()?;
-            let nm = b.CurrentName().unwrap_or_default().to_string();
-            if is_chevron(&nm) {
-                chevron = Some(b);
-                break;
-            }
-        }
-        let chevron = chevron?;
-        let flyout = || FindWindowW(windows::core::w!("TopLevelWindowForOverflowXamlIsland"), None).ok().filter(|h| IsWindowVisible(*h).as_bool());
-        let opened_flyout = flyout().is_none();
-        if opened_flyout {
-            chevron.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId).ok()?.Invoke().ok()?;
-        }
-        let mut fly = None;
-        for _ in 0..20 {
-            std::thread::sleep(Duration::from_millis(50));
-            if let Some(h) = flyout() {
-                fly = Some(h);
-                break;
-            }
-        }
-        // 2. Find the icon by its tooltip (or program name): in the flyout, else on the taskbar
-        //    (Windows' "shown on taskbar" flag in the registry isn't always current).
+        // Find the icon by its tooltip (or program name): on the taskbar first (no flyout, fast),
+        // else in the hidden-icons flyout.
         let want = name.trim().to_lowercase();
         let stem = exe_name(exe).trim_end_matches(".exe").to_string();
         let pick = |list: &IUIAutomationElementArray| -> Option<IUIAutomationElement> {
@@ -228,12 +236,38 @@ fn uia_click(name: &str, exe: &str, anchor: Option<POINT>) -> Option<ClickResult
             }
             None
         };
+        let flyout = || FindWindowW(windows::core::w!("TopLevelWindowForOverflowXamlIsland"), None).ok().filter(|h| IsWindowVisible(*h).as_bool());
+        let direct = pick(&buttons);
+        let opened_flyout = direct.is_none() && flyout().is_none();
+        if opened_flyout {
+            // Open Windows' hidden-icons flyout with the taskbar's chevron.
+            let mut chevron = None;
+            for k in 0..buttons.Length().ok()? {
+                let b = buttons.GetElement(k).ok()?;
+                if is_chevron(&b.CurrentName().unwrap_or_default().to_string()) {
+                    chevron = Some(b);
+                    break;
+                }
+            }
+            chevron?.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId).ok()?.Invoke().ok()?;
+        }
+        let mut fly = None;
+        if direct.is_none() {
+            // Poll briefly: the flyout usually appears within one or two compositor frames.
+            for _ in 0..70 {
+                if let Some(h) = flyout() {
+                    fly = Some(h);
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(12));
+            }
+        }
         let cond = ua.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_ButtonControlTypeId.0)).ok()?;
-        let target = fly
-            .and_then(|h| ua.ElementFromHandle(h).ok())
-            .and_then(|f| f.FindAll(TreeScope_Descendants, &cond).ok())
-            .and_then(|l| pick(&l))
-            .or_else(|| pick(&buttons));
+        let target = direct.or_else(|| {
+            fly.and_then(|h| ua.ElementFromHandle(h).ok())
+                .and_then(|f| f.FindAll(TreeScope_Descendants, &cond).ok())
+                .and_then(|l| pick(&l))
+        });
         let close_flyout = || {
             if let Some(h) = fly.filter(|_| opened_flyout) {
                 let _ = ShowWindowAsync(h, SW_HIDE);
@@ -243,13 +277,15 @@ fn uia_click(name: &str, exe: &str, anchor: Option<POINT>) -> Option<ClickResult
             close_flyout();
             return None;
         };
-        if let Some(anchor) = anchor {
-            // A tray helper can ask a different process to open its menu. Prefer the
-            // registered process, and require a new native popup at the source icon.
-            let pids = running_exes().remove(&exe_name(exe)).unwrap_or_default();
-            let r = target.CurrentBoundingRectangle().ok()?;
-            let source = POINT { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 };
-            let before = native_menus();
+        // A tray helper can ask a different process to open its menu. Prefer the registered
+        // process; a classic menu must open at the icon, the app's own popup can be anywhere.
+        let pids = running_exes().remove(&exe_name(exe)).unwrap_or_default();
+        let r = target.CurrentBoundingRectangle().ok()?;
+        let source = POINT { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 };
+        let before = native_menus(&pids);
+        if !right {
+            target.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId).ok()?.Invoke().ok()?;
+        } else {
             let mut back = POINT::default();
             GetCursorPos(&mut back).ok()?;
             SetCursorPos(source.x, source.y).ok()?;
@@ -259,7 +295,7 @@ fn uia_click(name: &str, exe: &str, anchor: Option<POINT>) -> Option<ClickResult
             if sent == 1 {
                 SendInput(&[click(MOUSEEVENTF_RIGHTUP)], size);
             }
-            std::thread::sleep(Duration::from_millis(60));
+            std::thread::sleep(Duration::from_millis(30));
             let mut current = POINT::default();
             if GetCursorPos(&mut current).is_ok() && current == source {
                 let _ = SetCursorPos(back.x, back.y);
@@ -268,11 +304,13 @@ fn uia_click(name: &str, exe: &str, anchor: Option<POINT>) -> Option<ClickResult
                 close_flyout();
                 return None;
             }
+        }
+        {
             let deadline = Instant::now() + Duration::from_millis(650);
             while Instant::now() < deadline {
-                let menus = native_menus();
+                let menus = native_menus(&pids);
                 let mut candidates = menus.iter().filter(|m| {
-                    !before.iter().any(|old| old.hwnd == m.hwnd) && m.near(source)
+                    !before.iter().any(|old| old.hwnd == m.hwnd) && (m.near(source) || !m.classic)
                 });
                 let first = candidates.next();
                 let menu = first.filter(|m| pids.contains(&m.pid))
@@ -285,15 +323,13 @@ fn uia_click(name: &str, exe: &str, anchor: Option<POINT>) -> Option<ClickResult
                     }
                     return Some(ClickResult::Menu { hwnd: menu.hwnd, placement });
                 }
-                std::thread::sleep(Duration::from_millis(16));
+                std::thread::sleep(Duration::from_millis(8));
             }
             #[cfg(test)]
-            println!("tray menu lookup at {source:?}, expected PID(s) {pids:?}, before {before:?}, after {:?}", native_menus());
-            // Apps with a custom popup may still show their menu at the original icon.
+            println!("tray menu lookup at {source:?}, expected PID(s) {pids:?}, before {before:?}, after {:?}", native_menus(&pids));
+            close_flyout();
+            // No popup: the app opened a window (or showed nothing we can move).
             Some(ClickResult::Unobserved)
-        } else {
-            target.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId).ok()?.Invoke().ok()?;
-            Some(ClickResult::Invoked)
         }
     }
 }
@@ -303,6 +339,8 @@ struct NativeMenu {
     hwnd: HWND,
     pid: u32,
     rect: RECT,
+    /// A classic Win32 menu (`#32768`); else the app's own popup window.
+    classic: bool,
 }
 
 impl NativeMenu {
@@ -314,27 +352,34 @@ impl NativeMenu {
     }
 }
 
-fn native_menus() -> Vec<NativeMenu> {
+/// Visible popups: every classic menu, plus menu-sized captionless popup windows of `pids`
+/// (Qt, Chromium, XAML and other custom tray menus and flyouts).
+fn native_menus(pids: &[u32]) -> Vec<NativeMenu> {
     unsafe extern "system" fn collect(hwnd: HWND, lp: LPARAM) -> BOOL {
+        let (menus, pids) = &mut *(lp.0 as *mut (Vec<NativeMenu>, &[u32]));
         if IsWindowVisible(hwnd).as_bool() {
             let mut class = [0u16; 32];
             let n = GetClassNameW(hwnd, &mut class).max(0) as usize;
-            if class[..n].iter().copied().eq("#32768".encode_utf16()) {
-                let mut rect = RECT::default();
-                if GetWindowRect(hwnd, &mut rect).is_ok() {
-                    let mut pid = 0;
-                    GetWindowThreadProcessId(hwnd, Some(&mut pid));
-                    (*(lp.0 as *mut Vec<NativeMenu>)).push(NativeMenu { hwnd, pid, rect });
+            let classic = class[..n].iter().copied().eq("#32768".encode_utf16());
+            let mut pid = 0;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            let mut rect = RECT::default();
+            if (classic || pids.contains(&pid)) && GetWindowRect(hwnd, &mut rect).is_ok() {
+                let style = WINDOW_STYLE(GetWindowLongW(hwnd, GWL_STYLE) as u32);
+                let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+                let popup = style.contains(WS_POPUP) && !style.contains(WS_CAPTION) && (40..=900).contains(&w) && (20..=1400).contains(&h);
+                if classic || popup {
+                    menus.push(NativeMenu { hwnd, pid, rect, classic });
                 }
             }
         }
         BOOL(1)
     }
-    let mut menus = Vec::new();
+    let mut state: (Vec<NativeMenu>, &[u32]) = (Vec::new(), pids);
     unsafe {
-        let _ = EnumWindows(Some(collect), LPARAM(&mut menus as *mut Vec<NativeMenu> as isize));
+        let _ = EnumWindows(Some(collect), LPARAM(&mut state as *mut _ as isize));
     }
-    menus
+    state.0
 }
 
 fn popup_origin(anchor: POINT, size: (i32, i32), work: RECT) -> POINT {
@@ -360,7 +405,7 @@ fn place_menu(menu: HWND, anchor: POINT) -> windows::core::Result<()> {
     }
 }
 
-/// For the dry-run test: open the flyout, list the icon names Islet would match, close it.
+/// For the dry-run test: open the flyout, list the icon names Piko would match, close it.
 #[cfg(test)]
 fn flyout_names() -> Option<(String, Vec<String>)> {
     unsafe {
@@ -429,7 +474,7 @@ mod tests {
             assert!(GetMonitorInfoW(MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST), &mut monitor).as_bool());
             let work = monitor.rcWork;
             let anchor = POINT { x: (work.left + work.right) / 2, y: work.top + 120 };
-            let Some(ClickResult::Menu { hwnd: menu, placement }) = super::uia_click(&t.name, &t.exe, Some(anchor)) else {
+            let Some(ClickResult::Menu { hwnd: menu, placement }) = super::uia_click(&t.name, &t.exe, anchor, true) else {
                 panic!("native popup");
             };
             std::thread::sleep(Duration::from_millis(220));

@@ -23,7 +23,7 @@ fn post(gen: u64, text: String, append: bool, done: bool, err: bool) {
 fn client() -> Option<windows::Web::Http::HttpClient> {
     let c = windows::Web::Http::HttpClient::new().ok()?;
     if let Ok(h) = c.DefaultRequestHeaders() {
-        let _ = h.UserAgent().and_then(|ua| ua.TryParseAdd(&HSTRING::from("Islet/0.1 (open-source notch for Windows)")));
+        let _ = h.UserAgent().and_then(|ua| ua.TryParseAdd(&HSTRING::from(format!("Piko/{} (Windows)", env!("CARGO_PKG_VERSION")))));
     }
     Some(c)
 }
@@ -34,7 +34,7 @@ fn vertex(key: &str) -> bool {
 }
 
 fn vertex_base() -> String {
-    std::env::var("ISLET_VERTEX_BASE").unwrap_or_else(|_| "https://aiplatform.googleapis.com".into())
+    std::env::var("PIKO_VERTEX_BASE").unwrap_or_else(|_| "https://aiplatform.googleapis.com".into())
 }
 
 /// "100 USD" → "1,612,345 IDR" (rates published daily by the European Central Bank).
@@ -90,12 +90,12 @@ impl Provider {
             Provider::Claude => "claude-opus-5-5",
         }
     }
-    /// ponytail: dev-only knobs (ISLET_GEMINI_BASE / ISLET_OPENAI_BASE / ISLET_CLAUDE_BASE) point Ask at local stand-ins for tests.
+    /// ponytail: dev-only knobs (PIKO_GEMINI_BASE / PIKO_OPENAI_BASE / PIKO_CLAUDE_BASE) point Ask at local stand-ins for tests.
     fn base(self) -> String {
         let (var, real) = match self {
-            Provider::Gemini => ("ISLET_GEMINI_BASE", "https://generativelanguage.googleapis.com"),
-            Provider::OpenAi => ("ISLET_OPENAI_BASE", "https://api.openai.com"),
-            Provider::Claude => ("ISLET_CLAUDE_BASE", "https://api.anthropic.com"),
+            Provider::Gemini => ("PIKO_GEMINI_BASE", "https://generativelanguage.googleapis.com"),
+            Provider::OpenAi => ("PIKO_OPENAI_BASE", "https://api.openai.com"),
+            Provider::Claude => ("PIKO_CLAUDE_BASE", "https://api.anthropic.com"),
         };
         std::env::var(var).unwrap_or_else(|_| real.into())
     }
@@ -132,10 +132,12 @@ fn system_prompt(translate_to: Option<&str>) -> String {
             "You translate text. Detect the language of the user's message and translate it into {t}. \
              If it is already in {t}, translate it into English instead. Reply with only the translation, no notes."
         ),
-        None => "You are Islet, a helpful assistant living in a small notch at the top of a Windows PC. \
-                 Answer directly and briefly (under 120 words unless asked for more). Plain text only: no markdown, \
-                 no headings, no bullet symbols."
-            .into(),
+        None => format!(
+            "You are {}, a helpful assistant living in a small notch at the top of a Windows PC. \
+             Answer directly and briefly (under 120 words unless asked for more). Plain text only: no markdown, \
+             no headings, no bullet symbols.",
+            crate::APP_NAME
+        ),
     }
 }
 
@@ -239,7 +241,7 @@ fn stream(gen: u64, p: Provider, key: &str, model: &str, prompt: &str, translate
     use windows::Web::Http::*;
     let name = p.name();
     let offline = |_| format!("Couldn't reach {name}. Check your connection.");
-    let uri = windows::Foundation::Uri::CreateUri(&HSTRING::from(p.stream_url(model, &key))).map_err(|_| "Bad model name".to_string())?;
+    let uri = windows::Foundation::Uri::CreateUri(&HSTRING::from(p.stream_url(model, key))).map_err(|_| "Bad model name".to_string())?;
     let req = HttpRequestMessage::Create(&HttpMethod::Post().map_err(offline)?, &uri).map_err(offline)?;
     let body = HttpStringContent::CreateFromStringWithEncodingAndMediaType(&HSTRING::from(request_body(p, model, prompt, translate_to)), UnicodeEncoding::Utf8, &HSTRING::from("application/json")).map_err(offline)?;
     req.SetContent(&body).map_err(offline)?;
@@ -382,7 +384,7 @@ mod tests {
         assert_eq!(o["messages"][1]["content"], "hi");
         let c: serde_json::Value = serde_json::from_str(&request_body(Provider::Claude, "claude-opus-5-5", "hi", None)).unwrap();
         assert_eq!(c["model"], "claude-opus-5-5");
-        assert!(c["system"].as_str().unwrap().contains("Islet"));
+        assert!(c["system"].as_str().unwrap().contains(crate::APP_NAME));
         assert_eq!(c["messages"][0]["content"], "hi");
         assert_eq!(c["output_config"]["effort"], "low");
         assert_eq!(c["fallbacks"], "default");

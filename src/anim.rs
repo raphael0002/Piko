@@ -1,5 +1,41 @@
 //! Damped-spring animation. Frame-rate independent: integrates in fixed 1/480 s
 //! sub-steps, so 60 Hz and 240 Hz displays produce the same curve.
+//!
+//! Motion profiles (Settings → Appearance): every spring passes through `profiled`,
+//! so one setting re-times the whole UI. Snappy shortens and calms, Expressive lengthens
+//! and adds bounce, Reduced (also chosen by Windows' "Animation effects" off) keeps short
+//! motion but removes every bounce and elastic kick.
+
+use std::sync::atomic::{AtomicU8, Ordering};
+
+static PROFILE: AtomicU8 = AtomicU8::new(1);
+
+/// 0 snappy, 1 balanced, 2 expressive, 3 reduced (critically damped, no kicks).
+pub fn set_profile(p: u8) {
+    PROFILE.store(p.min(3), Ordering::Relaxed);
+}
+
+/// (stiffness, damping) re-timed for the current profile. Inverts `spring()`:
+/// duration = 2π/√k, bounce = 1 − c·duration/4π.
+fn profiled(params: (f32, f32)) -> (f32, f32) {
+    profiled_with(PROFILE.load(Ordering::Relaxed), params)
+}
+
+fn profiled_with(profile: u8, (k, c): (f32, f32)) -> (f32, f32) {
+    let (dur_mul, bounce_mul) = match profile {
+        0 => (0.82, 0.55),
+        2 => (1.12, 1.45),
+        3 => (0.85, 0.0),
+        _ => return (k, c),
+    };
+    if k <= 0.0 {
+        return (k, c);
+    }
+    let d = std::f32::consts::TAU / k.sqrt();
+    let bounce = 1.0 - c * d / (2.0 * std::f32::consts::TAU);
+    let b = if bounce > 0.0 { (bounce * bounce_mul).min(0.6) } else { bounce.max(0.0) * bounce_mul.min(1.0) };
+    spring(d * dur_mul, b)
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct Spring {
@@ -31,29 +67,39 @@ pub const INTERACTIVE: (f32, f32) = spring(0.15, 0.14);
 // stretches sideways first, like the iPhone's Dynamic Island.
 // Matches macOS notch apps (boring.notch: open `.spring(response: 0.42, dampingFraction: 0.8)`,
 // close critically damped): one soft overshoot on the way out, none on the way back.
-pub const EXPAND_W: (f32, f32) = spring(0.38, 0.22);
-pub const EXPAND: (f32, f32) = spring(0.42, 0.2);
-pub const COLLAPSE: (f32, f32) = spring(0.38, 0.0);
-pub const PEEK: (f32, f32) = spring(0.42, 0.32);
-pub const LIFT: (f32, f32) = spring(0.24, 0.4);
+// Notch tokens (Dynamic Notch design reference): duration in seconds, bounce.
+/// `notch.expand`: idle → compact → expanded. Width runs a touch quicker so the island
+/// stretches sideways first (its overshoot is what the height squash answers).
+// Measured on the real app: these land within 1 DIP in ~0.3 s (was ~0.53 s).
+pub const EXPAND_W: (f32, f32) = spring(0.27, 0.14);
+pub const EXPAND: (f32, f32) = spring(0.30, 0.15);
+/// `notch.collapse`: any shrink back, no overshoot.
+pub const COLLAPSE: (f32, f32) = spring(0.24, 0.0);
+/// `notch.alert`: an alert or a new live activity arrives (peeks, bubbles splitting off).
+pub const ALERT: (f32, f32) = spring(0.36, 0.24);
+/// `notch.hover`: hover grow / press feedback.
+pub const HOVER: (f32, f32) = spring(0.24, 0.18);
 pub const FADE: (f32, f32) = spring(0.26, 0.0);
 pub const SLOW_FADE: (f32, f32) = spring(0.42, 0.0);
-/// Content reveal when the island opens: quick, so content arrives with the shape.
-pub const REVEAL: (f32, f32) = spring(0.34, 0.0);
+/// `content.in`: content follows the shell (scale 0.92 → 1, blur 8 → 0).
+pub const REVEAL: (f32, f32) = spring(0.22, 0.0);
+/// `content.out`: content leaves before the shell shrinks.
+pub const CONTENT_OUT: (f32, f32) = spring(0.10, 0.0);
+/// A bubble absorbed back into the notch: quick, no bounce, so it's gone before the shell grows.
+pub const MERGE: (f32, f32) = spring(0.16, 0.0);
 /// Volume/brightness bar: tracks the key repeat (~30 Hz) without lagging behind it.
 pub const LEVEL: (f32, f32) = spring(0.12, 0.0);
 pub const SCROLL: (f32, f32) = SMOOTH;
 pub const POP: (f32, f32) = spring(0.36, 0.5);
 pub const WOBBLE: (f32, f32) = spring(0.22, 0.75);
-/// Liquid settling: unhurried, a little overshoot (the slosh).
-pub const WATER: (f32, f32) = spring(0.9, 0.28);
 
 impl Spring {
     pub const fn new(v: f32, eps: f32) -> Self {
         Self { value: v, target: v, vel: 0.0, k: 400.0, c: 30.0, eps }
     }
 
-    pub fn to(&mut self, target: f32, (k, c): (f32, f32)) {
+    pub fn to(&mut self, target: f32, params: (f32, f32)) {
+        let (k, c) = profiled(params);
         self.target = target;
         self.k = k;
         self.c = c;
@@ -66,9 +112,13 @@ impl Spring {
     }
 
     pub fn kick(&mut self, velocity: f32, params: (f32, f32)) {
+        if PROFILE.load(Ordering::Relaxed) == 3 {
+            return; // reduced motion: no elastic kicks
+        }
+        let (k, c) = profiled(params);
         self.vel += velocity;
-        self.k = params.0;
-        self.c = params.1;
+        self.k = k;
+        self.c = c;
     }
 
     pub fn settled(&self) -> bool {
@@ -115,7 +165,8 @@ mod tests {
         let mut s = Spring::new(0.0, 0.01);
         s.to(100.0, EXPAND);
         let (s, peak) = run(s, 1.5);
-        assert!(peak > 101.0 && peak < 115.0, "peak {peak}");
+        // notch.expand (bounce 0.15): a small, visible overshoot (~0.6 %).
+        assert!(peak > 100.2 && peak < 103.0, "peak {peak}");
         assert!(s.settled(), "{s:?}");
     }
 
@@ -146,6 +197,61 @@ mod tests {
         let (k, c) = spring(0.5, 0.3);
         assert!((k - 157.9).abs() < 0.1, "{k}");
         assert!((c - 17.6).abs() < 0.1, "{c}");
+    }
+
+    #[test]
+    fn profiles_retime_without_changing_balanced() {
+        // Balanced is the identity; the inverse mapping round-trips Apple's conversion.
+        assert_eq!(profiled_with(1, EXPAND), EXPAND);
+        let (k, c) = profiled_with(0, EXPAND);
+        let d = std::f32::consts::TAU / k.sqrt();
+        assert!((d - 0.30 * 0.82).abs() < 0.01, "snappy is shorter: {d}");
+        let b = 1.0 - c * d / (2.0 * std::f32::consts::TAU);
+        assert!((b - 0.15 * 0.55).abs() < 0.01, "and calmer: {b}");
+        // Critically damped springs never gain bounce.
+        let (k, c) = profiled_with(2, COLLAPSE);
+        let d = std::f32::consts::TAU / k.sqrt();
+        assert!((1.0 - c * d / (2.0 * std::f32::consts::TAU)).abs() < 0.01);
+    }
+
+    #[test]
+    fn reduced_profile_never_bounces() {
+        for p in [EXPAND, ALERT, HOVER, POP, WOBBLE] {
+            let (k, c) = profiled_with(3, p);
+            let d = std::f32::consts::TAU / k.sqrt();
+            let bounce = 1.0 - c * d / (2.0 * std::f32::consts::TAU);
+            assert!(bounce.abs() < 0.01, "{p:?} still bounces: {bounce}");
+        }
+        // ...and still moves (no snapping): duration stays above zero.
+        let (k, _) = profiled_with(3, EXPAND);
+        assert!(k > 0.0 && k < 1e5);
+    }
+
+    #[test]
+    fn tokens_are_snappy() {
+        // Tuned shorter than the reference (0.50 / 0.40 / 0.55 s) for a desktop pointer, with the
+        // same character: a little bounce opening and on alerts, none closing.
+        let dur = |(k, _): (f32, f32)| std::f32::consts::TAU / k.sqrt();
+        let bounce = |p: (f32, f32)| 1.0 - p.1 * dur(p) / (2.0 * std::f32::consts::TAU);
+        assert!(dur(EXPAND) <= 0.41 && (0.1..0.2).contains(&bounce(EXPAND)));
+        assert!(dur(COLLAPSE) <= 0.33 && bounce(COLLAPSE).abs() < 0.01);
+        assert!(dur(ALERT) <= 0.46 && bounce(ALERT) > bounce(EXPAND));
+        assert!(dur(MERGE) < dur(COLLAPSE));
+    }
+
+    #[test]
+    fn retarget_keeps_velocity() {
+        // Reversing mid-flight continues from the current position and speed: no jump.
+        let mut s = Spring::new(0.0, 0.01);
+        s.to(100.0, EXPAND);
+        for _ in 0..12 {
+            s.step(1.0 / 120.0);
+        }
+        let (pos, vel) = (s.value, s.vel);
+        s.to(0.0, COLLAPSE);
+        assert_eq!((s.value, s.vel), (pos, vel));
+        s.step(1.0 / 120.0);
+        assert!((s.value - pos).abs() < vel.abs() / 120.0 + 1.0, "continuous");
     }
 
     #[test]

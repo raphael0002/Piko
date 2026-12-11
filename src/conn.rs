@@ -1,7 +1,7 @@
 //! Wi-Fi and Bluetooth lists for the quick panel, through Windows' own APIs
 //! (Windows.Devices.WiFi, Windows.Devices.Bluetooth / Enumeration). Everything runs on worker
 //! threads; results come back as `WM_APP_CONN` (Box<ConnEvent>). A Wi-Fi password typed in the
-//! notch goes straight to Windows (which stores it in the network profile); Islet keeps nothing.
+//! notch goes straight to Windows (which stores it in the network profile); Piko keeps nothing.
 
 use windows::core::{Error, IInspectable, Interface, Result as WinResult, GUID, HSTRING};
 use windows::Devices::Enumeration::{
@@ -79,10 +79,21 @@ fn networks(a: &windows::Devices::WiFi::WiFiAdapter) -> Result<Vec<Net>, String>
 pub fn scan_wifi() {
     std::thread::spawn(|| {
         crate::sys::com_mta();
-        let r = adapter().and_then(|a| {
-            let _ = a.ScanAsync().and_then(|o| o.join());
-            networks(&a)
-        });
+        // Right after start-up, waking or the radio turning on, Windows can list no adapter yet
+        // (or an empty report): try again a few times before saying so.
+        let mut r = Err(String::new());
+        for attempt in 0..4 {
+            if attempt > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(600));
+            }
+            r = adapter().and_then(|a| {
+                let _ = a.ScanAsync().and_then(|o| o.join());
+                networks(&a)
+            });
+            if r.as_ref().is_ok_and(|l| !l.is_empty()) || r.as_ref().is_err_and(|e| e.starts_with("Allow")) {
+                break;
+            }
+        }
         post(ConnEvent::Wifi(r));
     });
 }
@@ -357,7 +368,8 @@ mod tests {
     }
 
     #[test]
-    fn lists_are_readable() {
+    #[ignore = "reads the Bluetooth and Wi-Fi radios; hangs on machines without them (CI)"]
+    fn native_lists_are_readable() {
         crate::sys::com_mta();
         match super::bt_devices(false) {
             Ok(bt) => assert!(bt.iter().all(|b| b.paired && !b.name.is_empty())),

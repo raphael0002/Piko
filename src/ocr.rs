@@ -37,18 +37,18 @@ pub fn start() {
         let r = mi.rcMonitor;
         let (w, h) = (r.right - r.left, r.bottom - r.top);
         let Some(px) = grab(r.left, r.top, w, h) else { return };
-        let dim: Vec<u8> = px.chunks_exact(4).flat_map(|p| [(p[0] as u16 * 9 / 20) as u8, (p[1] as u16 * 9 / 20) as u8, (p[2] as u16 * 9 / 20) as u8, 255]).collect();
+        let dim: Vec<u8> = px.as_chunks::<4>().0.iter().flat_map(|p| [(p[0] as u16 * 9 / 20) as u8, (p[1] as u16 * 9 / 20) as u8, (p[2] as u16 * 9 / 20) as u8, 255]).collect();
 
         let inst = windows::Win32::System::LibraryLoader::GetModuleHandleW(None).unwrap_or_default();
         let wc = WNDCLASSW {
             lpfnWndProc: Some(wndproc),
             hInstance: inst.into(),
-            lpszClassName: w!("IsletOcr"),
+            lpszClassName: w!("PikoOcr"),
             hCursor: LoadCursorW(None, IDC_CROSS).unwrap_or_default(),
             ..Default::default()
         };
         RegisterClassW(&wc);
-        let Ok(hwnd) = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, w!("IsletOcr"), w!("Islet text capture"), WS_POPUP, r.left, r.top, w, h, None, None, Some(inst.into()), None) else {
+        let Ok(hwnd) = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, w!("PikoOcr"), w!("Piko text capture"), WS_POPUP, r.left, r.top, w, h, None, None, Some(inst.into()), None) else {
             return;
         };
         SHOT.with(|s| *s.borrow_mut() = Some(Shot { hwnd, mon: r, px, dim, drag: None }));
@@ -58,14 +58,22 @@ pub fn start() {
     }
 }
 
-/// Screen pixels (top-down BGRA) of a rectangle in physical coordinates.
-fn grab(x: i32, y: i32, w: i32, h: i32) -> Option<Vec<u8>> {
+/// Screen pixels (top-down BGRA) of a rectangle in physical coordinates. Also the genie's copy of
+/// a window that is minimizing (`dock::flight`).
+pub fn grab(x: i32, y: i32, w: i32, h: i32) -> Option<Vec<u8>> {
+    grab_with(x, y, w, h, true)
+}
+
+/// `grab`, with layered windows (`CAPTUREBLT`) or without. Without is cheaper and never makes the
+/// pointer flicker; it suits a rectangle that only an ordinary window covers.
+pub fn grab_with(x: i32, y: i32, w: i32, h: i32, layered: bool) -> Option<Vec<u8>> {
     unsafe {
         let screen = GetDC(None);
         let mem = CreateCompatibleDC(Some(screen));
         let bmp = CreateCompatibleBitmap(screen, w, h);
         let old = SelectObject(mem, bmp.into());
-        let ok = BitBlt(mem, 0, 0, w, h, Some(screen), x, y, SRCCOPY | CAPTUREBLT).is_ok();
+        let rop = if layered { SRCCOPY | CAPTUREBLT } else { SRCCOPY };
+        let ok = BitBlt(mem, 0, 0, w, h, Some(screen), x, y, rop).is_ok();
         let mut px = vec![0u8; (w * h * 4) as usize];
         let mut bi = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() },
@@ -126,7 +134,7 @@ pub fn recognize(px: Vec<u8>, w: u32, h: u32) -> windows::core::Result<String> {
         let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
     }
     let mut px = px;
-    for p in px.chunks_exact_mut(4) {
+    for p in px.as_chunks_mut::<4>().0 {
         p[3] = 255; // GDI leaves alpha at 0; the engine would read that as transparent
     }
     let (px, w, h) = if h < 48 { (upscale2(&px, w, h), w * 2, h * 2) } else { (px, w, h) };
@@ -292,7 +300,7 @@ mod tests {
             let font = CreateFontW(36, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, windows::core::w!("Segoe UI"));
             let oldf = SelectObject(mem, font.into());
             SetBkMode(mem, TRANSPARENT);
-            let mut t: Vec<u16> = "Hello Islet 2026".encode_utf16().collect();
+            let mut t: Vec<u16> = "Hello Piko 2026".encode_utf16().collect();
             let mut rc = windows::Win32::Foundation::RECT { left: 10, top: 8, right: w, bottom: h };
             DrawTextW(mem, &mut t, &mut rc, DT_LEFT | DT_SINGLELINE);
             let mut px = vec![0u8; (w * h * 4) as usize];
@@ -311,6 +319,6 @@ mod tests {
             px
         };
         let text = super::recognize(px, w as u32, h as u32).expect("ocr engine");
-        assert!(text.contains("Hello") && text.contains("Islet"), "got {text:?}");
+        assert!(text.contains("Hello") && text.contains("Piko"), "got {text:?}");
     }
 }

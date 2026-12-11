@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "IsletCompanion"
+rootProject.name = "PikoCompanion"
 include(":app")

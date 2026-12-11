@@ -1,13 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- The Piko mark (brand/piko-logo/01-logo/svg/piko-white.svg), centred in the adaptive icon's
+     safe zone at the same share of the tile as the kit's app icon. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Approved app-icon symbol, centred in the adaptive icon safe area. -->
-    <group android:scaleX="0.333333" android:scaleY="0.333333"
-        android:translateX="11.333333" android:translateY="11.333333">
-        <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd"
-            android:pathData="M79.2,84.8H176.8C200.8,84.8 217.6,103.2 217.6,128C217.6,152.8 200.8,171.2 176.8,171.2H79.2C55.2,171.2 38.4,152.8 38.4,128C38.4,103.2 55.2,84.8 79.2,84.8ZM106.4,120.8C106.4,116.82 109.62,113.6 113.6,113.6C117.58,113.6 120.8,116.82 120.8,120.8V137.6C120.8,141.58 117.58,144.8 113.6,144.8C109.62,144.8 106.4,141.58 106.4,137.6V120.8ZM143.2,120.8C143.2,116.82 146.42,113.6 150.4,113.6C154.38,113.6 157.6,116.82 157.6,120.8V137.6C157.6,141.58 154.38,144.8 150.4,144.8C146.42,144.8 143.2,141.58 143.2,137.6V120.8Z" />
+    <group android:scaleX="0.21" android:scaleY="0.21"
+        android:translateX="27.12" android:translateY="27.12">
+        <path android:fillColor="#FFFFFFFF"
+            android:pathData="M96,40H150A32,32 0,0 1,181.63 67.12A20,20 0,0 0,202.48 84.04A28,28 0,1 1,178.58 123.74A34,34 0,0 0,147.72 104H96A32,32 0,0 1,96 40ZM160,216H106A32,32 0,0 1,74.37 188.88A20,20 0,0 0,53.52 171.96A28,28 0,1 1,77.42 132.26A34,34 0,0 0,108.28 152H160A32,32 0,0 1,160 216Z" />
     </group>
 </vector>

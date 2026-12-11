@@ -13,16 +13,16 @@
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <!-- Always-on clipboard (optional, advanced): READ_LOGS is granted only over USB by the user's PC,
-         and "display over other apps" lets Islet read a copy for a split second. -->
+         and "display over other apps" lets Piko read a copy for a split second. -->
     <uses-permission android:name="android.permission.READ_LOGS" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
     <application
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
-        android:label="Islet"
+        android:label="Piko"
         android:supportsRtl="true"
-        android:theme="@style/Theme.Islet">
+        android:theme="@style/Theme.Piko">
 
         <activity
             android:name=".MainActivity"
@@ -33,13 +33,13 @@
             </intent-filter>
         </activity>
 
-        <!-- "Share → Islet": text, links, photos and files go to the PC. -->
+        <!-- "Share → Piko": text, links, photos and files go to the PC. -->
         <activity
             android:name=".ShareActivity"
             android:exported="true"
             android:label="Send to PC"
             android:excludeFromRecents="true"
-            android:theme="@style/Theme.Islet.Invisible">
+            android:theme="@style/Theme.Piko.Invisible">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -58,7 +58,7 @@
             android:exported="false"
             android:excludeFromRecents="true"
             android:taskAffinity=""
-            android:theme="@style/Theme.Islet.Invisible" />
+            android:theme="@style/Theme.Piko.Invisible" />
 
         <service
             android:name=".LinkService"
@@ -68,7 +68,7 @@
         <service
             android:name=".NotifListener"
             android:exported="true"
-            android:label="Islet: show phone notifications on the PC"
+            android:label="Piko: show phone notifications on the PC"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />
@@ -78,7 +78,7 @@
         <service
             android:name=".ClipTile"
             android:exported="true"
-            android:icon="@drawable/ic_stat_islet"
+            android:icon="@drawable/ic_stat_piko"
             android:label="Send clipboard"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>

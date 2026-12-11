@@ -28,6 +28,10 @@ pub struct Snap {
     pub at: Instant,
     pub can_seek: bool,
     pub key: u64,
+    /// Every app with a media session: (id, name). The notch can switch between them.
+    pub sessions: Vec<(String, String)>,
+    /// This session's id.
+    pub source: String,
 }
 
 impl Snap {
@@ -43,6 +47,8 @@ struct State {
     tokens: [i64; 3],
     art_key: u64,
     art_done: bool,
+    /// A session the user picked; followed while it exists, else Windows' current one.
+    picked: Option<String>,
 }
 
 static MEDIA: OnceLock<Mutex<State>> = OnceLock::new();
@@ -64,7 +70,7 @@ pub fn start() {
             rebind();
             Ok(())
         }));
-        let _ = MEDIA.set(Mutex::new(State { mgr, session: None, tokens: [0; 3], art_key: 0, art_done: false }));
+        let _ = MEDIA.set(Mutex::new(State { mgr, session: None, tokens: [0; 3], art_key: 0, art_done: false, picked: None }));
         rebind();
     });
 }
@@ -72,7 +78,14 @@ pub fn start() {
 fn rebind() {
     {
         let Some(mut st) = state() else { return };
-        let cur = st.mgr.GetCurrentSession().ok();
+        let picked = st.picked.clone().and_then(|id| {
+            let all = st.mgr.GetSessions().ok()?;
+            (0..all.Size().ok()?).filter_map(|i| all.GetAt(i).ok()).find(|s| s.SourceAppUserModelId().is_ok_and(|a| a == id))
+        });
+        if picked.is_none() {
+            st.picked = None; // the picked app closed its session: follow Windows again
+        }
+        let cur = picked.or_else(|| st.mgr.GetCurrentSession().ok());
         if cur.is_some() && cur == st.session {
             drop(st);
             return refresh();
@@ -151,7 +164,10 @@ fn read(s: &Session) -> Option<Snap> {
     }
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     (&title, &artist, &album).hash(&mut hasher);
+    let source = s.SourceAppUserModelId().map(|a| a.to_string()).unwrap_or_default();
     Some(Snap {
+        sessions: sessions(),
+        source,
         title,
         artist,
         app: s.SourceAppUserModelId().map(|a| pretty_app(&a.to_string())).unwrap_or_default(),
@@ -215,9 +231,30 @@ fn fetch_art(s: Session, key: u64) {
     }
 }
 
+/// Apps with a media session right now: (id, friendly name).
+fn sessions() -> Vec<(String, String)> {
+    let Some(st) = state() else { return Vec::new() };
+    let Ok(all) = st.mgr.GetSessions() else { return Vec::new() };
+    (0..all.Size().unwrap_or(0))
+        .filter_map(|i| all.GetAt(i).ok())
+        .filter_map(|s| s.SourceAppUserModelId().ok().map(|a| a.to_string()))
+        .map(|id| (id.clone(), pretty_app(&id)))
+        .collect()
+}
+
+/// Follow another app's session (the media page's source menu).
+pub fn pick(id: String) {
+    std::thread::spawn(move || {
+        sys::com_mta();
+        if let Some(mut st) = state() {
+            st.picked = Some(id);
+        }
+        rebind();
+    });
+}
+
 pub enum Cmd {
     Toggle,
-    Pause,
     Next,
     Prev,
     Seek(i64, i64), // (ms, start_ticks)
@@ -228,7 +265,6 @@ pub fn command(c: Cmd) {
     // Fire-and-forget; the session's change events report the result.
     let _ = match c {
         Cmd::Toggle => s.TryTogglePlayPauseAsync().map(|_| ()),
-        Cmd::Pause => s.TryPauseAsync().map(|_| ()),
         Cmd::Next => s.TrySkipNextAsync().map(|_| ()),
         Cmd::Prev => s.TrySkipPreviousAsync().map(|_| ()),
         Cmd::Seek(ms, start) => s.TryChangePlaybackPositionAsync(start + ms * 10_000).map(|_| ()),

@@ -20,7 +20,8 @@ pub const SPIN: usize = 12; // dizzy spirals
 pub const TEAR: usize = 13; // a tear under one eye
 pub const BLUSH: usize = 14; // pink cheeks
 pub const BOUNCE: usize = 15; // hop up and down (laughing)
-pub const N: usize = 16;
+pub const ROLL: usize = 16; // head tilt: one eye higher than the other (curious, thinking)
+pub const N: usize = 17;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Expr {
@@ -43,17 +44,31 @@ pub enum Expr {
     Shy,
     Dizzy,
     Wave,
+    /// Big bright eyes and a hop: something good happened.
+    Excited,
+    /// Looks up and aside, head tilted, a small "hm" mouth.
+    Thinking,
+    /// Squeezed eyes and a wide mouth: about to doze off.
+    Yawn,
+    /// Half-closed eyes, a sideways smile.
+    Smug,
+    /// One eye wider, head tilted: what's that?
+    Curious,
 }
 
 /// Every expression, in the order the Settings preview shows them.
-pub const SHOWCASE: [Expr; 16] = [
+pub const SHOWCASE: [Expr; 21] = [
     Expr::LookLeft,
     Expr::LookRight,
     Expr::LookUp,
+    Expr::Curious,
+    Expr::Thinking,
     Expr::Happy,
+    Expr::Excited,
     Expr::Laugh,
     Expr::Surprised,
     Expr::Wink,
+    Expr::Smug,
     Expr::Love,
     Expr::Stars,
     Expr::Squint,
@@ -62,6 +77,7 @@ pub const SHOWCASE: [Expr; 16] = [
     Expr::Sad,
     Expr::Grumpy,
     Expr::Dizzy,
+    Expr::Yawn,
     Expr::Sleepy,
 ];
 
@@ -152,6 +168,40 @@ impl Expr {
                 t[MOUTH_SMILE] = 1.0;
                 t[BLUSH] = 0.4;
             }
+            Expr::Excited => {
+                t[OPEN] = 1.25;
+                t[WIDTH] = 1.15;
+                t[MOUTH_SMILE] = 1.1;
+                t[BOUNCE] = 0.7;
+                t[BLUSH] = 0.3;
+            }
+            Expr::Thinking => {
+                t[GX] = -0.7;
+                t[GY] = -0.8;
+                t[ROLL] = -0.6;
+                t[TILT] = 0.2;
+                t[MOUTH_O] = 0.3;
+            }
+            Expr::Yawn => {
+                t[OPEN] = 0.25;
+                t[WIDTH] = 1.2;
+                t[MOUTH_O] = 1.2;
+                t[TILT] = -0.3;
+                t[ROLL] = 0.3;
+            }
+            Expr::Smug => {
+                t[OPEN] = 0.55;
+                t[WIDTH] = 1.15;
+                t[MOUTH_SMILE] = 0.55;
+                t[GX] = 0.45;
+                t[ROLL] = 0.35;
+            }
+            Expr::Curious => {
+                t[ASYM] = 0.7;
+                t[ROLL] = 0.8;
+                t[GX] = 0.6;
+                t[OPEN] = 1.1;
+            }
         }
         t
     }
@@ -160,8 +210,9 @@ impl Expr {
     /// pop in, soft ones melt in.
     pub fn spring(self) -> (f32, f32) {
         match self {
-            Expr::Surprised | Expr::Dizzy | Expr::Laugh | Expr::Stars => crate::anim::spring(0.34, 0.32),
-            Expr::Sleepy | Expr::Doze | Expr::Sad | Expr::Shy => crate::anim::spring(0.75, 0.0),
+            Expr::Surprised | Expr::Dizzy | Expr::Laugh | Expr::Stars | Expr::Excited => crate::anim::spring(0.34, 0.32),
+            Expr::Sleepy | Expr::Doze | Expr::Sad | Expr::Shy | Expr::Yawn => crate::anim::spring(0.75, 0.0),
+            Expr::Curious | Expr::Thinking => crate::anim::spring(0.55, 0.18),
             _ => crate::anim::spring(0.46, 0.22),
         }
     }
@@ -170,7 +221,8 @@ impl Expr {
     pub fn hold_ms(self) -> u32 {
         match self {
             Expr::LookLeft | Expr::LookRight | Expr::LookUp => 1300,
-            Expr::Laugh | Expr::Dizzy | Expr::Stars => 1900,
+            Expr::Laugh | Expr::Dizzy | Expr::Stars | Expr::Thinking => 1900,
+            Expr::Yawn => 1500,
             _ => 1600,
         }
     }
@@ -207,14 +259,20 @@ pub fn idle_pick(r: u32, m: &Moment) -> Expr {
         (Expr::Laugh, 3),
         (Expr::Sleepy, 4),
         (Expr::Dizzy, 1),
+        (Expr::Curious, 6),
+        (Expr::Thinking, 6),
+        (Expr::Smug, 3),
+        (Expr::Excited, 2),
     ];
     let mut bump = |e: Expr, w: u32| pool.iter_mut().filter(|p| p.0 == e).for_each(|p| p.1 += w);
     if late {
         bump(Expr::Sleepy, 30);
+        bump(Expr::Thinking, 4); // night owl
     }
     if morning {
         bump(Expr::Happy, 12);
         bump(Expr::Laugh, 4);
+        bump(Expr::Excited, 4);
     }
     if festive || friday_evening {
         bump(Expr::Laugh, 8);

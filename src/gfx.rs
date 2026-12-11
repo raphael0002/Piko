@@ -79,9 +79,7 @@ impl IGeometrySource2DInterop_Impl for GeometrySource_Impl {
 struct Scene {
     _queue: Option<DispatcherQueueController>,
     _compositor: Compositor,
-    /// Equaliser bars animated by the compositor (DWM) — no CPU in our process.
-    bars: Vec<SpriteVisual>,
-    bar_brush: CompositionColorBrush,
+    root: ContainerVisual,
     _target: DesktopWindowTarget,
     visuals: [SpriteVisual; 2], // glass, content
     fill_visual: ShapeVisual,
@@ -89,6 +87,18 @@ struct Scene {
     paths: [CompositionPathGeometry; 3], // glass clip, fill shape, content clip
     _surface: CompositionDrawingSurface,
     interop: ICompositionDrawingSurfaceInterop,
+}
+
+/// Equaliser: rounded bars drawn and animated by the compositor. Heights are set a few dozen
+/// times a second from the audio level; DWM eases between them, so nothing here redraws.
+struct Bars {
+    visual: ShapeVisual,
+    geos: Vec<CompositionRoundedRectangleGeometry>,
+    shapes: Vec<CompositionSpriteShape>,
+    brush: CompositionColorBrush,
+    ease: CompositionEasingFunction,
+    /// Bar width and full height (px) of the current layout.
+    dims: Cell<(f32, f32)>,
 }
 
 pub struct Gfx {
@@ -103,15 +113,24 @@ pub struct Gfx {
     ui_font: HSTRING,
     icon_font: HSTRING,
     pub alpha: Cell<f32>,
+    /// Light mode, 0..1: neutral inks flip (white text turns near-black, black turns near-white)
+    /// while colours and images stay. Only the open notch sets it.
+    pub light: Cell<f32>,
     xf: Cell<Matrix3x2>,
     base: Cell<Matrix3x2>,
     px: Cell<(u32, u32)>,
     /// Last outline key: skip rebuilding the composition path when nothing moved.
-    shape_key: Cell<[f32; 9]>,
+    shape_key: Cell<[f32; 11]>,
     /// DirectWrite layouts reused across frames (text rarely changes).
     layouts: RefCell<HashMap<(String, u32, i32, u8, bool, u32, u32), IDWriteTextLayout>>,
     /// Where the compositor bars should be this frame (set during drawing).
     pub bars_at: Cell<Option<([f32; 4], Rgba)>>,
+    /// The equaliser, made on first use (only the notch ever shows one).
+    bars: RefCell<Option<Bars>>,
+    /// The equaliser is on screen (its level meter should run).
+    pub bars_on: Cell<bool>,
+    /// The Gaussian blur effect, made once and reused by every blurred transition.
+    blur: RefCell<Option<ID2D1Effect>>,
 }
 
 fn rect(x: f32, y: f32, w: f32, h: f32) -> D2D_RECT_F {
@@ -204,6 +223,86 @@ fn shared() -> Result<Shared> {
     }
 }
 
+/// The thread's compositor (every window's visuals come from it).
+pub fn compositor() -> Result<Compositor> {
+    Ok(shared()?.compositor)
+}
+
+/// A composition surface holding `px` (premultiplied BGRA, `w` × `h`) pixel for pixel.
+pub fn image_surface(w: u32, h: u32, px: &[u8]) -> Result<CompositionDrawingSurface> {
+    let s = shared()?;
+    unsafe {
+        let surface = s.gdev.CreateDrawingSurface(windows::Foundation::Size { Width: w as f32, Height: h as f32 }, DirectXPixelFormat::B8G8R8A8UIntNormalized, DirectXAlphaMode::Premultiplied)?;
+        let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
+        let mut off = POINT::default();
+        let dc: ID2D1DeviceContext = interop.BeginDraw(None, &mut off)?;
+        // 96 DPI: one DIP per pixel. The surface may sit inside an atlas at `off`.
+        dc.SetDpi(96.0, 96.0);
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT { format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            ..Default::default()
+        };
+        let bmp = dc.CreateBitmap(D2D_SIZE_U { width: w, height: h }, Some(px.as_ptr().cast()), w * 4, &props);
+        if let Ok(b) = &bmp {
+            let to = rect(off.x as f32, off.y as f32, w as f32, h as f32);
+            dc.DrawBitmap(b, Some(&to), 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None);
+        }
+        interop.EndDraw()?;
+        bmp?;
+        Ok(surface)
+    }
+}
+
+/// A composition path from a Direct2D path that `build` draws (pixels).
+pub fn path(build: impl FnOnce(&ID2D1GeometrySink)) -> Result<CompositionPath> {
+    let s = shared()?;
+    unsafe {
+        let g = s.factory.CreatePathGeometry()?;
+        let sink = g.Open()?;
+        build(&sink);
+        sink.Close()?;
+        let src: IGeometrySource2D = GeometrySource(g.cast()?).into();
+        CompositionPath::Create(&src)
+    }
+}
+
+/// `text` (`px` pixels high, semibold) in `ink` on a pill of `pill`, drawn once into a surface:
+/// (surface, width, height) in pixels.
+pub fn label_surface(text: &str, px: f32, ink: Rgba, pill: Rgba) -> Result<(CompositionDrawingSurface, f32, f32)> {
+    let s = shared()?;
+    let d2d = |c: Rgba| D2D1_COLOR_F { r: c[0], g: c[1], b: c[2], a: c[3] };
+    unsafe {
+        let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+        let family = pick_font(&dw, &["Segoe UI Variable Text", "Segoe UI"]);
+        let f = dw.CreateTextFormat(&family, None, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, px, windows::core::w!("en-us"))?;
+        f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        let l = dw.CreateTextLayout(&wide, &f, 10_000.0, px * 2.0)?;
+        let mut m = DWRITE_TEXT_METRICS::default();
+        l.GetMetrics(&mut m)?;
+        let (pad_x, pad_y) = ((px * 0.85).round(), (px * 0.45).round());
+        let (w, h) = ((m.width + pad_x * 2.0).ceil(), (m.height + pad_y * 2.0).ceil());
+        let surface = s.gdev.CreateDrawingSurface(windows::Foundation::Size { Width: w, Height: h }, DirectXPixelFormat::B8G8R8A8UIntNormalized, DirectXAlphaMode::Premultiplied)?;
+        let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
+        let mut off = POINT::default();
+        let dc: ID2D1DeviceContext = interop.BeginDraw(None, &mut off)?;
+        dc.SetDpi(96.0, 96.0);
+        // The surface may sit inside an atlas at `off`.
+        dc.SetTransform(&Matrix3x2::translation(off.x as f32, off.y as f32));
+        dc.Clear(Some(&D2D1_COLOR_F::default()));
+        if let Ok(b) = dc.CreateSolidColorBrush(&d2d(pill), None) {
+            dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: rect(0.0, 0.0, w, h), radiusX: h / 2.0, radiusY: h / 2.0 }, &b);
+            b.SetColor(&d2d(ink));
+            dc.DrawTextLayout(Vector2 { X: pad_x, Y: pad_y }, &l, &b, D2D1_DRAW_TEXT_OPTIONS_NONE);
+        }
+        dc.SetTransform(&Matrix3x2::identity());
+        interop.EndDraw()?;
+        Ok((surface, w, h))
+    }
+}
+
 impl Gfx {
     pub fn new(hwnd: HWND, px_w: u32, px_h: u32) -> Result<Self> {
         unsafe {
@@ -252,23 +351,6 @@ impl Gfx {
             kids.InsertAtTop(&glass)?;
             kids.InsertAtTop(&fill_visual)?;
             kids.InsertAtTop(&content)?;
-            let bar_brush = compositor.CreateColorBrushWithColor(Color { A: 255, R: 255, G: 255, B: 255 })?;
-            let mut bars = Vec::new();
-            for (i, (period, lo, hi)) in [(0.62f32, 0.30f32, 1.0f32), (0.81, 0.45, 0.95), (0.55, 0.25, 0.85), (0.74, 0.4, 1.0), (0.68, 0.3, 0.8)].iter().enumerate() {
-                let v = compositor.CreateSpriteVisual()?;
-                v.SetBrush(&bar_brush)?;
-                v.SetIsVisible(false)?;
-                let a = compositor.CreateScalarKeyFrameAnimation()?;
-                a.InsertKeyFrame(0.0, *lo)?;
-                a.InsertKeyFrame(0.5, *hi)?;
-                a.InsertKeyFrame(1.0, *lo)?;
-                a.SetDuration(windows::Foundation::TimeSpan { Duration: (*period as f64 * 1e7) as i64 })?;
-                a.SetDelayTime(windows::Foundation::TimeSpan { Duration: (i as i64) * 1_300_000 })?;
-                a.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
-                v.StartAnimation(&windows::core::HSTRING::from("Scale.Y"), &a)?;
-                kids.InsertAtTop(&v)?;
-                bars.push(v);
-            }
             target.SetRoot(&root)?;
 
             let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
@@ -283,19 +365,23 @@ impl Gfx {
                 dwrite,
                 res,
                 dc: RefCell::new(None),
-                scene: Scene { _queue: queue, _compositor: compositor, bars, bar_brush, _target: target, visuals: [glass, content], fill_visual, fill, paths, _surface: surface, interop },
+                scene: Scene { _queue: queue, _compositor: compositor, root, _target: target, visuals: [glass, content], fill_visual, fill, paths, _surface: surface, interop },
                 brush,
                 cap,
                 formats: RefCell::new(HashMap::new()),
                 ui_font,
                 icon_font,
                 alpha: Cell::new(1.0),
+                light: Cell::new(0.0),
                 xf: Cell::new(Matrix3x2::identity()),
                 base: Cell::new(Matrix3x2::identity()),
                 px: Cell::new((px_w, px_h)),
-                shape_key: Cell::new([f32::NAN; 9]),
+                shape_key: Cell::new([f32::NAN; 11]),
                 layouts: RefCell::new(HashMap::new()),
                 bars_at: Cell::new(None),
+                bars: RefCell::new(None),
+                bars_on: Cell::new(false),
+                blur: RefCell::new(None),
             })
         }
     }
@@ -311,27 +397,46 @@ impl Gfx {
             v.SetSize(size)?;
         }
         self.scene.fill_visual.SetSize(size)?;
+        if let Some(b) = self.bars.borrow().as_ref() {
+            b.visual.SetSize(size)?;
+        }
         Ok(())
     }
 
     /// Update the island outline (pixel units), its tint and how much frosted
     /// glass shows through. All three land in the same composition commit.
-    /// `key` identifies the outline (x, w, h, r, scale) + tint. Compared with the
-    /// last *applied* key, so many tiny steps still add up to a rebuild.
-    pub fn shape_changed(&self, key: [f32; 5], tint: Rgba) -> Option<[f32; 9]> {
-        let k = [key[0], key[1], key[2], key[3], key[4], tint[0], tint[1], tint[2], tint[3]];
+    /// `key` identifies the outline (x, w, h, r, scale, two bubble splits) + tint. Compared
+    /// with the last *applied* key, so many tiny steps still add up to a rebuild.
+    pub fn shape_changed(&self, key: [f32; 7], tint: Rgba) -> Option<[f32; 11]> {
+        let k = [key[0], key[1], key[2], key[3], key[4], key[5], key[6], tint[0], tint[1], tint[2], tint[3]];
         let old = self.shape_key.get();
         old.iter().zip(k.iter()).any(|(a, b)| (a - b).abs() > 0.01 || a.is_nan()).then_some(k)
     }
 
-    pub fn shape_applied(&self, key: [f32; 9]) {
+    pub fn shape_applied(&self, key: [f32; 11]) {
         self.shape_key.set(key);
     }
 
     pub fn set_shape(&self, outline: &ID2D1Geometry, tint: Rgba, glass: f32) -> Result<()> {
-        let src: IGeometrySource2D = GeometrySource(outline.clone()).into();
-        let path = CompositionPath::Create(&src)?;
-        for p in &self.scene.paths {
+        self.set_shapes([outline, outline, outline], tint, glass)
+    }
+
+    /// Like `set_shape` with separate outlines for the glass clip, the fill and the content clip.
+    /// Composition clips and shapes draw without anti-aliasing: the notch keeps their edges off
+    /// its visible outline (glass inset, content outset) and paints the body with Direct2D.
+    pub fn set_shapes(&self, outlines: [&ID2D1Geometry; 3], tint: Rgba, glass: f32) -> Result<()> {
+        // One composition path per distinct outline (they are rebuilt every animated frame).
+        let mut made: Vec<(&ID2D1Geometry, CompositionPath)> = Vec::with_capacity(3);
+        for (p, o) in self.scene.paths.iter().zip(outlines) {
+            let path = match made.iter().find(|m| std::ptr::eq(m.0, o)) {
+                Some(m) => m.1.clone(),
+                None => {
+                    let src: IGeometrySource2D = GeometrySource(o.clone()).into();
+                    let path = CompositionPath::Create(&src)?;
+                    made.push((o, path.clone()));
+                    path
+                }
+            };
             p.SetPath(&path)?;
         }
         self.scene.fill.SetColor(color(tint))?;
@@ -407,7 +512,12 @@ impl Gfx {
         unsafe {
             dc.SetTarget(&target);
             if list.Close().is_ok() {
-                if let Ok(fx) = self.res.CreateEffect(&CLSID_D2D1GaussianBlur) {
+                let cached = self.blur.borrow().clone();
+                let fx = match cached {
+                    Some(fx) => Ok(fx),
+                    None => self.res.CreateEffect(&CLSID_D2D1GaussianBlur).inspect(|fx| *self.blur.borrow_mut() = Some(fx.clone())),
+                };
+                if let Ok(fx) = fx {
                     fx.SetInput(0, &list, true);
                     let _ = fx.SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32, D2D1_PROPERTY_TYPE_FLOAT, &radius.to_le_bytes());
                     let _ = fx.SetValue(D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION.0 as u32, D2D1_PROPERTY_TYPE_ENUM, &(D2D1_GAUSSIANBLUR_OPTIMIZATION_SPEED.0 as u32).to_le_bytes());
@@ -423,7 +533,18 @@ impl Gfx {
         r
     }
 
+    /// `c` as drawn in the current light amount (see `light`).
+    pub fn ink(&self, c: Rgba) -> Rgba {
+        let t = self.light.get();
+        if t <= 0.0 || (c[0] - c[1]).abs() > 0.03 || (c[1] - c[2]).abs() > 0.03 {
+            return c;
+        }
+        let flip = |v: f32| v + (0.96 - 0.88 * v - v) * t;
+        [flip(c[0]), flip(c[1]), flip(c[2]), c[3]]
+    }
+
     fn paint(&self, c: Rgba) -> &ID2D1SolidColorBrush {
+        let c = self.ink(c);
         let a = c[3] * self.alpha.get();
         unsafe { self.brush.SetColor(&D2D1_COLOR_F { r: c[0], g: c[1], b: c[2], a }) };
         &self.brush
@@ -469,16 +590,109 @@ impl Gfx {
         }
     }
 
+    /// Union of two shapes (the notch and a bubble splitting off it).
+    pub fn union(&self, a: &ID2D1Geometry, b: &ID2D1Geometry) -> Option<ID2D1Geometry> {
+        unsafe {
+            let g = self.factory.CreatePathGeometry().ok()?;
+            let sink = g.Open().ok()?;
+            a.CombineWithGeometry(b, D2D1_COMBINE_MODE_UNION, None, 0.25, &sink).ok()?;
+            sink.Close().ok()?;
+            g.cast().ok()
+        }
+    }
+
+    /// Stroke with a vertical gradient (glass rim light: bright on top, fading down).
+    pub fn stroke_gradient(&self, g: &ID2D1PathGeometry, width: f32, top: f32, bottom: f32, c0: Rgba, c1: Rgba) {
+        let dc = self.dc();
+        let rt: &ID2D1RenderTarget = &dc;
+        let col = |[r, g, b, a]: Rgba| D2D1_COLOR_F { r, g, b, a };
+        let stops = [D2D1_GRADIENT_STOP { position: 0.0, color: col(c0) }, D2D1_GRADIENT_STOP { position: 1.0, color: col(c1) }];
+        unsafe {
+            if let Ok(stops) = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) {
+                let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: v2(0.0, top), endPoint: v2(0.0, bottom) };
+                if let Ok(brush) = rt.CreateLinearGradientBrush(&props, None, &stops) {
+                    brush.SetOpacity(self.alpha.get());
+                    dc.DrawGeometry(g, &brush, width, &self.cap);
+                }
+            }
+        }
+    }
+
+    /// Stroke with a linear gradient from `from` to `to` (a glass rim lit along a diagonal).
+    pub fn stroke_linear(&self, g: &ID2D1PathGeometry, width: f32, from: Vector2, to: Vector2, stops: &[(f32, Rgba)]) {
+        let dc = self.dc();
+        let rt: &ID2D1RenderTarget = &dc;
+        let stops: Vec<D2D1_GRADIENT_STOP> = stops.iter().map(|&(position, [r, g, b, a])| D2D1_GRADIENT_STOP { position, color: D2D1_COLOR_F { r, g, b, a } }).collect();
+        unsafe {
+            if let Ok(stops) = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) {
+                let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: from, endPoint: to };
+                if let Ok(brush) = rt.CreateLinearGradientBrush(&props, None, &stops) {
+                    brush.SetOpacity(self.alpha.get());
+                    dc.DrawGeometry(g, &brush, width, &self.cap);
+                }
+            }
+        }
+    }
+
+    /// Start a layer whose content fades to transparent over `f` DIPs at the top and/or bottom
+    /// edge of (x, y, w, h): a scroll edge where content really dissolves (opacity mask), not
+    /// a painted strip. `top`/`bottom` 0..1 is how strong each fade is. Pair with `pop_layer`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_fade(&self, x: f32, y: f32, w: f32, h: f32, f: f32, top: f32, bottom: f32) -> bool {
+        let dc = self.dc();
+        let rt: &ID2D1RenderTarget = &dc;
+        let k = (f / h.max(1.0)).clamp(0.0, 0.5);
+        let a = |v: f32| D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: v };
+        let stops = [
+            D2D1_GRADIENT_STOP { position: 0.0, color: a(1.0 - top.clamp(0.0, 1.0)) },
+            D2D1_GRADIENT_STOP { position: k, color: a(1.0) },
+            D2D1_GRADIENT_STOP { position: 1.0 - k, color: a(1.0) },
+            D2D1_GRADIENT_STOP { position: 1.0, color: a(1.0 - bottom.clamp(0.0, 1.0)) },
+        ];
+        unsafe {
+            let Ok(stops) = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) else { return false };
+            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: v2(x, y), endPoint: v2(x, y + h) };
+            let Ok(brush) = rt.CreateLinearGradientBrush(&props, None, &stops) else { return false };
+            let Ok(brush) = brush.cast::<ID2D1Brush>() else { return false };
+            let params = D2D1_LAYER_PARAMETERS1 {
+                contentBounds: rect(x, y, w, h),
+                geometricMask: std::mem::ManuallyDrop::new(None),
+                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                maskTransform: Matrix3x2::identity(),
+                opacity: 1.0,
+                opacityBrush: std::mem::ManuallyDrop::new(Some(brush)),
+                layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+            };
+            dc.PushLayer(&params, None);
+            // The layer holds its own reference; release ours.
+            drop(std::mem::ManuallyDrop::into_inner(params.opacityBrush));
+        }
+        true
+    }
+
+    pub fn pop_layer(&self) {
+        unsafe { self.dc().PopLayer() };
+    }
+
+    /// Makes everything already drawn inside `g` transparent again (what is under the content layer
+    /// shows: a shadow drawn first stays outside the glass it belongs to).
+    pub fn clear_geom(&self, g: &ID2D1PathGeometry) {
+        let dc = self.dc();
+        unsafe {
+            dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+            dc.FillGeometry(g, self.paint([0.0; 4]), None);
+            dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+        }
+    }
+
     pub fn fill_geom(&self, g: &ID2D1PathGeometry, c: Rgba) {
         unsafe { self.dc().FillGeometry(g, self.paint(c), None) };
     }
 
-    pub fn fill_gradient(&self, g: &ID2D1PathGeometry, from: Vector2, to: Vector2, stops: [(f32, Rgba); 3]) {
+    pub fn fill_gradient(&self, g: &ID2D1PathGeometry, from: Vector2, to: Vector2, stops: &[(f32, Rgba)]) {
         let dc = self.dc();
         let rt: &ID2D1RenderTarget = &dc;
-        let stops = stops.map(|(position, [r, g, b, a])| {
-            D2D1_GRADIENT_STOP { position, color: D2D1_COLOR_F { r, g, b, a } }
-        });
+        let stops: Vec<D2D1_GRADIENT_STOP> = stops.iter().map(|&(position, [r, g, b, a])| D2D1_GRADIENT_STOP { position, color: D2D1_COLOR_F { r, g, b, a } }).collect();
         unsafe {
             if let Ok(stops) = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) {
                 let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: from, endPoint: to };
@@ -592,23 +806,81 @@ impl Gfx {
         Some(l)
     }
 
-    /// Show/position the compositor-animated bars (DIP rect: x, centre y, height, opacity) or hide them.
+    /// Show/position the equaliser (DIP rect: x, centre y, height, opacity) or hide it.
     pub fn apply_bars(&self, scale: f32) {
         let want = self.bars_at.take();
-        for (i, v) in self.scene.bars.iter().enumerate() {
-            let _ = match want {
-                Some(([x, cy, h, op], c)) => (|| -> Result<()> {
-                    let (bw, bh) = (3.2 * scale, h * scale);
-                    v.SetSize(WVec2 { X: bw, Y: bh })?;
-                    v.SetCenterPoint(windows_numerics::Vector3 { X: bw / 2.0, Y: bh / 2.0, Z: 0.0 })?;
-                    v.SetOffset(windows_numerics::Vector3 { X: (x + i as f32 * 6.0) * scale, Y: cy * scale - bh / 2.0, Z: 0.0 })?;
-                    v.SetOpacity(op)?;
-                    v.SetIsVisible(op > 0.01)?;
-                    self.scene.bar_brush.SetColor(color(c))
-                })(),
-                None => v.SetIsVisible(false),
-            };
+        let mut slot = self.bars.borrow_mut();
+        let Some(([x, cy, h, op], c)) = want else {
+            if let Some(b) = slot.as_ref() {
+                let _ = b.visual.SetIsVisible(false);
+            }
+            self.bars_on.set(false);
+            return;
+        };
+        if slot.is_none() {
+            *slot = self.make_bars().ok();
         }
+        let Some(b) = slot.as_ref() else { return };
+        let _ = (|| -> Result<()> {
+            // Whole device pixels: crisp edges at any scale.
+            let bw = (3.0 * scale).round().max(2.0);
+            let step = (6.0 * scale).round();
+            let full = (h * scale).round();
+            let (x0, cyp) = ((x * scale).round(), (cy * scale).round());
+            let fresh = b.dims.get() != (bw, full);
+            for (i, (g, sh)) in b.geos.iter().zip(&b.shapes).enumerate() {
+                sh.SetOffset(WVec2 { X: x0 + i as f32 * step, Y: cyp })?;
+                if fresh {
+                    g.SetCornerRadius(WVec2 { X: bw / 2.0, Y: bw / 2.0 })?;
+                    g.SetSize(WVec2 { X: bw, Y: bw })?;
+                }
+            }
+            b.dims.set((bw, full));
+            b.visual.SetOpacity(op)?;
+            b.visual.SetIsVisible(op > 0.01)?;
+            b.brush.SetColor(color(c))
+        })();
+        self.bars_on.set(op > 0.01);
+    }
+
+    /// Bar heights (0 = a dot, 1 = full), eased by the compositor over `ms`.
+    pub fn bar_levels(&self, levels: &[f32; 5], ms: u32) {
+        let slot = self.bars.borrow();
+        let Some(b) = slot.as_ref() else { return };
+        let (bw, full) = b.dims.get();
+        let _ = (|| -> Result<()> {
+            for (g, l) in b.geos.iter().zip(levels) {
+                let a = self.scene._compositor.CreateVector2KeyFrameAnimation()?;
+                a.InsertKeyFrameWithEasingFunction(1.0, WVec2 { X: bw, Y: bw + (full - bw).max(0.0) * l.clamp(0.0, 1.0) }, &b.ease)?;
+                a.SetDuration(windows::Foundation::TimeSpan { Duration: ms as i64 * 10_000 })?;
+                g.StartAnimation(&HSTRING::from("Size"), &a)?;
+            }
+            Ok(())
+        })();
+    }
+
+    fn make_bars(&self) -> Result<Bars> {
+        let comp = &self.scene._compositor;
+        let visual = comp.CreateShapeVisual()?;
+        let (w, h) = self.px.get();
+        visual.SetSize(WVec2 { X: w as f32, Y: h as f32 })?;
+        let brush = comp.CreateColorBrushWithColor(Color { A: 255, R: 255, G: 255, B: 255 })?;
+        // Each bar stays centred on its line as it grows: offset = -height / 2, kept by DWM.
+        let centre = comp.CreateExpressionAnimationWithExpression(&HSTRING::from("Vector2(0, -this.Target.Size.Y * 0.5)"))?;
+        let (mut geos, mut shapes) = (Vec::new(), Vec::new());
+        for _ in 0..5 {
+            let g = comp.CreateRoundedRectangleGeometry()?;
+            g.StartAnimation(&HSTRING::from("Offset"), &centre)?;
+            let sh = comp.CreateSpriteShapeWithGeometry(&g)?;
+            sh.SetFillBrush(&brush)?;
+            visual.Shapes()?.Append(&sh)?;
+            geos.push(g);
+            shapes.push(sh);
+        }
+        visual.SetIsVisible(false)?;
+        self.scene.root.Children()?.InsertAtTop(&visual)?;
+        let ease: CompositionEasingFunction = comp.CreateLinearEasingFunction()?.cast()?;
+        Ok(Bars { visual, geos, shapes, brush, ease, dims: Cell::new((0.0, 0.0)) })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -639,6 +911,25 @@ impl Gfx {
         }
     }
 
+    /// Caret position (x, y, line height) after UTF-16 index `idx` in word-wrapped text laid
+    /// out like `text_wrapped` (DirectWrite's own hit testing, so it matches what's drawn).
+    pub fn caret_pos(&self, s: &str, w: f32, size: f32, idx: usize) -> (f32, f32, f32) {
+        let Some(f) = self.format(size, REGULAR, Align::Left, false) else { return (0.0, 0.0, size * 1.3) };
+        let wide: Vec<u16> = s.encode_utf16().collect();
+        unsafe {
+            let Ok(l) = self.dwrite.CreateTextLayout(&wide, &f, w.max(1.0), 10_000.0) else { return (0.0, 0.0, size * 1.3) };
+            let _ = l.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+            let _ = l.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            let (mut x, mut y) = (0.0f32, 0.0f32);
+            let mut m = DWRITE_HIT_TEST_METRICS::default();
+            if l.HitTestTextPosition(idx.min(wide.len()) as u32, false, &mut x, &mut y, &mut m).is_ok() {
+                (x, y, m.height.max(size))
+            } else {
+                (0.0, 0.0, size * 1.3)
+            }
+        }
+    }
+
     /// Width of a single line of text in DIPs.
     pub fn measure(&self, s: &str, size: f32, weight: i32) -> f32 {
         let Some(l) = self.layout(s, size, weight, Align::Left, false, 4096.0, 100.0) else { return 0.0 };
@@ -651,11 +942,16 @@ impl Gfx {
 
     /// Icon-font glyph centered on (cx, cy).
     pub fn icon(&self, glyph: char, cx: f32, cy: f32, size: f32, c: Rgba) {
+        self.icon_w(glyph, cx, cy, size, REGULAR, c);
+    }
+
+    /// An icon at a given weight. The icon font has one weight; DirectWrite emboldens it.
+    pub fn icon_w(&self, glyph: char, cx: f32, cy: f32, size: f32, weight: i32, c: Rgba) {
         if self.alpha.get() <= 0.002 {
             return;
         }
         let box_ = size * 2.0;
-        if let Some(l) = self.layout(&glyph.to_string(), size, REGULAR, Align::Center, true, box_, box_) {
+        if let Some(l) = self.layout(&glyph.to_string(), size, weight, Align::Center, true, box_, box_) {
             // No pixel snapping: icons animate (press, pop) and snapping makes them jitter.
             unsafe { self.dc().DrawTextLayout(v2(cx - size, cy - size), &l, self.paint(c), D2D1_DRAW_TEXT_OPTIONS_NO_SNAP) };
         }

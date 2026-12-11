@@ -1,0 +1,220 @@
+# Push a tag like v1.2.0 (matching Cargo.toml's version) to publish a release:
+#   piko.exe             the Windows app (installs itself on first run; updates itself after)
+#   piko-companion.apk   the Android companion, signed with the release keystore
+#   latest.json           the in-app updater's feed: version, URL, SHA-256 and Ed25519 signature
+#   SHA256SUMS.txt        checksums of the three above
+#   LICENSE               the licence (the crates' notices are built into piko.exe)
+# On a public repository, piko.exe and the APK also get a signed build-provenance attestation (`gh attestation verify <file> -R <repo>`).
+#
+# Releases go to this repository, or, with the repository variable RELEASES_REPO set (owner/name
+# of a public repository) and the secret RELEASES_TOKEN (a fine-grained token with Contents:
+# write on it), to that one: the source can stay private while anyone can download updates.
+#
+# Repository secrets it needs (Settings → Secrets and variables → Actions):
+#   PIKO_UPDATE_KEY                Ed25519 private key (PEM) whose public half is in src/setup.rs
+#   ANDROID_KEYSTORE_BASE64         the release keystore (.jks), base64-encoded
+#   ANDROID_KEYSTORE_PASSWORD       its password
+#   ANDROID_KEY_ALIAS               the key's alias
+#   ANDROID_KEY_PASSWORD            the key's password
+name: Release
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+
+# Nothing by default; each job asks for only what it uses.
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  windows:
+    name: Windows app
+    runs-on: windows-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the tag matches Cargo.toml
+        id: version
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if ("v$version" -ne $env:GITHUB_REF_NAME) { throw "Tag $env:GITHUB_REF_NAME doesn't match Cargo.toml version $version" }
+          "version=$version" >> $env:GITHUB_OUTPUT
+      - run: rustup toolchain install stable --profile minimal
+      # No build cache here: a release is built from scratch, from the tagged source only.
+      - name: Test
+        run: cargo test --locked
+      - name: Gather the crates' licences
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo install cargo-about --locked --features cli
+          cat > "$RUNNER_TEMP/about.toml" <<'TOML'
+          accepted = ["MIT", "Apache-2.0", "ISC", "BSD-3-Clause", "Unicode-3.0", "Unlicense"]
+          targets = ["x86_64-pc-windows-msvc"]
+          ignore-build-dependencies = true
+          ignore-dev-dependencies = true
+          TOML
+          cat > "$RUNNER_TEMP/about.hbs" <<'HBS'
+          Open-source Rust crates built into piko.exe, with their licences.
+          {{#each licenses}}
+
+          ================================================================================
+          {{{name}}}
+          Used by: {{#each used_by}}{{crate.name}} {{crate.version}}{{#unless @last}}, {{/unless}}{{/each}}
+
+          {{{text}}}
+          {{/each}}
+          HBS
+          cargo about generate -c "$RUNNER_TEMP/about.toml" "$RUNNER_TEMP/about.hbs" -o "$RUNNER_TEMP/notices.txt"
+          echo "PIKO_NOTICES=$RUNNER_TEMP/notices.txt" >> "$GITHUB_ENV"
+      - name: Build
+        env:
+          # The in-app updater reads the feed of the repository it was built from.
+          PIKO_FEED: https://github.com/${{ vars.RELEASES_REPO || github.repository }}/releases/latest/download/latest.json
+        run: cargo build --release --locked
+      - name: Gather the exe and its licence
+        shell: bash
+        run: mkdir out && cp target/release/piko.exe LICENSE out/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows
+          path: out/
+          if-no-files-found: error
+          retention-days: 3
+
+  android:
+    name: Android companion
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: companion/android
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: true
+      - name: Build (signed)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          PIKO_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          PIKO_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          PIKO_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$PIKO_KEYSTORE_PASSWORD" ] || [ -z "$PIKO_KEY_ALIAS" ] || [ -z "$PIKO_KEY_PASSWORD" ]; then
+            echo "::error::Android signing secrets are missing (see the top of release.yml). A debug-signed APK is never published."
+            exit 1
+          fi
+          export PIKO_KEYSTORE="$RUNNER_TEMP/release.jks"
+          trap 'rm -f "$PIKO_KEYSTORE"' EXIT
+          (umask 077; printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$PIKO_KEYSTORE")
+          # v1.2.3 → versionName 1.2.3, versionCode 10203 (always grows with the version).
+          version="${GITHUB_REF_NAME#v}"
+          IFS=. read -r major minor patch <<< "${version%%-*}"
+          export PIKO_VERSION_NAME="$version"
+          export PIKO_VERSION_CODE=$(( major * 10000 + minor * 100 + patch ))
+          ./gradlew assembleRelease --no-daemon
+          apk=app/build/outputs/apk/release/app-release.apk
+          # Refuse anything not signed with the release key (apksigner fails on an unsigned APK).
+          apksigner="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)/apksigner"
+          certs=$("$apksigner" verify --print-certs "$apk")
+          echo "$certs"
+          if grep -q "CN=Android Debug" <<< "$certs"; then
+            echo "::error::The APK is debug-signed."
+            exit 1
+          fi
+          mv "$apk" "$GITHUB_WORKSPACE/piko-companion.apk"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android
+          path: piko-companion.apk
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    name: Publish
+    needs: [windows, android]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # create the release
+      id-token: write # sign the provenance attestations
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Sign the update and write the feed
+        working-directory: dist
+        env:
+          PIKO_UPDATE_KEY: ${{ secrets.PIKO_UPDATE_KEY }}
+          VERSION: ${{ needs.windows.outputs.version }}
+          REPO: ${{ vars.RELEASES_REPO || github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ -z "$PIKO_UPDATE_KEY" ]; then
+            echo "::error::PIKO_UPDATE_KEY is missing: installed copies would refuse an unsigned update."
+            exit 1
+          fi
+          key="$RUNNER_TEMP/update-key.pem"
+          trap 'rm -f "$key"' EXIT
+          (umask 077; printf '%s\n' "$PIKO_UPDATE_KEY" > "$key")
+          openssl pkeyutl -sign -inkey "$key" -rawin -in piko.exe -out "$RUNNER_TEMP/piko.exe.sig"
+          # Check the signature the way the app will, before anything is published.
+          openssl pkey -in "$key" -pubout -out "$RUNNER_TEMP/update-pub.pem"
+          openssl pkeyutl -verify -pubin -inkey "$RUNNER_TEMP/update-pub.pem" -rawin -in piko.exe -sigfile "$RUNNER_TEMP/piko.exe.sig"
+          sig=$(od -An -tx1 -v "$RUNNER_TEMP/piko.exe.sig" | tr -d ' \n')
+          sha=$(sha256sum piko.exe | cut -d' ' -f1)
+          jq -n --arg version "$VERSION" --arg url "https://github.com/$REPO/releases/download/$TAG/piko.exe" \
+                --arg sha256 "$sha" --arg sig "$sig" --arg notes "See https://github.com/$REPO/releases/tag/$TAG" \
+                '{version: $version, url: $url, sha256: $sha256, sig: $sig, notes: $notes}' > latest.json
+          sha256sum piko.exe piko-companion.apk latest.json > SHA256SUMS.txt
+          cat latest.json SHA256SUMS.txt
+      # GitHub offers attestations for public repositories only (on personal plans).
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: ${{ !github.event.repository.private }}
+        with:
+          subject-path: |
+            dist/piko.exe
+            dist/piko-companion.apk
+      - name: Create the release
+        env:
+          # A separate public releases repository needs a token that can write to it.
+          GH_TOKEN: ${{ vars.RELEASES_REPO && secrets.RELEASES_TOKEN || github.token }}
+          REPO: ${{ vars.RELEASES_REPO || github.repository }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.windows.outputs.version }}
+        run: |
+          set -euo pipefail
+          flags=(--generate-notes --title "Piko $VERSION")
+          # In this repository the tag already exists; a separate releases repository gets it made.
+          if [ "$REPO" = "$GITHUB_REPOSITORY" ]; then flags+=(--verify-tag); fi
+          # v1.2.0-beta.1 and the like are pre-releases: the updater's "latest" feed skips them.
+          case "$TAG" in *-*) flags+=(--prerelease) ;; esac
+          gh release create "$TAG" --repo "$REPO" "${flags[@]}" \
+            dist/piko.exe dist/piko-companion.apk dist/latest.json dist/SHA256SUMS.txt dist/LICENSE

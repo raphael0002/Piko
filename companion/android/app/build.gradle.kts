@@ -4,26 +4,27 @@ plugins {
 }
 
 android {
-    namespace = "app.islet.companion"
+    namespace = "app.piko.companion"
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "app.islet.companion"
+        applicationId = "app.piko.companion"
         minSdk = 29 // Android 10: scoped Downloads via MediaStore, no storage permission.
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0.0"
+        // Release builds take both from the tag (see .github/workflows/release.yml).
+        versionCode = providers.environmentVariable("PIKO_VERSION_CODE").orNull?.toInt() ?: 1
+        versionName = providers.environmentVariable("PIKO_VERSION_NAME").orNull ?: "1.0.0"
     }
 
     // Release signing from the environment; without a keystore the release build is unsigned.
-    val keystore = providers.environmentVariable("ISLET_KEYSTORE").orNull
+    val keystore = providers.environmentVariable("PIKO_KEYSTORE").orNull
     signingConfigs {
         if (keystore != null) {
             create("release") {
                 storeFile = file(keystore)
-                storePassword = providers.environmentVariable("ISLET_KEYSTORE_PASSWORD").get()
-                keyAlias = providers.environmentVariable("ISLET_KEY_ALIAS").get()
-                keyPassword = providers.environmentVariable("ISLET_KEY_PASSWORD").get()
+                storePassword = providers.environmentVariable("PIKO_KEYSTORE_PASSWORD").get()
+                keyAlias = providers.environmentVariable("PIKO_KEY_ALIAS").get()
+                keyPassword = providers.environmentVariable("PIKO_KEY_PASSWORD").get()
             }
         }
     }
