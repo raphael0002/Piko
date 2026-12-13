@@ -11,6 +11,8 @@ use crate::theme::ic;
 
 /// How many apps the launcher shows at once (two rows).
 pub const LAUNCHER_SLOTS: usize = 14;
+/// Pixels its icons are loaded at: sharp at 40 DIPs on a 250 % display.
+const ICON_PX: i32 = 100;
 
 /// A link copied to the clipboard (Clipboard → Links filter).
 pub fn is_link(s: &str) -> bool {
@@ -293,7 +295,7 @@ impl App {
             .filter(|(k, _)| !self.thumbs.contains_key(k) && !self.icon_req.contains(k))
             .collect();
         self.icon_req.extend(want.iter().map(|w| w.0));
-        sys::spawn_thumbs(want);
+        sys::spawn_icons(want, ICON_PX);
     }
 
     // ---------------- runs (WinGet) ----------------

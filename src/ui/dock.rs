@@ -162,7 +162,10 @@ pub fn draw(d: &Dock, cfg: &DockCfg, tk: &Tokens, thumbs: &HashMap<u64, Image>, 
                     // The icon grows from its resting place: its margin in the cell scales with it.
                     let art = l.icon * l.s[i] * (0.6 + 0.4 * d.fx_appear(&slot.key));
                     let c0 = l.icon_base() + l.lift[i] + (t - l.icon) / 2.0 * l.s[i] + (l.icon * l.s[i] - art) / 2.0;
-                    let r = d.rect(cx - art / 2.0, c0, art, art);
+                    let mut r = d.rect(cx - art / 2.0, c0, art, art);
+                    if l.off.abs() < 0.3 && l.lift[i].abs() < 0.01 {
+                        r = sharp(r, d.scale, l.s[i]);
+                    }
                     let dim = if cfg.dim_minimized && slot.minimized { 0.55 } else { 1.0 };
                     let glow = l.glow.get(i).copied().unwrap_or(0.0);
                     if glow > 0.01 {
@@ -309,6 +312,16 @@ pub fn draw(d: &Dock, cfg: &DockCfg, tk: &Tokens, thumbs: &HashMap<u64, Image>, 
     g.end().is_ok()
 }
 
+/// An icon's square on whole pixels while it rests (off them its edges blur, and no two icons
+/// alike), easing to its free place and size over the first tenth of its growth `s`.
+fn sharp(r: [f32; 4], scale: f32, s: f32) -> [f32; 4] {
+    let k = (1.0 - (s - 1.0).abs() * 10.0).max(0.0);
+    let whole = |v: f32| (v * scale).round() / scale;
+    let side = whole(r[2]);
+    let at = [whole(r[0] + (r[2] - side) / 2.0), whole(r[1] + (r[3] - side) / 2.0), side, side];
+    std::array::from_fn(|i| r[i] + (at[i] - r[i]) * k)
+}
+
 /// The running indicator under an icon, centred at (`cx`, `c`) along / across the edge.
 fn indicator(d: &Dock, tk: &Tokens, cx: f32, c: f32, size: f32, k: f32, col: Rgba) {
     let g = &d.gfx;
@@ -335,11 +348,12 @@ fn indicator(d: &Dock, tk: &Tokens, cx: f32, c: f32, size: f32, k: f32, col: Rgb
 }
 
 thread_local! {
-    /// The Mono theme's icons: each tinted once (keyed by its thumbnail key).
-    static MONO: std::cell::RefCell<HashMap<u64, Image>> = std::cell::RefCell::new(HashMap::new());
+    /// The Mono theme's icons: each tinted once (keyed by its thumbnail key, and its pixels: the
+    /// Recycle Bin's icon changes).
+    static MONO: std::cell::RefCell<HashMap<(u64, usize), Image>> = std::cell::RefCell::new(HashMap::new());
 }
 
-/// One icon in `r` (DIPs), from its 256 px source (high-quality cubic downscale), else a tile
+/// One icon in `r` (DIPs), from its pixels (high-quality cubic downscale), else a tile
 /// with the name's initial while the icon loads. `mono`: in one accent tint (the Mono theme).
 fn icon(d: &Dock, slot: &Slot, thumbs: &HashMap<u64, Image>, mono: bool, r: [f32; 4], op: f32) {
     let g = &d.gfx;
@@ -367,7 +381,7 @@ fn icon(d: &Dock, slot: &Slot, thumbs: &HashMap<u64, Image>, mono: bool, r: [f32
         if m.len() > 240 {
             m.clear();
         }
-        let tinted = m.entry(key).or_insert_with(|| Image::new(img.w, img.h, mono_px(&img.px, theme::accent())));
+        let tinted = m.entry((key, img.px.as_ptr() as usize)).or_insert_with(|| Image::new(img.w, img.h, mono_px(&img.px, theme::accent())));
         g.image(tinted, r[0], r[1], r[2], r[3], 0.0, op);
     });
 }
@@ -422,8 +436,9 @@ fn live_tile(d: &Dock, kind: u8, r: [f32; 4], op: f32) {
     let ink = hex(0x1D1D1F, op);
     if kind == 3 {
         // The Start button: Windows 11's logo on its own, as the other icons stand: four square
-        // panes, a thin gap between them, one light-to-deep blue gradient across all four.
-        let logo = side * 0.78;
+        // panes, a thin gap between them, one light-to-deep blue gradient across all four. As big as
+        // the other square icons (see `normalize_icon`).
+        let logo = side * 0.85;
         let gap = logo * 0.045;
         let pane = (logo - gap) / 2.0;
         let (x0, y0) = (r[0] + (side - logo) / 2.0, r[1] + (side - logo) / 2.0);
@@ -465,6 +480,17 @@ fn live_tile(d: &Dock, kind: u8, r: [f32; 4], op: f32) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn resting_icons_sit_on_whole_pixels() {
+        for (x, scale) in [(10.3f32, 1.0f32), (97.77, 1.5), (4.1, 1.25)] {
+            let r = super::sharp([x, 7.36, 41.28, 41.28], scale, 1.0);
+            assert!(r.iter().all(|v| (v * scale - (v * scale).round()).abs() < 1e-3), "{r:?} at {scale}");
+            assert!((r[0] - x).abs() * scale < 1.01 && r[2] == r[3]);
+            let grown = [x, 7.36, 50.0, 50.0];
+            assert_eq!(super::sharp(grown, scale, 1.2), grown, "free while magnified");
+        }
+    }
+
     /// One straight-colour RGBA pixel → premultiplied BGRA.
     fn px(c: [u8; 4]) -> Vec<u8> {
         let a = c[3] as f32 / 255.0;

@@ -1065,7 +1065,7 @@ impl Ui<'_> {
     fn scroll(&self, p: Page, view_h: f32, content_h: f32) -> f32 {
         let max = (content_h - view_h).max(0.0);
         self.a.scroll_max.borrow_mut().insert(p, max);
-        let off = self.a.scroll(p).clamp(-40.0, max + 40.0);
+        let off = self.g.whole(self.a.scroll(p).clamp(-40.0, max + 40.0));
         self.fade.set(Some((off, max)));
         off
     }

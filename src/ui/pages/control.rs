@@ -322,7 +322,7 @@ impl Ui<'_> {
                     g.fill_rrect(ix, iy, cell, cell, 18.0, hex(0xFFFFFF, 0.08 * hv));
                 }
                 match img {
-                    Some(im) => g.image(im, cx - 13.0, cy - 13.0, 26.0, 26.0, 4.0, 1.0),
+                    Some(im) => g.app_icon(im, cx - 13.0, cy - 13.0, 26.0),
                     None => {
                         let ini: String = name.chars().take(1).collect();
                         g.text(&ini, ix, iy, cell, cell, 16.0, BOLD, Align::Center, WHITE);

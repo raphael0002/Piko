@@ -1,4 +1,4 @@
-//! Hdecode_read("IconSnapshot").and_then(|png| decode_png(&png, 32))(crate::share::APP_ICON_PNG, LOGO_PX as u32)dden tray icons in the quick panel. Windows 11 keeps every notification-area icon's
+//! Hidden tray icons in the quick panel. Windows 11 keeps every notification-area icon's
 //! program, tooltip, "shown on the taskbar" flag and a PNG snapshot under
 //! HKCU\Control Panel\NotifyIconSettings; Piko lists the hidden ones whose program is running.
 //! Clicks go to the real icon (UI Automation; right clicks via Explorer), and whatever popup
@@ -81,8 +81,31 @@ pub fn running_icons() -> Vec<TrayIcon> {
     icons(true, 16)
 }
 
+/// Programs that run other people's apps: their own icon and name say nothing about the app.
+fn is_host(stem: &str) -> bool {
+    let s = stem.trim_end_matches(".exe");
+    ["python", "pythonw", "py", "pyw", "node", "java", "javaw", "electron", "wscript", "mshta", "dotnet", "autohotkey64", "autohotkey32", "powershell", "pwsh"].contains(&s)
+}
+
+/// Program `exe` ships an icon (for one that doesn't, the shell answers with a blank window).
+fn has_icon(exe: &str) -> bool {
+    unsafe { windows::Win32::UI::Shell::ExtractIconExW(&HSTRING::from(exe), -1, None, None, 0) > 0 }
+}
+
+/// Where tray program `exe` runs from now: updates leave its tray entry naming a folder that is
+/// gone (a graphics driver's, a Store app's).
+fn live_path(exe: &str, pids: &[u32]) -> String {
+    let path = resolve(exe);
+    if std::path::Path::new(&path).exists() {
+        return path;
+    }
+    let stem = exe_name(exe);
+    pids.iter().filter_map(|p| crate::sys::pid_exe(*p)).find(|p| exe_name(p) == stem).unwrap_or_else(|| crate::dock::apps::current(&path))
+}
+
 fn icons(promoted_too: bool, max: usize) -> Vec<TrayIcon> {
     let running = running_exes();
+    let mut seen = std::collections::HashSet::new();
     let mut out: Vec<TrayIcon> = Vec::new();
     unsafe {
         let mut root = HKEY::default();
@@ -115,21 +138,34 @@ fn icons(promoted_too: bool, max: usize) -> Vec<TrayIcon> {
             let promoted = read("IsPromoted").is_some_and(|b| b.first().copied().unwrap_or(0) != 0);
             let Some(exe) = read("ExecutablePath").map(text) else { continue };
             let stem = exe_name(&exe);
-            if (promoted && !promoted_too) || !running.contains_key(&stem) || stem == "explorer.exe" || out.iter().any(|t| exe_name(&t.exe) == stem) {
+            let Some(pids) = running.get(&stem).filter(|_| stem != "explorer.exe") else { continue };
+            // One entry per program (a program's other entries: older versions of it, its helpers),
+            // but a host's are different apps.
+            if (promoted && !promoted_too) || (!is_host(&stem) && !seen.insert(stem.clone())) {
                 continue;
             }
+            let exe = live_path(&exe, pids);
+            // A Store app goes by its Start entry: its real name and logo (`WhatsApp.Root.exe` has neither).
+            let store = exe.to_lowercase().contains("\\windowsapps\\").then(|| pids.iter().find_map(|p| crate::dock::apps::process_aumid(*p))).flatten();
             let tip = read("InitialTooltip").map(text).unwrap_or_default();
             let tip = tip.lines().next().unwrap_or("").trim().to_string();
-            let fallback = crate::sys::file_description(&resolve(&exe)).unwrap_or_else(|| stem.trim_end_matches(".exe").to_string());
-            // The app's own logo, sharp at any scale; Windows' snapshot of its tray icon (16-32 px,
+            if is_host(&stem) && tip.is_empty() {
+                continue; // which app it runs isn't known
+            }
+            // The app's own logo, sharp at any scale; Windows' snapshot of its tray icon (16-48 px,
             // taken once, sometimes a status glyph) only when the program has no icon of its own.
             // Piko's own: the brand icon (the shell may still cache an earlier build's).
+            let snapshot = || read("IconSnapshot").and_then(|png| decode_png(&png, LOGO_PX as u32)).map(|(w, h, px)| crate::app::normalize_icon(w, h, &px));
+            let logo = || crate::sys::app_logo(&store.as_ref().map_or_else(|| exe.clone(), |id| crate::launcher::shell_path(id)), LOGO_PX);
             let img = if stem == own_exe() {
                 decode_png(crate::share::APP_ICON_PNG, LOGO_PX as u32)
+            } else if is_host(&stem) || (store.is_none() && !has_icon(&exe)) {
+                snapshot().or_else(logo)
             } else {
-                crate::sys::app_logo(&resolve(&exe), LOGO_PX).or_else(|| read("IconSnapshot").and_then(|png| decode_png(&png, 32)))
+                logo().or_else(snapshot)
             };
-            let name = if tip.is_empty() { fallback } else { tip };
+            let fallback = || store.as_ref().and_then(|id| crate::launcher::name_of(id)).or_else(|| crate::sys::file_description(&exe)).unwrap_or_else(|| stem.trim_end_matches(".exe").to_string());
+            let name = if tip.is_empty() { fallback() } else { tip };
             if out.iter().any(|t| t.name == name) {
                 continue; // one program's helpers often share its tooltip
             }
@@ -506,6 +542,43 @@ mod tests {
         let size = (250, 180);
         assert_eq!(popup_origin(POINT { x: -900, y: 120 }, size, work), POINT { x: -900, y: 120 });
         assert_eq!(popup_origin(POINT { x: -50, y: 860 }, size, work), POINT { x: -250, y: 680 });
+    }
+
+    /// What the menu bar's panel lists, as `tray.png` in `PIKO_SHOTS` (48 px icons, the size on a
+    /// 200 % display).
+    #[test]
+    #[ignore = "reads this PC's tray"]
+    fn native_tray_icons_sheet() {
+        crate::sys::com_mta();
+        let list = super::running_icons();
+        let (cell, n) = (64usize, list.len());
+        let mut sheet = [56u8, 52, 40, 255].repeat(cell * cell * n);
+        for (i, t) in list.iter().enumerate() {
+            println!("{:<28} {:?} {}", t.name, t.img.as_ref().map(|i| (i.0, i.1)), t.exe);
+            let Some((w, h, px)) = &t.img else { continue };
+            for y in 0..*h as usize {
+                for x in 0..*w as usize {
+                    let (s, d) = ((y * *w as usize + x) * 4, (y * cell * n + i * cell + x) * 4);
+                    for c in 0..3 {
+                        sheet[d + c] = (px[s + c] as u32 + sheet[d + c] as u32 * (255 - px[s + 3] as u32) / 255).min(255) as u8;
+                    }
+                }
+            }
+        }
+        if let Some(dir) = std::env::var_os("PIKO_SHOTS") {
+            std::fs::write(std::path::PathBuf::from(dir).join("tray.png"), crate::sys::png_bytes((cell * n) as u32, cell as u32, &sheet).unwrap()).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_moved_program_is_found_where_it_runs() {
+        let me = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+        let stale = format!(r"C:\no\such\driver\{}", super::exe_name(&me));
+        assert_eq!(super::live_path(&stale, &[std::process::id()]).to_lowercase(), me.to_lowercase());
+        assert_eq!(super::live_path(&me, &[]), me);
+        let windows = std::env::var("SystemRoot").unwrap_or("C:\\Windows".into());
+        assert!(super::has_icon(&format!("{windows}\\explorer.exe")) && !super::has_icon(&format!("{windows}\\System32\\where.exe")));
+        assert!(super::is_host("python.exe") && !super::is_host("docker desktop.exe"));
     }
 
     #[test]

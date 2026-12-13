@@ -931,7 +931,7 @@ fn rows(a: &App, page: u8) -> Vec<Row> {
             v.push(Toggle(Key::DockOtherDesktops, "Windows on other desktops", "List apps open on your other virtual desktops too; a click switches there"));
             v.push(Toggle(Key::DockDownloads, "Downloads on the dock", "Your Downloads folder as a stack, before the Recycle Bin"));
             v.push(Toggle(Key::DockDimMin, "Dim minimized apps", ""));
-            v.push(Toggle(Key::DockHideFs, "Hide in full-screen apps", ""));
+            v.push(Toggle(Key::DockHideFs, "Hide in full-screen apps", "Point at the edge to show it"));
             v.push(Toggle(Key::DockHotkey, "Keyboard shortcuts", "Ctrl + Alt + D shows or hides, + Shift moves focus to the dock"));
             v.push(Info("The Windows taskbar is off while the dock is on, and comes back when you turn the dock off.".into()));
             v.push(Button(Key::DockResetLook, "This page", "Theme, size and behaviour back to how they started", "Reset"));
@@ -987,7 +987,7 @@ fn rows(a: &App, page: u8) -> Vec<Row> {
                 v.push(Info("It sits under the notch, as tall as it, so the two read as one. Maximized windows start below it, as they do above the taskbar.".into()));
                 return v;
             }
-            v.push(Seg(Key::MbHide, "Hide automatically", if m.hide == 1 { "While a maximized window is in front" } else { "" }));
+            v.push(Seg(Key::MbHide, "Hide automatically", if m.hide == 1 { "While a maximized window is in front; point at the top edge to show it" } else if m.hide == 2 { "Point at the top edge to show it" } else { "" }));
             if sys::monitors().len() > 1 {
                 v.push(Seg(Key::MbDisplays, "Show on", ""));
             }

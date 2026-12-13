@@ -61,6 +61,12 @@ fn display(item: &IShellItem, kind: SIGDN) -> String {
     }
 }
 
+/// The name Start shows for the app `id`.
+pub fn name_of(id: &str) -> Option<String> {
+    let item = unsafe { SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(shell_path(id)), None) }.ok()?;
+    Some(display(&item, SIGDN_NORMALDISPLAY)).filter(|n| !n.is_empty())
+}
+
 /// Uninstallers, readmes and help links clutter Start's folder; they're not apps.
 fn noise(name: &str) -> bool {
     let l = name.to_lowercase();

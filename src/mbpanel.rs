@@ -547,7 +547,7 @@ impl Dc<'_> {
         let vh = n.min(max) as f32 * rh;
         let total = n as f32 * rh;
         self.scroll_max = (total - vh).max(0.0);
-        let off = self.scroll.clamp(0.0, self.scroll_max);
+        let off = self.g.whole(self.scroll.clamp(0.0, self.scroll_max));
         let first_hit = self.hits.len();
         let base = self.g.alpha.get();
         self.g.clip(0.0, y, W, vh);
@@ -1161,7 +1161,7 @@ fn tray(a: &App, icons: &mut HashMap<String, Image>, dc: &mut Dc) -> f32 {
         match img {
             Some(px) => {
                 let im = icons.entry(exe.clone()).or_insert_with(|| Image::new(px.0, px.1, px.2.clone()));
-                g.image(im, PAD + 4.0, ry + (ROW - 24.0) / 2.0, 24.0, 24.0, 5.0, 1.0);
+                g.app_icon(im, PAD + 4.0, ry + (ROW - 24.0) / 2.0, 24.0);
             }
             None => {
                 g.fill_rrect(PAD + 4.0, ry + (ROW - 24.0) / 2.0, 24.0, 24.0, 6.0, fg(0.14));

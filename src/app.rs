@@ -73,6 +73,10 @@ const T_METER: usize = 25;
 const T_UPDATE: usize = 26;
 /// A panel summoned from the menu bar (notch off) has closed: hide the notch again.
 const T_UNSUMMON: usize = 27;
+/// A look at what covers each display, for the dock and the menu bar: full screen in place (F11, a
+/// video) and windows on displays without the focus announce nothing.
+pub const T_COVER: usize = 28;
+pub const COVER_MS: u32 = 1000;
 const METER_MS: u32 = 40;
 /// Collapse: how long content gets to leave before the shell follows (reference: ~90–120 ms).
 const SHELL_DELAY: std::time::Duration = std::time::Duration::from_millis(15);
@@ -2618,7 +2622,6 @@ impl App {
     }
 
     fn check_fullscreen(&mut self) {
-        crate::dock::check_fullscreen(self);
         let full = self.store.settings.hide_fullscreen && sys::fullscreen_on(self.mon, self.hwnd);
         // Turned off: hidden like over a full-screen app, unless a panel was opened from the bar.
         let fs = full || (!self.store.settings.notch && !self.summoned);
@@ -3987,6 +3990,10 @@ impl App {
             }
             WM_APP_THUMB => {
                 let d = unsafe { take::<Decoded>(lp) };
+                if d.w == 0 {
+                    self.icon_req.remove(&d.key); // no icon yet: the next look asks again
+                    return Some(LRESULT(0));
+                }
                 self.thumbs.insert(d.key, Image::new(d.w, d.h, d.px));
                 crate::dock::touch(self);
                 if self.thumbs.len() > 320 {
@@ -4293,6 +4300,13 @@ impl App {
             T_LYRIC_DEMO => self.end_lyrics_demo(),
             T_CAL => self.refresh_calendar(true),
             T_FS => self.check_fullscreen(),
+            T_COVER if self.dock.is_none() && self.menubar.is_none() => unsafe {
+                let _ = KillTimer(Some(self.hwnd), T_COVER);
+            },
+            T_COVER => {
+                crate::dock::recheck(self);
+                crate::menubar::recheck(self);
+            }
             T_UNSUMMON => {
                 unsafe {
                     let _ = KillTimer(Some(self.hwnd), T_UNSUMMON);

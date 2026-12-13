@@ -113,7 +113,7 @@ fn aumid(h: HWND) -> Option<String> {
 }
 
 /// AUMID of a packaged process (Store apps, packaged desktop apps like Terminal); None otherwise.
-fn process_aumid(pid: u32) -> Option<String> {
+pub fn process_aumid(pid: u32) -> Option<String> {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
     use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
@@ -236,6 +236,41 @@ fn expand_with(id: &str, folder: impl Fn(&GUID) -> Option<String>) -> String {
     id.to_lowercase()
 }
 
+/// A folder an updater names after the version it holds: `app-1.0.9273` (Squirrel: Discord, Slack,
+/// Figma…), `233.11799.241`.
+fn is_version(part: &str) -> bool {
+    let v = part.strip_prefix("app-").unwrap_or(part);
+    v.contains('.') && v.split('.').all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// A program's path without the updater's version folder: the same before and after an update, and
+/// the one its Start shortcut names (`…\Discord\Discord.exe` starts `…\Discord\app-1.0.9273\Discord.exe`).
+fn steady(path: &str) -> std::borrow::Cow<'_, str> {
+    if path.split('\\').any(is_version) {
+        path.split('\\').filter(|p| !is_version(p)).collect::<Vec<_>>().join("\\").into()
+    } else {
+        path.into()
+    }
+}
+
+/// Where a program is now: `path`, or when an update moved it, its newest version folder (else
+/// the starter beside them).
+pub fn current(path: &str) -> String {
+    let p = std::path::Path::new(path);
+    if !p.is_absolute() || p.exists() {
+        return path.to_string();
+    }
+    let parts: Vec<&str> = path.split('\\').collect();
+    let Some(at) = parts.iter().position(|p| is_version(p)) else { return path.to_string() };
+    let (base, rest) = (parts[..at].join("\\"), parts[at + 1..].join("\\"));
+    let version = |n: &str| -> Vec<u64> { n.trim_start_matches("app-").split('.').filter_map(|v| v.parse().ok()).collect() };
+    let newest = std::fs::read_dir(&base).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| is_version(n) && std::path::Path::new(&format!("{base}\\{n}\\{rest}")).exists()).max_by_key(|n| version(n));
+    match newest {
+        Some(n) => format!("{base}\\{n}\\{rest}"),
+        None => format!("{base}\\{rest}"),
+    }
+}
+
 /// Does a pinned id (from the Apps folder, or an exe path dropped on the dock) name this window's app?
 pub fn matches(id: &str, w: &WinApp) -> bool {
     matches_expanded(id, &match_key(id), w)
@@ -243,7 +278,7 @@ pub fn matches(id: &str, w: &WinApp) -> bool {
 
 /// `matches` with `expand(id)` already worked out (the dock caches it).
 pub fn matches_expanded(id: &str, expanded: &str, w: &WinApp) -> bool {
-    w.aumid.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(id)) || expanded == w.exe
+    w.aumid.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(id)) || steady(expanded) == steady(&w.exe)
 }
 
 /// What a pinned id is matched against a window's program by: a path id expanded; an Apps-folder
@@ -301,7 +336,7 @@ pub fn link_app(lnk: &str) -> Option<String> {
 pub fn app_exe(id: &str) -> Option<String> {
     let ex = expand(id);
     if std::path::Path::new(&ex).is_absolute() {
-        return Some(ex);
+        return Some(current(&ex));
     }
     link_app(&crate::launcher::shell_path(id)).filter(|t| t.to_lowercase().ends_with(".exe") && std::path::Path::new(t).is_absolute())
 }
@@ -335,7 +370,7 @@ pub fn open_with(id: String, files: Vec<String>) {
 pub fn launch(id: &str) -> bool {
     if std::path::Path::new(id).is_absolute() || is_shell_place(id) {
         unsafe {
-            let r = windows::Win32::UI::Shell::ShellExecuteW(None, windows::core::w!("open"), &HSTRING::from(id), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+            let r = windows::Win32::UI::Shell::ShellExecuteW(None, windows::core::w!("open"), &HSTRING::from(current(id)), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
             r.0 as isize > 32
         }
     } else {
@@ -384,6 +419,29 @@ mod tests {
         assert_eq!(expand_with("{6D809377-6AF0-444B-8957-A3773F02200E}\\Microsoft VS Code\\Code.exe", f), "c:\\program files\\microsoft vs code\\code.exe");
         assert_eq!(expand_with("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App", f), "microsoft.windowsterminal_8wekyb3d8bbwe!app");
         assert_eq!(expand_with("{00000000-0000-0000-0000-000000000000}\\x.exe", f), "{00000000-0000-0000-0000-000000000000}\\x.exe");
+    }
+
+    /// Discord's update from 1.0.9272 to 1.0.9273 left its pinned tile without an icon, dead to a
+    /// click, and a second Discord beside it.
+    #[test]
+    fn an_updated_app_is_still_the_same_app() {
+        let running = WinApp { hwnd: HWND::default(), aumid: None, exe: r"c:\x\discord\app-1.0.9273\discord.exe".into() };
+        assert!(matches(r"c:\x\discord\app-1.0.9272\discord.exe", &running), "pinned before the update");
+        assert!(matches(r"C:\x\Discord\Discord.exe", &running), "Start's shortcut");
+        assert!(!matches(r"c:\x\discord\app-1.0.9273\update.exe", &running));
+        assert!(!matches(r"c:\x\slack\app-1.0.9273\discord.exe", &running));
+        assert!(!is_version("app-data") && !is_version("7zip") && !is_version("discord.exe") && is_version("233.11799.241"));
+
+        let dir = std::env::temp_dir().join(format!("piko-versions-{}", std::process::id()));
+        for v in ["app-1.0.9", "app-1.0.10"] {
+            std::fs::create_dir_all(dir.join(v)).unwrap();
+            std::fs::write(dir.join(v).join("a.exe"), b"").unwrap();
+        }
+        let at = |v: &str| dir.join(v).join("a.exe").to_string_lossy().into_owned();
+        assert_eq!(current(&at("app-1.0.8")), at("app-1.0.10"), "the newest, by number");
+        assert_eq!(current(&at("app-1.0.9")), at("app-1.0.9"), "still there: itself");
+        assert_eq!(current("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"), "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

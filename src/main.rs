@@ -44,6 +44,7 @@ mod store;
 mod sys;
 mod sysmon;
 mod corners;
+mod edge;
 mod cornerhint;
 mod menubar;
 mod mbpanel;

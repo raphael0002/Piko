@@ -6,15 +6,13 @@
 //!
 //! Event-driven: what it shows comes from what Piko already watches (volume, network, battery,
 //! the keyboard layout) and a foreground hook; one timer ticks on the minute for the clock.
-//! Nothing polls.
 //!
 //! Hiding: "Never" reserves its strip like the taskbar does; "Smart" reserves nothing and steps
-//! aside while a maximized window is in front on its display; "Always" stays out of the way. A
-//! hidden bar keeps no window on screen at all (a strip at the top would take the clicks meant
-//! for maximized windows' close buttons and browser tabs): resting the pointer at the top edge
-//! brings it back (see `corners`). Every mode steps aside for full-screen games and video.
+//! aside while a maximized window is in front on its display; "Always" stays out of the way. Every
+//! mode steps aside for full-screen games and video. A hidden bar keeps no window on screen at all
+//! (a strip at the top would take the clicks meant for maximized windows' close buttons and
+//! browser tabs): resting the pointer at the top edge brings it back, full screen too (`edge`).
 
-use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
@@ -32,12 +30,11 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::anim::Spring;
 use crate::app::App;
+use crate::edge::{app_windows, class_of, Tuck};
 use crate::gfx::{hex, Align, Gfx, Rgba, MEDIUM, SEMIBOLD};
 use crate::store::MenuBarCfg;
 use crate::theme::ic;
 
-/// Resting the pointer at the top edge of a display whose bar is hidden (from `corners`).
-pub const WM_MB_EDGE: u32 = WM_APP + 120;
 /// The window in front changed, moved or was maximized (from the foreground hooks).
 const WM_MB_FRONT: u32 = WM_APP + 121;
 /// The shell's notifications for a bar that reserves its strip.
@@ -47,20 +44,16 @@ const WM_MB_TRAY: u32 = WM_APP + 123;
 /// Tray icons are looked up again at most this often.
 const TRAY_TTL: std::time::Duration = std::time::Duration::from_secs(3);
 const T_CLOCK: usize = 1;
-const T_HIDE: usize = 2;
 /// Looks at what is in front again once a minimize or a close has settled.
 const T_FRONT: usize = 3;
 const FRONT_SETTLE_MS: u32 = 450;
-/// The safety net's look at what covers the displays.
-const T_RECHECK: usize = 4;
-const RECHECK_MS: u32 = 1000;
 /// An app was ended from the tray: look at the tray again once its icon has gone.
-const T_TRAY_AGAIN: usize = 3;
-/// The pointer left a bar that hides: it goes after this long.
-const HIDE_MS: u32 = 450;
+const T_TRAY_AGAIN: usize = 2;
 /// The closed notch's height: the bar and the notch line up.
 const HEIGHT: f32 = crate::app::BAR_H;
 const EDGE_PAD: f32 = 8.0;
+/// How far below a bar that hides the pointer still counts as on it.
+const KEEP: f32 = 6.0;
 /// Space kept clear on each side of the notch.
 const NOTCH_GAP: f32 = 14.0;
 
@@ -135,8 +128,7 @@ struct Bar {
     notch: bool,
     /// 1 shown, 0 tucked away above the screen.
     reveal: Spring,
-    /// Brought out by the pointer at the edge (hiding modes).
-    peek: bool,
+    tuck: Tuck,
     /// A full-screen app is in front on this display.
     fullscreen: bool,
     /// Smart: a maximized window is in front on this display.
@@ -170,7 +162,6 @@ pub fn sync(a: &mut App) {
     let cfg = a.store.menubar.clone();
     if !cfg.on {
         release(a);
-        crate::corners::set_edges(Vec::new());
         return;
     }
     let mons: Vec<HMONITOR> = if cfg.displays == 1 { crate::sys::monitors() } else { vec![a.mon] };
@@ -203,20 +194,14 @@ pub fn sync(a: &mut App) {
     let anim = a.anim_ok;
     for b in &mut bars.wins {
         b.notch = b.mon == notch_mon && notch_on;
-        b.fullscreen = crate::sys::fullscreen_on(b.mon, HWND::default());
+        look(b);
         place(b, &cfg, notch_mon);
-        let want = wants_shown(&cfg, b);
-        reveal(b, want, anim);
+        settle(b, &cfg, anim);
         b.dirty = true;
     }
-    // Hiding bars come back from the top edge.
-    let edges = if cfg.hide == 0 { Vec::new() } else { bars.wins.iter().filter_map(|b| edge_strip(b.mon).map(|strip| crate::corners::Edge { hwnd: b.hwnd.0 as isize, strip, msg: WM_MB_EDGE })).collect() };
-    crate::corners::set_edges(edges);
     bars.sig = 0;
     bars.tray_at = None;
-    if let Some(b) = bars.wins.first() {
-        unsafe { SetTimer(Some(b.hwnd), T_RECHECK, RECHECK_MS, None) };
-    }
+    unsafe { SetTimer(Some(a.hwnd), crate::app::T_COVER, crate::app::COVER_MS, None) };
     front_changed(a);
     arm_clock(a);
 }
@@ -268,6 +253,7 @@ pub fn emergency_release() {
 
 fn drop_bar(b: Bar) {
     unreserve(&b);
+    crate::edge::watch(b.hwnd, None);
     unsafe {
         let _ = DestroyWindow(b.hwnd);
     }
@@ -300,7 +286,7 @@ fn create(mon: HMONITOR) -> Option<Bar> {
             w: 1.0,
             notch: false,
             reveal: Spring::new(0.0, 0.002),
-            peek: false,
+            tuck: Tuck::default(),
             fullscreen: false,
             covered: false,
             appbar: false,
@@ -319,11 +305,6 @@ fn create(mon: HMONITOR) -> Option<Bar> {
 fn monitor_rect(mon: HMONITOR) -> Option<RECT> {
     let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
     unsafe { GetMonitorInfoW(mon, &mut mi) }.as_bool().then_some(mi.rcMonitor)
-}
-
-/// The display's top row of pixels, where resting the pointer brings a hidden bar back.
-fn edge_strip(mon: HMONITOR) -> Option<RECT> {
-    monitor_rect(mon).map(|m| RECT { left: m.left, top: m.top, right: m.right, bottom: m.top + 1 })
 }
 
 /// Sizes the bar to its display and reserves (or frees) its strip.
@@ -384,17 +365,26 @@ fn unreserve(b: &Bar) {
     }
 }
 
-fn wants_shown(cfg: &MenuBarCfg, b: &Bar) -> bool {
-    // Full screen (a video, a game, a presentation) keeps the whole display: no bar, not even at
-    // the edge.
-    if b.fullscreen {
-        return false;
-    }
-    match cfg.hide {
-        1 => !b.covered || b.peek,
-        2 => b.peek,
-        _ => true,
-    }
+/// What covers the bar's display now; `true` if an app went into or out of full screen.
+fn look(b: &mut Bar) -> bool {
+    let c = crate::edge::cover(b.mon);
+    b.covered = covers(c.front);
+    std::mem::replace(&mut b.fullscreen, c.full) != c.full
+}
+
+/// Shows or hides the bar to match its display, the settings and the pointer. Safe to call any
+/// time: it only acts on a difference.
+fn settle(b: &mut Bar, cfg: &MenuBarCfg, anim: bool) {
+    // Full screen (a video, a presentation) keeps the whole display, in every mode.
+    let hides = b.fullscreen || cfg.hide == 2 || (cfg.hide == 1 && b.covered);
+    let in_use = b.reveal.target > 0.5 && (crate::menu::is_open() || crate::mbpanel::is_open() || crate::tray::menu_active());
+    let out = b.tuck.out(hides, in_use, b.tracking);
+    reveal(b, out, anim);
+    let zone = monitor_rect(b.mon).filter(|_| hides).map(|m| {
+        let keep = RECT { bottom: m.top + ((HEIGHT + KEEP) * b.scale).round() as i32, ..m };
+        crate::edge::Zone { side: crate::edge::Side::Top, screen: m, keep, wait_ms: crate::edge::WAIT_MS, out, full: b.fullscreen }
+    });
+    crate::edge::watch(b.hwnd, zone);
 }
 
 fn reveal(b: &mut Bar, show: bool, anim: bool) {
@@ -404,10 +394,11 @@ fn reveal(b: &mut Bar, show: bool, anim: bool) {
     }
     if show && !b.shown {
         b.shown = true;
-        // Right under the notch (both always on top): over every app, never over the notch.
-        let notch = NOTCH.load(Ordering::Relaxed);
-        let after = if notch != 0 { HWND(notch as *mut _) } else { HWND_TOPMOST };
+        // Right under the notch (both always on top): over every app, never over the notch. A
+        // hidden notch may have sunk under a topmost app: then over everything.
+        let notch = HWND(NOTCH.load(Ordering::Relaxed) as *mut _);
         unsafe {
+            let after = if !notch.is_invalid() && IsWindowVisible(notch).as_bool() { notch } else { HWND_TOPMOST };
             let _ = SetWindowPos(b.hwnd, Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         }
     }
@@ -507,45 +498,18 @@ fn front_changed(a: &mut App) {
     recheck(a);
 }
 
-/// What covers each display (the app in front where it is; elsewhere, and when the desktop,
-/// Start or Piko is in front, the topmost app window there) and whether an app is full screen,
-/// and each bar shown or hidden to match. Cheap: also run every second, so a missed event never
-/// leaves a bar hidden (or up) for good.
-fn recheck(a: &mut App) {
-    let fg = unsafe { GetForegroundWindow() };
-    let names = &a.apps;
+/// What covers each display looked at again, and each bar shown or hidden to match. Also run every
+/// second, so a missed event never leaves a bar hidden (or up) for good.
+pub fn recheck(a: &mut App) {
     let cfg = a.store.menubar.clone();
     let anim = a.anim_ok;
     let Some(bars) = a.menubar.as_mut() else { return };
-    // An app's window: not the desktop, which the bar names but which covers nothing.
-    let app = |w: HWND| !matches!(class_of(w).as_str(), "Progman" | "WorkerW") && app_name(w, names).is_some();
-    let fg_app = app(fg);
-    // Enumerated only when some bar needs it (the foreground app is elsewhere): this runs every
-    // second, and usually the foreground window answers alone.
-    let mut wins: Option<Vec<HWND>> = None;
     for b in &mut bars.wins {
-        let fs = crate::sys::fullscreen_on(b.mon, HWND::default());
-        let here = |w: HWND| unsafe { MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST) } == b.mon;
-        let top = if fg_app && here(fg) {
-            Some(fg)
-        } else {
-            wins.get_or_insert_with(app_windows).iter().copied().find(|w| here(*w) && unsafe { !IsIconic(*w).as_bool() } && !crate::dock::apps::on_other_desktop(*w) && app(*w))
-        };
-        let covered = top.is_some_and(covers);
-        if fs != b.fullscreen {
-            b.fullscreen = fs;
+        if look(b) {
             place(b, &cfg, HMONITOR::default());
         }
-        b.covered = covered;
-        let want = wants_shown(&cfg, b);
-        reveal(b, want, anim);
+        settle(b, &cfg, anim);
     }
-}
-
-fn class_of(h: HWND) -> String {
-    let mut c = [0u16; 64];
-    let n = unsafe { GetClassNameW(h, &mut c) } as usize;
-    String::from_utf16_lossy(&c[..n])
 }
 
 /// Window `w` is maximized, or sized over its whole display (some apps' full screen keeps its
@@ -978,10 +942,11 @@ pub fn frame(a: &mut App) {
             continue;
         }
         b.dirty = false;
-        if b.shown && b.reveal.target < 0.5 && b.reveal.value < 0.002 {
+        if b.shown && b.reveal.target < 0.5 && b.reveal.value < 0.01 {
             // Tucked away: no window left on screen at all.
             b.shown = false;
             b.hot = None;
+            b.tracking = false; // a window that hides isn't told the pointer left it
             unsafe {
                 let _ = ShowWindow(b.hwnd, SW_HIDE);
             }
@@ -1083,10 +1048,6 @@ fn on_msg(a: &mut App, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<L
             front_changed(a);
             return Some(LRESULT(0));
         }
-        WM_TIMER if wp.0 == T_RECHECK => {
-            recheck(a);
-            return Some(LRESULT(0));
-        }
         WM_TIMER if wp.0 == T_FRONT => {
             unsafe {
                 let _ = KillTimer(Some(hwnd), T_FRONT);
@@ -1138,15 +1099,9 @@ fn on_msg(a: &mut App, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<L
     let mut clicked = None;
     let mut wheel = None;
     match msg {
-        WM_MB_EDGE => {
-            if !b.peek {
-                b.peek = true;
-                let want = wants_shown(&cfg, b); // not over a full-screen app
-                reveal(b, want, anim);
-            }
-            // Checked until the pointer is gone, whether or not it ever reached the bar (it can
-            // leave during the slide, or an app holds the mouse): it never stays up for good.
-            unsafe { SetTimer(Some(hwnd), T_HIDE, HIDE_MS, None) };
+        crate::edge::WM_EDGE => {
+            b.tuck.peek = wp.0 != 0;
+            settle(b, &cfg, anim);
         }
         WM_MOUSEMOVE => {
             if !b.tracking {
@@ -1167,22 +1122,6 @@ fn on_msg(a: &mut App, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<L
             b.hot = None;
             b.pressed = None;
             b.dirty = true;
-            if b.peek {
-                unsafe { SetTimer(Some(hwnd), T_HIDE, HIDE_MS, None) };
-            }
-        }
-        WM_TIMER if wp.0 == T_HIDE => {
-            // Repeats while the pointer is on the bar or something of it is open.
-            let mut p = POINT::default();
-            let over = unsafe { GetCursorPos(&mut p).is_ok() && WindowFromPoint(p) == hwnd };
-            if !over && !crate::menu::is_open() && !crate::mbpanel::is_open() && !crate::tray::menu_active() {
-                unsafe {
-                    let _ = KillTimer(Some(hwnd), T_HIDE);
-                }
-                b.peek = false;
-                let want = wants_shown(&cfg, b);
-                reveal(b, want, anim);
-            }
         }
         WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
             b.pressed = hit(b, at(lp)).map(|h| h.0);
@@ -1524,10 +1463,6 @@ fn run_job() {
         if let Some(b) = bar_mut(a, c.hwnd) {
             b.open = None;
             b.dirty = true;
-            // The menu may have been the last thing over a hiding bar.
-            if b.peek && !b.tracking {
-                unsafe { SetTimer(Some(c.hwnd), T_HIDE, HIDE_MS, None) };
-            }
         }
     });
     if chosen != 0 {
@@ -1722,27 +1657,6 @@ fn shutdown(args: &[&str]) {
     let _ = std::process::Command::new("shutdown.exe").args(args).creation_flags(CREATE_NO_WINDOW).spawn();
 }
 
-/// The app windows on screen, front to back.
-fn app_windows() -> Vec<HWND> {
-    thread_local! {
-        static FOUND: Cell<Vec<isize>> = const { Cell::new(Vec::new()) };
-    }
-    unsafe extern "system" fn each(w: HWND, _: LPARAM) -> windows::core::BOOL {
-        if crate::dock::apps::is_app_window(w) {
-            FOUND.with(|f| {
-                let mut v = f.take();
-                v.push(w.0 as isize);
-                f.set(v);
-            });
-        }
-        true.into()
-    }
-    unsafe {
-        let _ = EnumWindows(Some(each), LPARAM(0));
-    }
-    FOUND.with(|f| f.take()).into_iter().map(|w| HWND(w as *mut _)).collect()
-}
-
 /// A test for "the same app as `h`" (by its AUMID, else its program).
 fn same_app(h: HWND) -> impl Fn(HWND) -> bool {
     let id = crate::dock::apps::window_app(h).map(|a| crate::dock::apps::identity(&a));
@@ -1878,6 +1792,165 @@ mod tests {
         unsafe {
             let _ = DestroyWindow(b.hwnd);
         }
+    }
+
+    /// An app with only bars, and what its loop does for them.
+    fn app_with_bars() -> App {
+        unsafe {
+            let _ = windows::Win32::System::Ole::OleInitialize(None);
+        }
+        let mut a = App::new(crate::create_window().expect("window")).expect("app");
+        a.anim_ok = true;
+        a.store.menubar = MenuBarCfg { on: true, hide: 1, displays: 1, tray: false, ..Default::default() };
+        sync(&mut a);
+        a
+    }
+
+    /// Runs bar `i` for up to `ms`, or until it is out / away: how long that took. `real`: what
+    /// covers the display is looked up, as in the app.
+    fn run(a: &mut App, i: usize, ms: u64, until: Option<bool>, real: bool) -> Option<u128> {
+        let (t, mut m) = (Instant::now(), MSG::default());
+        while t.elapsed().as_millis() < ms as u128 {
+            for h in a.menubar.as_ref()?.wins.iter().map(|b| b.hwnd).collect::<Vec<_>>() {
+                while unsafe { PeekMessageW(&mut m, Some(h), crate::edge::WM_EDGE, crate::edge::WM_EDGE, PM_REMOVE) }.as_bool() {
+                    on_msg(a, h, m.message, m.wParam, m.lParam);
+                }
+            }
+            if real {
+                recheck(a);
+            }
+            frame(a);
+            let b = &a.menubar.as_ref()?.wins[i];
+            if until.is_some_and(|out| out == b.shown && (b.reveal.value - out as u8 as f32).abs() < 0.02) {
+                return Some(t.elapsed().as_millis());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(4));
+        }
+        None
+    }
+
+    /// The whole way round, at real speed: the made-up pointer, the thread that watches it, its
+    /// message, the bar, and back.
+    #[test]
+    fn a_hidden_bar_answers_the_pointer_at_the_top() {
+        let mut a = app_with_bars();
+        let m = monitor_rect(a.menubar.as_ref().unwrap().wins[0].mon).unwrap();
+        let middle = ((m.left + m.right) / 2, (m.top + m.bottom) / 2);
+        let hand = crate::edge::test_pointer(middle);
+        for (covered, full) in [(true, false), (false, true), (true, true)] {
+            let cover = |a: &mut App, c: bool, f: bool| {
+                let cfg = a.store.menubar.clone();
+                let b = &mut a.menubar.as_mut().unwrap().wins[0];
+                (b.covered, b.fullscreen) = (c, f);
+                settle(b, &cfg, true);
+            };
+            cover(&mut a, false, false);
+            assert!(run(&mut a, 0, 2000, Some(true), false).is_some(), "shows with nothing in its way");
+            cover(&mut a, covered, full);
+            assert!(run(&mut a, 0, 2000, Some(false), false).is_some(), "steps aside ({covered} {full})");
+            for x in [m.left, middle.0, m.right - 1] {
+                hand.to((x, m.top));
+                let t = run(&mut a, 0, 3000, Some(true), false).unwrap_or_else(|| panic!("nothing at {x} ({covered} {full})"));
+                assert!(t < 900, "out in {t} ms");
+                assert_eq!(run(&mut a, 0, 400, Some(false), false), None, "stays while the pointer does");
+                hand.to(middle);
+                let t = run(&mut a, 0, 3000, Some(false), false).expect("goes");
+                assert!(t < 1000, "gone in {t} ms");
+            }
+        }
+        release(&mut a);
+    }
+
+    /// Over another program's real windows, on every display: maximized with a title bar, maximized
+    /// drawing its own tabs and buttons to the top (a browser), full screen, and full screen always
+    /// on top. Only the pointer is made up. Takes the screen for about a minute:
+    /// `cargo test native_bar_over_real_windows -- --ignored --nocapture`
+    #[test]
+    #[ignore = "covers every display with test windows for a while"]
+    fn native_bar_over_real_windows() {
+        use std::io::{BufRead, Write};
+        use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
+        unsafe { let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); }
+        const FORM: &str = r#"
+Add-Type -ReferencedAssemblies System.Windows.Forms,System.Drawing -TypeDefinition @'
+using System; using System.Drawing; using System.Windows.Forms; using System.Runtime.InteropServices;
+public class F : Form {
+  public bool Tabs;
+  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr c);
+  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr h);
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, IntPtr p);
+  [DllImport("user32.dll")] static extern bool AttachThreadInput(uint a, uint b, bool on);
+  [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+  public void Front() { uint t=GetWindowThreadProcessId(GetForegroundWindow(),IntPtr.Zero), me=GetCurrentThreadId(); if(t!=me)AttachThreadInput(me,t,true); BringWindowToTop(Handle); SetForegroundWindow(Handle); if(t!=me)AttachThreadInput(me,t,false); }
+  protected override void WndProc(ref Message m) {
+    if (Tabs && m.Msg==0x83 && m.WParam!=IntPtr.Zero) { m.Result=IntPtr.Zero; return; }
+    if (Tabs && m.Msg==0x84) { int x=(short)(m.LParam.ToInt64()&0xffff); m.Result=(IntPtr)(x>Right-200?20:1); return; }
+    base.WndProc(ref m);
+  }
+}
+'@
+[void][F]::SetProcessDpiAwarenessContext([IntPtr](-4))
+$f=New-Object F; $f.Text='Piko bar test'; $f.StartPosition='Manual'; $f.BackColor='SteelBlue'
+while($l=[Console]::In.ReadLine()){
+  $k,$x,$y,$w,$h=$l -split ' '
+  $f.TopMost=$false; $f.WindowState='Normal'; $f.Tabs=$false; $f.FormBorderStyle='Sizable'; $f.SetBounds([int]$x+200,[int]$y+300,800,500); $f.Show()
+  if($k -eq 'max'){ $f.WindowState='Maximized' }
+  if($k -eq 'tabs'){ $f.Tabs=$true; $f.WindowState='Maximized' }
+  if($k -like 'full*'){ $f.FormBorderStyle='None'; $f.SetBounds([int]$x,[int]$y,[int]$w,[int]$h); $f.TopMost=$k -eq 'fulltop' }
+  $f.Front(); $t=[Diagnostics.Stopwatch]::StartNew(); while($t.ElapsedMilliseconds -lt 300){ [Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 5 }
+  [Console]::Out.WriteLine('ready'); [Console]::Out.Flush()
+  $f.Tag=[Console]::In.ReadLineAsync(); while(!$f.Tag.IsCompleted){ [Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 5 }
+}
+"#;
+        let file = std::env::temp_dir().join(format!("piko-bar-test-{}.ps1", std::process::id()));
+        std::fs::write(&file, FORM).unwrap();
+        let mut ps = std::process::Command::new("powershell.exe").args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]).arg(&file).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        let (mut say, mut hear) = (ps.stdin.take().unwrap(), std::io::BufReader::new(ps.stdout.take().unwrap()));
+        let before = unsafe { GetForegroundWindow() };
+        let mut a = app_with_bars();
+        let mut bad = Vec::new();
+        let hand = crate::edge::test_pointer((0, 0));
+        for i in 0..a.menubar.as_ref().unwrap().wins.len() {
+            let m = monitor_rect(a.menubar.as_ref().unwrap().wins[i].mon).unwrap();
+            let middle = ((m.left + m.right) / 2, (m.top + m.bottom) / 2);
+            hand.to(middle);
+            for kind in ["max", "tabs", "full", "fulltop"] {
+                writeln!(say, "{kind} {} {} {} {}", m.left, m.top, m.right - m.left, m.bottom - m.top).unwrap();
+                hear.read_line(&mut String::new()).unwrap();
+                let hid = run(&mut a, i, 2500, Some(false), true);
+                println!("display {i} {kind}: hidden after {hid:?} ms");
+                if hid.is_none() {
+                    bad.push(format!("{kind} {i}: never hid"));
+                }
+                for round in 0..3 {
+                    for x in [m.left, middle.0 + 300, m.right - 1, m.right - 60] {
+                        hand.to((x, m.top));
+                        let out = run(&mut a, i, 2500, Some(true), true);
+                        // On top of the app, where the pointer is.
+                        let h = a.menubar.as_ref().unwrap().wins[i].hwnd;
+                        let top = unsafe { WindowFromPoint(POINT { x, y: m.top + 8 }) } == h;
+                        let left = run(&mut a, i, 300, Some(false), true);
+                        hand.to(middle);
+                        let gone = run(&mut a, i, 2500, Some(false), true);
+                        println!("  round {round} x {x}: out {out:?} on top {top} gone {gone:?}");
+                        if out.is_none_or(|t| t > 800) || !top || left.is_some() || gone.is_none_or(|t| t > 900) {
+                            bad.push(format!("{kind} {i} x {x} round {round}: out {out:?} top {top} left early {left:?} gone {gone:?}"));
+                        }
+                    }
+                }
+                writeln!(say, "next").unwrap();
+            }
+        }
+        drop(say);
+        let _ = ps.wait();
+        let _ = std::fs::remove_file(&file);
+        release(&mut a);
+        unsafe {
+            let _ = SetForegroundWindow(before);
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
     }
 
     #[test]

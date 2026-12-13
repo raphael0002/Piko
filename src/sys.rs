@@ -124,13 +124,26 @@ fn wic_pixels(f: &IWICImagingFactory, src: &IWICBitmapSource, max: u32) -> Optio
             return None;
         }
         let s = (max as f32 / w.max(h) as f32).min(1.0);
-        let (tw, th) = (((w as f32 * s) as u32).max(1), ((h as f32 * s) as u32).max(1));
+        let (tw, th) = (((w as f32 * s).round() as u32).max(1), ((h as f32 * s).round() as u32).max(1));
+        let premultiplied = |src: &IWICBitmapSource| -> Option<IWICBitmapSource> {
+            let conv = f.CreateFormatConverter().ok()?;
+            conv.Initialize(src, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
+            conv.cast().ok()
+        };
+        // Straight alpha is premultiplied before scaling: scaled first, the colour hidden in clear
+        // pixels bleeds into the edges.
+        let straight = src.GetPixelFormat().is_ok_and(|p| p == GUID_WICPixelFormat32bppBGRA);
+        let src = if straight { premultiplied(src)? } else { src.clone() };
         let scaler = f.CreateBitmapScaler().ok()?;
-        scaler.Initialize(src, tw, th, WICBitmapInterpolationModeHighQualityCubic).ok()?;
-        let conv = f.CreateFormatConverter().ok()?;
-        conv.Initialize(&scaler, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
+        scaler.Initialize(&src, tw, th, WICBitmapInterpolationModeHighQualityCubic).ok()?;
         let mut px = vec![0u8; (tw * th * 4) as usize];
-        conv.CopyPixels(std::ptr::null(), tw * 4, &mut px).ok()?;
+        premultiplied(&scaler.cast().ok()?)?.CopyPixels(std::ptr::null(), tw * 4, &mut px).ok()?;
+        // The cubic filter overshoots: no colour may end up above its alpha (it would glow).
+        for p in px.as_chunks_mut::<4>().0 {
+            for c in 0..3 {
+                p[c] = p[c].min(p[3]);
+            }
+        }
         Some((tw, th, px))
     }
 }
@@ -284,8 +297,8 @@ pub fn spawn_thumbs(items: Vec<(u64, String)>) {
     });
 }
 
-/// Icons (never content previews) at `size` pixels, for the dock. ICONONLY matters: without it
-/// Store apps whose assets lack the requested size come back as a 44 px plate with no alpha.
+/// Icons (never content previews) at most `size` pixels, for the dock. One that can't be had right
+/// now (its app is being updated) is posted empty, so it is asked for again.
 pub fn spawn_icons(items: Vec<(u64, String)>, size: i32) {
     if items.is_empty() {
         return;
@@ -295,21 +308,47 @@ pub fn spawn_icons(items: Vec<(u64, String)>, size: i32) {
         for (key, path) in items {
             // Image files (a picture kept on the dock) are drawn as themselves, not as their file-type icon.
             let image = std::path::Path::new(&path).extension().is_some_and(|x| ["png", "jpg", "jpeg", "bmp", "ico"].iter().any(|e| x.eq_ignore_ascii_case(e)));
-            let flags = if image { SIIGBF_BIGGERSIZEOK } else { SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK };
-            if let Some((w, h, px)) = thumb_flags(&path, size, flags) {
-                // App icons come on canvases with margins of their own (Store apps' plates, small
-                // icons centred in a big one): cropped to what shows, they all draw the same size.
-                let (w, h, px) = if image { (w, h, px) } else { crate::app::normalize_icon(w, h, &px) };
-                post(WM_APP_THUMB, Decoded { key, w, h, px });
-            }
+            let got = if image { thumb(&path, size) } else { app_logo(&path, size) };
+            let (w, h, px) = got.unwrap_or_default();
+            post(WM_APP_THUMB, Decoded { key, w, h, px });
         }
     });
 }
 
-/// A program's own icon (its logo), cropped to what shows like the dock's icons, at `size` px.
-/// Blocking.
+/// The biggest icon programs ship.
+const ICON_ART: i32 = 256;
+
+/// An app's own icon at most `size` px, cropped to what shows (icons come on canvases with margins
+/// of their own), so all of them draw the same size. Made from the full-size art in one step: what
+/// the shell scales down itself is rougher, and cropping that leaves too few pixels. Blocking.
+/// ICONONLY matters: without it Store apps whose assets lack the requested size come back as a
+/// 44 px plate with no alpha.
 pub fn app_logo(path: &str, size: i32) -> Option<(u32, u32, Vec<u8>)> {
-    thumb_flags(path, size, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK).map(|(w, h, px)| crate::app::normalize_icon(w, h, &px))
+    let path = crate::dock::apps::current(path);
+    let big = thumb_flags(&path, ICON_ART, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK)?;
+    let (w, h, px) = if lost_on_canvas(&big) { thumb_flags(&path, 48, SIIGBF_ICONONLY).unwrap_or(big) } else { big };
+    let (w, h, px) = crate::app::normalize_icon(w, h, &px);
+    resized(w, h, &px, size as u32)
+}
+
+/// Premultiplied BGRA pixels scaled to fit `max` px (never up).
+pub fn resized(w: u32, h: u32, px: &[u8], max: u32) -> Option<(u32, u32, Vec<u8>)> {
+    let f = wic()?;
+    let art = unsafe { f.CreateBitmapFromMemory(w, h, &GUID_WICPixelFormat32bppPBGRA, w * 4, px) }.ok()?;
+    wic_pixels(&f, &art.cast().ok()?, max)
+}
+
+/// A program without big art comes back at its 48 px or less in the middle of the big canvas, with
+/// a thin frame around the edge.
+fn lost_on_canvas((w, h, px): &(u32, u32, Vec<u8>)) -> bool {
+    const FRAME: u32 = 6;
+    const SMALL: u32 = 32; // half of 64
+    *w >= 128
+        && *h >= 128
+        && px.as_chunks::<4>().0.iter().enumerate().all(|(i, p)| {
+            let (x, y) = (i as u32 % w, i as u32 / w);
+            p[3] <= 8 || x.min(y).min(w - 1 - x).min(h - 1 - y) < FRAME || (x.abs_diff(w / 2) <= SMALL && y.abs_diff(h / 2) <= SMALL)
+        })
 }
 
 /// An image (or any file's shell thumbnail) as BGRA pixels, at most `size` px. Blocking.
@@ -329,16 +368,32 @@ fn thumb_flags(path: &str, size: i32, flags: SIIGBF) -> Option<(u32, u32, Vec<u8
         let hbmp = fac.GetImage(SIZE { cx: size, cy: size }, flags).ok()?;
         let f = wic();
         let out = f.as_ref().and_then(|f| {
-            let bmp = f.CreateBitmapFromHBITMAP(hbmp, HPALETTE::default(), WICBitmapUsePremultipliedAlpha).ok()?;
+            let load = |alpha| f.CreateBitmapFromHBITMAP(hbmp, HPALETTE::default(), alpha).ok();
+            let raw = load(WICBitmapUsePremultipliedAlpha)?;
+            let (mut w, mut h) = (0, 0);
+            raw.GetSize(&mut w, &mut h).ok()?;
+            let mut px = vec![0u8; (w * h * 4) as usize];
+            raw.CopyPixels(std::ptr::null(), w * 4, &mut px).ok()?;
+            let alpha = alpha_kind(&px, flags.contains(SIIGBF_ICONONLY));
+            let bmp = if alpha == WICBitmapUsePremultipliedAlpha { raw } else { load(alpha)? };
             wic_pixels(f, &bmp.cast().ok()?, size as u32)
         });
         let _ = DeleteObject(hbmp.into());
-        let (w, h, mut px) = out?;
-        // Opaque thumbnails often come back with alpha = 0 everywhere.
-        if px.as_chunks::<4>().0.iter().all(|p| p[3] == 0) {
-            px.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = 255);
-        }
-        Some((w, h, px))
+        out
+    }
+}
+
+/// How the shell's bitmap holds its alpha, which it doesn't say: icons always straight (taken as
+/// premultiplied, their soft edges turn into bright, jagged ones), thumbnails either way (a colour
+/// above its alpha is only possible straight), opaque ones often with alpha 0 everywhere.
+fn alpha_kind(px: &[u8], icon: bool) -> WICBitmapAlphaChannelOption {
+    let px = px.as_chunks::<4>().0;
+    if px.iter().all(|p| p[3] == 0) {
+        WICBitmapIgnoreAlpha
+    } else if icon || px.iter().any(|p| p[0].max(p[1]).max(p[2]) > p[3].saturating_add(2)) {
+        WICBitmapUseAlpha
+    } else {
+        WICBitmapUsePremultipliedAlpha
     }
 }
 
@@ -957,10 +1012,16 @@ pub fn overlaps(a: RECT, b: RECT) -> bool {
     a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
 }
 
+/// The foreground window is an app in full screen on `mon`.
 pub fn fullscreen_on(mon: HMONITOR, me: HWND) -> bool {
+    let fg = unsafe { GetForegroundWindow() };
+    fg != me && window_fullscreen_on(fg, mon)
+}
+
+/// Window `fg` (the one in front on `mon`) is an app in full screen there.
+pub fn window_fullscreen_on(fg: HWND, mon: HMONITOR) -> bool {
     unsafe {
-        let fg = GetForegroundWindow();
-        if fg.is_invalid() || fg == me || MonitorFromWindow(fg, MONITOR_DEFAULTTONULL) != mon {
+        if fg.is_invalid() || MonitorFromWindow(fg, MONITOR_DEFAULTTONULL) != mon {
             return false;
         }
         // Piko's own (the dock's close-fade copy is activated, the size of the display, as the
@@ -978,8 +1039,8 @@ pub fn fullscreen_on(mon: HMONITOR, me: HWND) -> bool {
         }
         // A game's own full screen, or presentation mode. Windows' answer is for the whole session
         // and can outlast the game (minimized, on another display): it counts only for this
-        // display's app in front.
-        if let Ok(s) = SHQueryUserNotificationState() {
+        // display's app in front, and only while it has the focus.
+        if let (true, Ok(s)) = (fg == GetForegroundWindow(), SHQueryUserNotificationState()) {
             if s == QUNS_RUNNING_D3D_FULL_SCREEN || s == QUNS_PRESENTATION_MODE {
                 return !IsIconic(fg).as_bool();
             }
@@ -2191,6 +2252,28 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn icons_keep_clean_edges() {
+        use windows::Win32::Graphics::Imaging::*;
+        use super::alpha_kind;
+        let soft_white = [255u8, 255, 255, 90]; // straight: the colour is above its alpha
+        assert_eq!(alpha_kind(&soft_white, false), WICBitmapUseAlpha);
+        assert_eq!(alpha_kind(&[90, 90, 90, 90], false), WICBitmapUsePremultipliedAlpha);
+        assert_eq!(alpha_kind(&[0, 0, 0, 90], true), WICBitmapUseAlpha, "icons always are");
+        assert_eq!(alpha_kind(&[9, 9, 9, 0], true), WICBitmapIgnoreAlpha, "an opaque one without alpha");
+        // A real one: premultiplied (no colour above its alpha), filling the size asked for.
+        super::com_mta();
+        let exe = std::env::var("SystemRoot").unwrap_or("C:\\Windows".into()) + "\\explorer.exe";
+        let (w, h, px) = super::app_logo(&exe, 96).expect("an icon");
+        assert_eq!((w, h), (96, 96));
+        assert!(px.as_chunks::<4>().0.iter().all(|p| p[0].max(p[1]).max(p[2]) <= p[3]), "bright fringe");
+        assert!(super::app_logo("C:\\no\\such.exe", 96).is_none());
+        // A small icon framed on the big canvas is told from big art.
+        let canvas = |solid: fn(usize, usize) -> bool| (256, 256, (0..256 * 256).flat_map(|i| [255, 255, 255, if solid(i % 256, i / 256) { 255 } else { 0 }]).collect::<Vec<u8>>());
+        assert!(super::lost_on_canvas(&canvas(|x, y| x == 1 || (104..152).contains(&x) && (104..152).contains(&y))));
+        assert!(!super::lost_on_canvas(&canvas(|x, y| x.abs_diff(128) + y.abs_diff(128) < 100)));
     }
 
     #[test]

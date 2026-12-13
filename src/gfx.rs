@@ -53,11 +53,13 @@ pub struct Image {
     pub h: u32,
     pub px: Vec<u8>,
     bmp: RefCell<Option<ID2D1Bitmap1>>,
+    /// The same picture at the pixel size it was last drawn at as an icon (`Gfx::app_icon`).
+    fit: RefCell<Option<(u32, Box<Image>)>>,
 }
 
 impl Image {
     pub fn new(w: u32, h: u32, px: Vec<u8>) -> Self {
-        Self { w, h, px, bmp: RefCell::new(None) }
+        Self { w, h, px, bmp: RefCell::new(None), fit: RefCell::new(None) }
     }
 }
 
@@ -131,6 +133,12 @@ pub struct Gfx {
     pub bars_on: Cell<bool>,
     /// The Gaussian blur effect, made once and reused by every blurred transition.
     blur: RefCell<Option<ID2D1Effect>>,
+}
+
+/// The position nearest `v` (DIPs, drawn `off` further on) that lands on a whole pixel at scale `s`.
+/// Halves (rows at 150 %) always go up: left to float noise, a row would hop while its list scrolls.
+fn on_pixel(v: f32, off: f32, s: f32) -> f32 {
+    ((v + off) * s + 0.02).round() / s - off
 }
 
 fn rect(x: f32, y: f32, w: f32, h: f32) -> D2D_RECT_F {
@@ -974,6 +982,42 @@ impl Gfx {
         Some(b)
     }
 
+    /// Pixels per DIP of the surface being drawn.
+    fn scale(&self) -> f32 {
+        let (mut x, mut y) = (96.0, 96.0);
+        unsafe { self.dc().GetDpi(&mut x, &mut y) };
+        x / 96.0
+    }
+
+    /// `v` DIPs as a whole number of pixels. A list scrolled by this moves as one piece: icons and
+    /// text each settle on whole pixels, so on a fraction they'd step at different moments and shake.
+    pub fn whole(&self, v: f32) -> f32 {
+        on_pixel(v, 0.0, self.scale())
+    }
+
+    /// An app's icon, `side` DIPs square: whole (its own shape, no rounded clip cutting its
+    /// corners) and pixel for pixel, so it is sharp; free while it is being scaled. Resampled
+    /// once per size and kept.
+    pub fn app_icon(&self, img: &Image, x: f32, y: f32, side: f32) {
+        let s = self.scale();
+        let n = (side * s).round().max(1.0);
+        let mut fit = img.fit.borrow_mut();
+        if fit.as_ref().is_none_or(|f| f.0 != n as u32) {
+            let (w, h, px) = crate::sys::resized(img.w, img.h, &img.px, n as u32).unwrap_or_else(|| (img.w, img.h, img.px.clone()));
+            *fit = Some((n as u32, Box::new(Image::new(w, h, px))));
+        }
+        let Some(icon) = fit.as_ref().map(|f| &f.1) else { return };
+        let Some(bmp) = self.bitmap(icon) else { return };
+        let k = n / icon.w.max(icon.h) as f32; // above 1 only for art smaller than this
+        let (w, h) = (icon.w as f32 * k / s, icon.h as f32 * k / s);
+        let (mut x, mut y) = (x + (side - w) / 2.0, y + (side - h) / 2.0);
+        let t = self.xf.get() * self.base.get();
+        if (t.M11 - 1.0).abs() < 1e-3 {
+            (x, y) = (on_pixel(x, t.M31, s), on_pixel(y, t.M32, s));
+        }
+        unsafe { self.dc().DrawBitmap(&bmp, Some(&rect(x, y, w, h)), self.alpha.get(), D2D1_INTERPOLATION_MODE_LINEAR, None, None) };
+    }
+
     /// Image cover-fit into a rounded rect.
     #[allow(clippy::too_many_arguments)]
     pub fn image(&self, img: &Image, x: f32, y: f32, w: f32, h: f32, r: f32, opacity: f32) {
@@ -982,6 +1026,14 @@ impl Gfx {
         let ox = x + (w - img.w as f32 * s) / 2.0;
         let oy = y + (h - img.h as f32 * s) / 2.0;
         unsafe {
+            if r <= 0.0 {
+                // Not through a brush: this way the cubic filter sees every source pixel, and an
+                // icon on whole pixels comes out as sharp as its art.
+                let (sw, sh) = (w / s, h / s);
+                let (sx, sy) = ((img.w as f32 - sw) / 2.0, (img.h as f32 - sh) / 2.0);
+                self.dc().DrawBitmap(&bmp, Some(&rect(x, y, w, h)), opacity * self.alpha.get(), D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, Some(&rect(sx, sy, sw, sh)), None);
+                return;
+            }
             let props = D2D1_BRUSH_PROPERTIES {
                 opacity: opacity * self.alpha.get(),
                 transform: Matrix3x2 { M11: s, M12: 0.0, M21: 0.0, M22: s, M31: ox, M32: oy },
@@ -1015,4 +1067,30 @@ fn pick_font(dwrite: &IDWriteFactory, names: &[&str]) -> HSTRING {
         }
     }
     HSTRING::from(*names.last().unwrap_or(&"Segoe UI"))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_scrolled_list_moves_as_one_piece() {
+        for s in [1.0f32, 1.25, 1.5, 1.75, 2.0] {
+            // Rows 34 apart, scrolled by an easing fraction: every icon moves by the same pixels.
+            let icon = |row: i32, scroll: f32| (super::on_pixel(50.0 + row as f32 * 34.0 + 5.0 - super::on_pixel(scroll, 0.0, s), 0.0, s) * s).round() as i32;
+            for k in 1..400 {
+                let (was, now) = ((k - 1) as f32 * 0.37, k as f32 * 0.37);
+                let by: Vec<i32> = (0..12).map(|r| icon(r, now) - icon(r, was)).collect();
+                assert!(by.iter().all(|d| *d == by[0] && *d <= 0), "{s}: {by:?} at {now}");
+            }
+        }
+    }
+
+    #[test]
+    fn icons_land_on_whole_pixels() {
+        for s in [1.0f32, 1.25, 1.5, 2.0] {
+            for (v, off) in [(16.0f32, 0.0f32), (33.3, 7.0), (101.5, 2.0 / s)] {
+                let p = (super::on_pixel(v, off, s) + off) * s;
+                assert!((p - p.round()).abs() < 1e-3 && (p - (v + off) * s).abs() <= 0.521, "{v} {off} {s}: {p}");
+            }
+        }
+    }
 }

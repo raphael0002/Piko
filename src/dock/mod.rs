@@ -25,6 +25,8 @@ pub mod uia;
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
+use crate::edge::Tuck;
+
 use windows::core::{w, HSTRING};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{ClientToScreen, CreateRectRgn, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, ScreenToClient, SetWindowRgn, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY};
@@ -47,8 +49,6 @@ pub const FOCUS_HOTKEY_ID: i32 = 5;
 /// Files dropped on the dock (Box<(Vec<String>, x, y)>, screen pixels); +1: a file drag hovers.
 pub const WM_DOCK_DROP: u32 = WM_APP + 90;
 pub const WM_DOCK_DRAGOVER: u32 = WM_DOCK_DROP + 1;
-const T_REVEAL: usize = 1;
-const T_HIDE: usize = 2;
 const T_LAUNCH: usize = 3;
 const T_REMOVE: usize = 4;
 /// A launch bounce gives up after this long without a window.
@@ -471,7 +471,6 @@ pub struct Dock {
     /// Pointer (main, cross); kept after it leaves so the wave collapses in place.
     pointer: Option<(f32, f32)>,
     tracking: bool,
-    reveal_pending: bool,
     pub intensity: Spring,
     pub reveal: Spring,
     /// Smoothed pointer along the edge (`point`).
@@ -485,9 +484,15 @@ pub struct Dock {
     /// Drop feedback: the tile it would land on, or the main position of the insertion gap.
     pub drop_target: Option<usize>,
     pub drop_marker: Option<f32>,
-    fs_hidden: bool,
-    /// Hidden because the app in front is maximized on this display (`DockCfg::dodge`).
-    dodge: bool,
+    tuck: Tuck,
+    /// An app in full screen is in front on this display (`DockCfg::hide_fullscreen`).
+    full: bool,
+    /// The app in front is maximized on this display, or reaches over the shelf (`DockCfg::dodge`).
+    covered: bool,
+    /// Called up with the shortcut where it hides: out until the pointer has been on it.
+    pinned: bool,
+    /// Its window is on screen (if only as a strip at the edge): not while hidden over full screen.
+    shown: bool,
     region: (i32, i32, i32, i32),
     pub lay: Lay,
     pub poofs: Vec<Poof>,
@@ -778,17 +783,28 @@ impl Docks {
     fn win_of(&self, hwnd: HWND) -> Option<usize> {
         self.wins.iter().position(|d| d.hwnd == hwnd)
     }
+
+    /// Every display's slots: with "each display's own windows" they differ, so nothing about an
+    /// app may be looked up in one dock's row alone.
+    fn slots(&self) -> impl Iterator<Item = &Slot> {
+        self.wins.iter().flat_map(|d| d.slots.iter())
+    }
+
+    /// The key of the tile that holds window `h`, on whichever display.
+    fn key_of(&self, h: HWND) -> Option<String> {
+        self.slots().find(|s| s.windows.contains(&h)).map(|s| s.key.clone())
+    }
 }
 
-/// Icon cache key for a shell path.
+/// Icon cache key for a shell path (whatever its size: a new size replaces the old one in place).
 pub fn icon_key(path: &str) -> u64 {
-    path_key(&format!("dock|{}|{path}", icon_px()))
+    path_key(&format!("dock|{path}"))
 }
 
 /// Every icon key the dock may draw (kept when the shared thumbnail cache is pruned).
 pub fn icon_keys(a: &App) -> Vec<u64> {
     let Some(ds) = &a.dock else { return Vec::new() };
-    ds.wins.iter().flat_map(|d| d.slots.iter()).flat_map(|s| std::iter::once(s.icon.as_str()).chain(s.members.iter().map(|m| m.icon.as_str()))).filter(|p| !p.is_empty()).map(icon_key).collect()
+    ds.slots().flat_map(|s| std::iter::once(s.icon.as_str()).chain(s.members.iter().map(|m| m.icon.as_str()))).filter(|p| !p.is_empty()).map(icon_key).collect()
 }
 
 /// Something the dock draws changed (a thumbnail arrived).
@@ -803,6 +819,7 @@ pub fn touch(a: &mut App) {
 // ---------------- lifecycle ----------------
 
 fn destroy(d: Dock) {
+    crate::edge::watch(d.hwnd, None);
     unsafe {
         for t in d.thumbs.values() {
             let _ = windows::Win32::Graphics::Dwm::DwmUnregisterThumbnail(*t);
@@ -941,7 +958,7 @@ pub fn sync(a: &mut App) {
     }
     let user_hidden = ds.user_hidden;
     for d in &mut ds.wins {
-        let show = !auto_hides(&cfg, user_hidden, d);
+        let show = !auto_hides(&cfg, user_hidden, d) || d.tuck.peek;
         if d.edge != cfg.edge && anim_ok && cfg.slide > 0.0 && d.reveal.value > 0.05 {
             d.moving = true;
             reveal(d, false, cfg.slide);
@@ -955,6 +972,7 @@ pub fn sync(a: &mut App) {
             reveal(d, show, cfg.slide);
         }
     }
+    unsafe { SetTimer(Some(a.hwnd), crate::app::T_COVER, crate::app::COVER_MS, None) };
     refresh(a);
     dodge(a);
 }
@@ -992,7 +1010,6 @@ fn create() -> Option<Dock> {
             fx: HashMap::new(),
             pointer: None,
             tracking: false,
-            reveal_pending: false,
             intensity: Spring::new(0.0, 0.001),
             reveal: Spring::new(0.0, 0.002),
             pm: Spring::new(0.0, 0.05),
@@ -1003,8 +1020,11 @@ fn create() -> Option<Dock> {
             drop_at: None,
             drop_target: None,
             drop_marker: None,
-            fs_hidden: false,
-            dodge: false,
+            tuck: Tuck::default(),
+            full: false,
+            covered: false,
+            pinned: false,
+            shown: true,
             region: (0, 0, 0, 0),
             lay: Lay::default(),
             poofs: Vec::new(),
@@ -1510,9 +1530,7 @@ fn refresh_without(a: &mut App, gone: Option<HWND>) {
         // The Recycle Bin's icon shows whether it's empty: fetch it again when that changes.
         let full = bin_full();
         if ds.bin_full.is_some_and(|f| f != full) {
-            a.thumbs.retain(|_, _| true);
-            a.thumbs.remove(&icon_key(RECYCLE_BIN));
-            a.icon_req.remove(&icon_key(RECYCLE_BIN));
+            crate::sys::spawn_icons(vec![(icon_key(RECYCLE_BIN), RECYCLE_BIN.into())], icon_px() as i32);
         }
         ds.bin_full = Some(full);
     }
@@ -1558,8 +1576,15 @@ pub fn rebuild(a: &mut App) {
     for (d, slots) in ds.wins.iter_mut().zip(rows) {
         apply_slots(d, slots);
     }
+    // Launched: stop bouncing once a window shows up, on any display (the current bounce lands first).
+    let open: HashSet<String> = ds.slots().filter(|s| !s.windows.is_empty()).map(|s| s.key.clone()).collect();
+    for (_, f) in ds.wins.iter_mut().flat_map(|d| d.fx.iter_mut()).filter(|(k, _)| open.contains(*k)) {
+        if let Some(b) = f.bounce.as_mut().filter(|b| b.cycles == u32::MAX) {
+            b.stop();
+        }
+    }
     // Live tiles redraw every half minute (the clock's hands, the date at midnight).
-    if let Some(d) = ds.wins.first().filter(|d| d.slots.iter().any(|s| matches!(s.live, 1 | 2))) {
+    if let Some(d) = ds.wins.first().filter(|_| ds.slots().any(|s| matches!(s.live, 1 | 2))) {
         unsafe { SetTimer(Some(d.hwnd), T_MINUTE, 30_000, None) };
     }
     request_icons(a);
@@ -1680,6 +1705,20 @@ fn recents(cfg: &DockCfg) -> usize {
     cfg.recents.clamp(1, RECENT_COUNTS[RECENT_COUNTS.len() - 1]) as usize
 }
 
+/// A pinned app's name and icon source: its Start entry's, also when it was pinned by its program
+/// (which an update can move, see `apps::current`), else the program's own.
+fn face(names: &[crate::launcher::AppEntry], expand: &mut impl FnMut(&str) -> String, app: &str) -> (String, String) {
+    let path = std::path::Path::new(app).is_absolute();
+    let entry = names.iter().find(|e| e.id.eq_ignore_ascii_case(app)).or_else(|| {
+        let program = apps::WinApp { hwnd: HWND::default(), aumid: None, exe: app.to_lowercase() };
+        names.iter().filter(|_| path).find(|e| apps::matches_expanded(&e.id, &expand(&e.id), &program))
+    });
+    match entry {
+        Some(e) => (e.name.clone(), crate::launcher::shell_path(&e.id)),
+        None => (if app == START { "Start".into() } else { stem(app) }, if path { app.to_string() } else { crate::launcher::shell_path(app) }),
+    }
+}
+
 fn compute_slots(ds: &mut Docks, cfg: &DockCfg, names: &[crate::launcher::AppEntry], badges: &HashMap<String, u32>) -> Vec<Slot> {
     let mut cache = std::mem::take(&mut ds.expanded);
     let mut expand = |id: &str| -> String { cache.entry(id.to_string()).or_insert_with(|| apps::match_key(id)).clone() };
@@ -1698,8 +1737,9 @@ fn compute_slots(ds: &mut Docks, cfg: &DockCfg, names: &[crate::launcher::AppEnt
                         s.windows.push(w.hwnd);
                     }
                 }
-                s.name = it.label.clone().or_else(|| names.iter().find(|e| e.id.eq_ignore_ascii_case(app)).map(|e| e.name.clone())).unwrap_or_else(|| if app == START { "Start".into() } else { stem(app) });
-                s.icon = if std::path::Path::new(app).is_absolute() { app.clone() } else { crate::launcher::shell_path(app) };
+                let (name, icon) = face(names, &mut expand, app);
+                s.name = it.label.clone().unwrap_or(name);
+                s.icon = icon;
                 s.badge = badges.get(&app.to_lowercase()).copied().unwrap_or(0);
                 s.minimized = minimized(&s.windows);
                 s.app = Some(app.clone());
@@ -1721,12 +1761,8 @@ fn compute_slots(ds: &mut Docks, cfg: &DockCfg, names: &[crate::launcher::AppEnt
                 s.name = it.label.clone().unwrap_or_else(|| name.clone());
                 for app in ids {
                     let ex = expand(app);
-                    let mut m = Member {
-                        id: app.clone(),
-                        name: names.iter().find(|e| e.id.eq_ignore_ascii_case(app)).map(|e| e.name.clone()).unwrap_or_else(|| stem(app)),
-                        icon: if std::path::Path::new(app).is_absolute() { app.clone() } else { crate::launcher::shell_path(app) },
-                        windows: Vec::new(),
-                    };
+                    let (name, icon) = face(names, &mut expand, app);
+                    let mut m = Member { id: app.clone(), name, icon, windows: Vec::new() };
                     for (i, w) in ds.running.iter().enumerate() {
                         if apps::matches_expanded(app, &ex, w) {
                             claimed[i] = true;
@@ -1941,12 +1977,6 @@ fn apply_slots(d: &mut Dock, mut slots: Vec<Slot>) {
             f.appear.to(1.0, sp(0.4, 0.15));
         }
         f.dot.to(if s.windows.is_empty() { 0.0 } else { 1.0 }, sp(0.25, 0.2));
-        // Launched: stop bouncing once a window shows up (the current bounce lands first).
-        if !s.windows.is_empty() {
-            if let Some(b) = f.bounce.as_mut().filter(|b| b.cycles == u32::MAX) {
-                b.stop();
-            }
-        }
     }
     let live: HashSet<&str> = slots.iter().map(|s| s.key.as_str()).collect();
     d.fx.retain(|k, _| live.contains(k.as_str()));
@@ -1968,12 +1998,12 @@ fn stem(p: &str) -> String {
 fn request_icons(a: &mut App) {
     let Some(ds) = a.dock.as_ref() else { return };
     let px = icon_px_for(&a.store.dock, ds.wins.iter().map(|d| d.scale));
-    if ICON_PX.swap(px, std::sync::atomic::Ordering::Relaxed) != px {
-        a.prune_thumbs(); // the icons at the old size
-    }
-    let Some(d) = a.dock.as_ref().and_then(|ds| ds.wins.first()) else { return };
-    let srcs = d.slots.iter().flat_map(|s| std::iter::once(s.icon.as_str()).chain(s.members.iter().map(|m| m.icon.as_str())));
-    let want: Vec<(u64, String)> = srcs.filter(|p| !p.is_empty()).map(|p| (icon_key(p), p.to_string())).filter(|(k, _)| !a.thumbs.contains_key(k) && a.icon_req.insert(*k)).collect();
+    // Another size (a display with another scale came or went): all again, the old ones shown until
+    // the new ones are in.
+    let resized = ICON_PX.swap(px, std::sync::atomic::Ordering::Relaxed) != px;
+    let srcs = ds.slots().flat_map(|s| std::iter::once(s.icon.as_str()).chain(s.members.iter().map(|m| m.icon.as_str())));
+    let mut asked = HashSet::new();
+    let want: Vec<(u64, String)> = srcs.filter(|p| !p.is_empty()).map(|p| (icon_key(p), p.to_string())).filter(|(k, _)| asked.insert(*k) && (resized || !a.thumbs.contains_key(k)) && (a.icon_req.insert(*k) || resized)).collect();
     crate::sys::spawn_icons(want, icon_px() as i32);
 }
 
@@ -1998,7 +2028,7 @@ pub fn frame(a: &mut App) {
         if !d.needs_frame() {
             continue;
         }
-        let show = !auto_hides(cfg, user_hidden, d);
+        let show = !auto_hides(cfg, user_hidden, d) || d.tuck.peek;
         if d.moving && d.reveal.value < 0.02 {
             d.moving = false;
             place(d, cfg, &ds.tk);
@@ -2014,6 +2044,9 @@ pub fn frame(a: &mut App) {
         }
         if cfg.mag_style != 2 {
             d.intensity.value = d.intensity.value.clamp(0.0, 1.0); // no overshoot, even mid-retarget
+        }
+        if d.full && d.shown && d.hidden() && d.reveal.value < 0.02 {
+            present(d, false); // nothing of it over a game or a video, not even the strip
         }
         ease(&mut d.pm, smooth_tau(cfg.smoothing), dt);
         for f in d.fx.values_mut() {
@@ -2064,6 +2097,7 @@ pub fn frame(a: &mut App) {
         }
         d.lay = lay;
         update_region(d);
+        watch(d, cfg);
         let fkey = focus.as_ref().filter(|f| f.0 == wi).map(|f| f.1.as_str());
         // A surface that won't draw right now (GPU reset, secure desktop) gets another try next frame.
         d.dirty = !crate::ui::dock::draw(d, cfg, &ds.tk, &a.thumbs, style, &ds.attention, fkey);
@@ -2082,6 +2116,9 @@ fn layout(d: &Dock, cfg: &DockCfg, tk: &theme::Tokens, anim_ok: bool) -> Lay {
     let units: f32 = d.slots.iter().map(cell).sum::<f32>() + 0.2;
     let room = if cfg.magnify { 2.0 * (cfg.max - cfg.tile).max(0.0) } else { 0.0 };
     let t = geom::fit_tile(units, 0.0, main_len - room - 24.0, cfg.tile);
+    // Cells of whole pixels: every icon rests at the same place in its pixels, every gap is equal.
+    let space = (space * t * d.scale).floor().max(1.0) / (t * d.scale);
+    let cell = |s: &Slot| s.units() * d.fx_appear(&s.key) * if s.icon_like() { space } else { 1.0 };
     let m = if cfg.magnify { cfg.max * t / cfg.tile } else { t };
     let items: Vec<geom::Item> = d.slots.iter().map(|s| geom::Item { w: cell(s) * t, grows: s.icon_like() }).collect();
     let base: f32 = items.iter().map(|i| i.w).sum();
@@ -2441,16 +2478,12 @@ fn on_msg(a: &mut App, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<L
                     unsafe { SetTimer(Some(hwnd), T_MAGKEY, MAGKEY_MS, None) };
                 }
             }
-            unsafe {
-                let _ = KillTimer(Some(hwnd), T_HIDE);
-            }
-            if d.hidden() && d.reveal.value < 0.5 && d.drag.is_none() {
-                // At the edge: reveal after the delay, counted from arriving (moving along doesn't restart it).
-                if cfg.reveal_ms == 0 {
-                    reveal(d, true, cfg.slide);
-                } else if !d.reveal_pending {
-                    d.reveal_pending = true;
-                    unsafe { SetTimer(Some(hwnd), T_REVEAL, cfg.reveal_ms, None) };
+            if d.hidden() && d.drag.is_none() {
+                // Hidden, the edge brings it out (`edge`). Caught still sliding away: it turns back.
+                let (m, c) = d.mouse(lp);
+                if d.reveal.value > 0.5 && !ds.user_hidden && !d.moving && near_shelf(d, m, c, KEEP) {
+                    d.tuck.peek = true;
+                    stow(a);
                 }
                 return Some(LRESULT(0));
             }
@@ -2506,7 +2539,7 @@ fn on_msg(a: &mut App, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<L
         }
         WM_MOUSELEAVE => {
             d.tracking = false;
-            d.reveal_pending = false;
+            d.pinned = false;
             unsafe {
                 let _ = KillTimer(Some(hwnd), T_MAGKEY);
             }
@@ -2514,13 +2547,11 @@ fn on_msg(a: &mut App, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<L
                 collapse(d, &cfg);
                 d.press = None;
             }
-            unsafe {
-                let _ = KillTimer(Some(hwnd), T_REVEAL);
-                if auto_hides(&cfg, ds.user_hidden, d) && !d.hidden() {
-                    SetTimer(Some(hwnd), T_HIDE, 250, None);
-                }
-            }
             d.dirty = true;
+        }
+        crate::edge::WM_EDGE => {
+            d.tuck.peek = wp.0 != 0;
+            stow(a);
         }
         WM_LBUTTONDOWN | WM_MBUTTONDOWN => {
             unsafe {
@@ -2630,13 +2661,6 @@ fn on_msg(a: &mut App, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<L
                 let _ = KillTimer(Some(hwnd), wp.0);
             }
             match wp.0 {
-                T_REVEAL => {
-                    d.reveal_pending = false;
-                    if d.tracking {
-                        reveal(d, true, cfg.slide);
-                    }
-                }
-                T_HIDE if !d.tracking && d.drag.is_none() && ds.focus.is_none() && !ds.switching && !crate::menu::is_open() => reveal(d, false, cfg.slide),
                 T_SWITCH => switcher(a),
                 T_FACE => face_tick(a, hwnd),
                 T_LAUNCH => {
@@ -2690,11 +2714,14 @@ fn on_msg(a: &mut App, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<L
             let show = ds.wins.iter().all(|d| d.hidden());
             ds.user_hidden = !show;
             for d in &mut ds.wins {
-                reveal(d, show, cfg.slide);
+                // Away at once, even from under the pointer; or out until the pointer has been on it.
+                d.tuck = Tuck { peek: false, hides: true };
+                d.pinned = show;
             }
             if !show {
                 focus_leave(a);
             }
+            stow(a);
         }
         WM_HOTKEY if wp.0 as i32 == FOCUS_HOTKEY_ID => {
             // The display under the pointer, like the Mac's ^F3.
@@ -2787,7 +2814,76 @@ fn show_preview(a: &mut App, wi: usize, key: &str) {
     preview::show(a, key, &wins, anchor, edge, dark);
 }
 
+/// Puts the dock's window on screen, over any topmost app that came up meanwhile, or takes it off.
+fn present(d: &mut Dock, on: bool) {
+    d.shown = on;
+    if !on {
+        d.tracking = false; // a window that hides isn't told the pointer left it
+    }
+    if cfg!(test) {
+        return; // tests drive it hidden
+    }
+    unsafe {
+        let _ = SetWindowPos(d.hwnd, on.then_some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | if on { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW | SWP_NOZORDER });
+    }
+}
+
+/// Shows or hides each dock to match its display, the settings, the pointer and what it's being
+/// used for. Safe to call any time: it only acts on a difference.
+fn stow(a: &mut App) {
+    let cfg = &a.store.dock;
+    let Some(ds) = a.dock.as_mut() else { return };
+    let focus = ds.focus.as_ref().map(|f| f.0);
+    let open = crate::menu::is_open() || ds.preview.is_some();
+    for (wi, d) in ds.wins.iter_mut().enumerate() {
+        let hides = auto_hides(cfg, ds.user_hidden, d);
+        let busy = d.pinned || d.drag.is_some() || d.drop_at.is_some() || focus == Some(wi) || (ds.switching && !d.full) || (open && !d.hidden());
+        let out = d.tuck.out(hides, busy, d.tracking);
+        if d.moving {
+            continue; // changing edge: `frame` brings it back there
+        }
+        if out == d.hidden() {
+            reveal(d, out, cfg.slide);
+        } else if d.full && d.shown && !out {
+            d.dirty = true; // hidden already: `frame` takes the strip away
+        }
+        if !d.full && !d.shown {
+            present(d, true);
+        }
+        watch(d, cfg);
+    }
+}
+
+/// How far around the dock the pointer still counts as on it, where it hides (DIPs).
+const KEEP: f32 = 16.0;
+
+/// Tells `edge` how the dock stands: which pointer moves bring it out or put it away.
+fn watch(d: &Dock, cfg: &DockCfg) {
+    let zone = if d.tuck.hides { flight::monitor_rect(d.mon) } else { None }.map(|screen| {
+        let l = &d.lay;
+        let grown = if cfg.magnify { (cfg.max - cfg.tile).max(0.0) } else { 0.0 };
+        let (p, q) = (d.to_screen(l.shelf_m - KEEP, 0.0), d.to_screen(l.shelf_m + l.shelf_w + KEEP, l.gap + l.shelf_h + grown + KEEP));
+        crate::edge::Zone {
+            side: match d.edge {
+                1 => crate::edge::Side::Left,
+                2 => crate::edge::Side::Right,
+                _ => crate::edge::Side::Bottom,
+            },
+            screen,
+            keep: RECT { left: p.x.min(q.x), top: p.y.min(q.y), right: p.x.max(q.x), bottom: p.y.max(q.y) },
+            // "Show delay" is asked for (and shown) only with "Always".
+            wait_ms: if cfg.autohide { cfg.reveal_ms } else { crate::edge::WAIT_MS },
+            out: !d.hidden(),
+            full: d.full,
+        }
+    });
+    crate::edge::watch(d.hwnd, zone);
+}
+
 fn reveal(d: &mut Dock, show: bool, slide: f32) {
+    if show {
+        present(d, true);
+    }
     let k = slide.max(0.0);
     if k < 0.05 {
         d.reveal.snap(if show { 1.0 } else { 0.0 });
@@ -2817,8 +2913,7 @@ fn on_shell(a: &mut App, code: usize, h: HWND) {
             refresh(a);
             // The app came to the front: it no longer needs attention.
             if let Some(ds) = a.dock.as_mut() {
-                if let Some(s) = ds.wins.first().and_then(|d| d.slots.iter().find(|s| s.windows.contains(&h))) {
-                    let k = s.key.clone();
+                if let Some(k) = ds.key_of(h) {
                     ds.attention.remove(&k);
                     ds.wins.iter_mut().for_each(|d| d.dirty = true);
                 }
@@ -2829,11 +2924,11 @@ fn on_shell(a: &mut App, code: usize, h: HWND) {
             refresh(a);
             let (bounce, anim_ok) = (Bounce::attention(&a.store.dock), a.anim_ok);
             let Some(ds) = a.dock.as_mut() else { return };
-            let Some(k) = ds.wins.first().and_then(|d| d.slots.iter().find(|s| s.windows.contains(&h))).map(|s| s.key.clone()) else { return };
+            let Some(k) = ds.key_of(h) else { return };
             if unsafe { GetForegroundWindow() } == h || !ds.attention.insert(k.clone()) {
                 return;
             }
-            for d in &mut ds.wins {
+            for d in ds.wins.iter_mut().filter(|d| d.slots.iter().any(|s| s.windows.contains(&h))) {
                 if let (Some(b), true) = (bounce.as_ref(), anim_ok) {
                     if let Some(f) = d.fx.get_mut(&k) {
                         f.bounce = Some(Bounce { start: Instant::now(), ..*b });
@@ -2989,9 +3084,7 @@ fn drag_over(a: &mut App, wi: usize, over: bool, lp: LPARAM) {
     }
     let (x, y) = ((lp.0 & 0xffff) as i16 as i32, ((lp.0 >> 16) & 0xffff) as i16 as i32);
     let (m, c) = d.screen_to_axis(x, y);
-    if d.hidden() {
-        reveal(d, true, cfg.slide); // dragging a file to the edge shows the dock
-    }
+    let hidden = d.hidden();
     d.drop_at = Some((m, c));
     point(d, &cfg, m, c);
     if cfg.magnify {
@@ -3003,6 +3096,9 @@ fn drag_over(a: &mut App, wi: usize, over: bool, lp: LPARAM) {
     let hot = target.map(|i| d.slots[i].key.clone());
     set_hot(d, hot, cfg.labels);
     d.dirty = true;
+    if hidden {
+        stow(a); // dragging a file to the edge shows the dock
+    }
 }
 
 /// Files dropped on the dock: onto an app (open with it), a folder (move there; Ctrl copies),
@@ -3095,14 +3191,8 @@ pub fn refresh_now(a: &mut App) {
 // ---------------- keyboard ----------------
 
 fn focus_enter(a: &mut App, wi: usize) {
-    let cfg = a.store.dock.clone();
     let Some(ds) = a.dock.as_mut() else { return };
     ds.user_hidden = false;
-    for d in &mut ds.wins {
-        if d.hidden() {
-            reveal(d, true, cfg.slide);
-        }
-    }
     let Some(d) = ds.wins.get_mut(wi) else { return };
     let Some(key) = d.hot.clone().or_else(|| d.slots.iter().find(|s| s.icon_like() && !s.leaving).map(|s| s.key.clone())) else { return };
     unsafe {
@@ -3112,6 +3202,7 @@ fn focus_enter(a: &mut App, wi: usize) {
         let _ = SetFocus(Some(d.hwnd));
     }
     ds.focus = Some((wi, key.clone()));
+    stow(a);
     focus_show(a, wi, &key);
 }
 
@@ -3143,7 +3234,6 @@ pub fn focus_leave(a: &mut App) {
     let cfg = a.store.dock.clone();
     let Some(ds) = a.dock.as_mut() else { return };
     let Some((wi, _)) = ds.focus.take() else { return };
-    let user_hidden = ds.user_hidden;
     let Some(d) = ds.wins.get_mut(wi) else { return };
     unsafe {
         let ex = GetWindowLongW(d.hwnd, GWL_EXSTYLE) as u32;
@@ -3153,9 +3243,6 @@ pub fn focus_leave(a: &mut App) {
         d.intensity.to(0.0, shrink(&cfg));
         d.hot = None;
         d.label.to(0.0, sp(0.12, 0.0));
-        if auto_hides(&cfg, user_hidden, d) {
-            unsafe { SetTimer(Some(d.hwnd), T_HIDE, 250, None) };
-        }
     }
     d.dirty = true;
 }
@@ -3269,17 +3356,20 @@ pub fn click(a: &mut App, wi: usize, key: &str, new: bool, locate: bool, others:
         }
         return;
     }
+    if let (true, Some(w)) = (s.windows.is_empty() && !new, ds.running.iter().find(|w| apps::matches(&app, w))) {
+        activate(w.hwnd); // open on another display: that window, not a second copy
+        return;
+    }
     if s.windows.is_empty() || new {
         // A running app that isn't pinned is known by its program or AUMID; either launches it.
         let launched = apps::launch(&app);
         if let (true, Some(b), true) = (launched, bounce, anim_ok) {
-            for d in &mut ds.wins {
-                if let Some(f) = d.fx.get_mut(key) {
-                    f.bounce = Some(Bounce { start: Instant::now(), ..b });
-                }
-                d.dirty = true;
+            let d = &mut ds.wins[wi];
+            if let Some(f) = d.fx.get_mut(key) {
+                f.bounce = Some(Bounce { start: Instant::now(), ..b });
             }
-            unsafe { SetTimer(Some(ds.wins[wi].hwnd), T_LAUNCH, LAUNCH_MS, None) };
+            d.dirty = true;
+            unsafe { SetTimer(Some(d.hwnd), T_LAUNCH, LAUNCH_MS, None) };
         }
         return;
     }
@@ -3364,19 +3454,23 @@ unsafe extern "system" fn start_event(_: HWINEVENTHOOK, _: u32, hwnd: HWND, id_o
     if id_object != OBJID_WINDOW.0 {
         return;
     }
-    let mut class = [0u16; 32];
-    let n = unsafe { GetClassNameW(hwnd, &mut class) } as usize;
-    if String::from_utf16_lossy(&class[..n]) != "Windows.UI.Core.CoreWindow" {
-        return;
+    if let Some(start) = is_start(hwnd) {
+        crate::with_app_pub(|a| place_start(a, hwnd, start));
+    }
+}
+
+/// Start (`true`) or Search (`false`), if `h` is either.
+fn is_start(h: HWND) -> Option<bool> {
+    if crate::edge::class_of(h) != "Windows.UI.Core.CoreWindow" {
+        return None;
     }
     let mut title = [0u16; 16];
-    let n = unsafe { GetWindowTextW(hwnd, &mut title) } as usize;
-    let start = match String::from_utf16_lossy(&title[..n]).as_str() {
-        "Start" => true,
-        "Search" => false,
-        _ => return,
-    };
-    crate::with_app_pub(|a| place_start(a, hwnd, start));
+    let n = unsafe { GetWindowTextW(h, &mut title) } as usize;
+    match String::from_utf16_lossy(&title[..n]).as_str() {
+        "Start" => Some(true),
+        "Search" => Some(false),
+        _ => None,
+    }
 }
 
 fn place_start(a: &mut App, h: HWND, start: bool) {
@@ -3532,7 +3626,7 @@ fn genie_target(a: &mut App, h: HWND, window: RECT, aspect: f32) -> Option<(RECT
     let wi = (0..ds.wins.len()).filter(|wi| ds.wins[*wi].mon == mon).chain(0..ds.wins.len()).find(|wi| has(&ds.wins[*wi]).is_some())?;
     let d = &mut ds.wins[wi];
     let (i, own) = has(d)?;
-    if d.fs_hidden || !unsafe { IsWindowVisible(d.hwnd) }.as_bool() {
+    if !unsafe { IsWindowVisible(d.hwnd) }.as_bool() {
         return None;
     }
     // A tile still growing in (the window has only just minimized): where it will rest.
@@ -4171,16 +4265,16 @@ fn switcher(a: &mut App) {
             preview::close(p);
         }
     }
-    let user_hidden = ds.user_hidden;
-    for d in &mut ds.wins {
-        if auto_hides(&cfg, user_hidden, d) && !d.fs_hidden && !d.tracking && d.drag.is_none() {
-            reveal(d, open, cfg.slide);
-        }
-    }
     if let (true, Some(d)) = (open, ds.wins.first()) {
         // Often enough to catch every Tab press.
         unsafe { SetTimer(Some(d.hwnd), T_SWITCH, 40, None) };
     }
+    if !open {
+        for d in ds.wins.iter_mut().filter(|d| !d.tracking) {
+            d.tuck.peek = false; // gone with the switcher, not after it
+        }
+    }
+    stow(a);
     if open {
         follow_start(a);
     } else {
@@ -4189,7 +4283,7 @@ fn switcher(a: &mut App) {
 }
 
 fn auto_hides(cfg: &DockCfg, user_hidden: bool, d: &Dock) -> bool {
-    cfg.autohide || user_hidden || d.dodge
+    cfg.autohide || user_hidden || d.covered || d.full
 }
 
 /// The pointer is in the top band of `h` (caption, tab strip), where close buttons are.
@@ -4314,7 +4408,7 @@ fn dodge_hooks(on: bool, fg: HWND) {
     DODGE_HOOKS.set((min, loc, pid));
 }
 
-/// Hide or show each dock for a maximized app in front on its display.
+/// The window in front changed, moved, or was maximized or minimized: what follows it does.
 pub fn dodge(a: &mut App) {
     DODGE_PENDING.store(false, std::sync::atomic::Ordering::Relaxed);
     let cfg = a.store.dock.clone();
@@ -4345,44 +4439,42 @@ pub fn dodge(a: &mut App) {
             refresh(a);
         }
     }
-    // Smart hide: also when the window in front merely reaches over the shelf.
-    let covered = |d: &Dock| cfg.smart_hide && crate::sys::covers(d.mon, fg, d.hwnd, d.shelf_screen());
-    let wants: Vec<bool> = a.dock.as_ref().map(|ds| ds.wins.iter().map(|d| on && (crate::sys::maximized_on(d.mon, fg, d.hwnd) || covered(d))).collect()).unwrap_or_default();
-    set_dodge(a, &wants);
+    recheck(a);
 }
 
-/// Each dock's `dodge` state (`wants[i]` for dock i), hiding or showing it unless it's in use.
-fn set_dodge(a: &mut App, wants: &[bool]) {
+/// What covers each display looked at again, and each dock hidden or shown to match. Also run
+/// every second, so a missed event never leaves a dock hidden (or out) for good.
+pub fn recheck(a: &mut App) {
     let cfg = &a.store.dock;
-    let Some(ds) = a.dock.as_mut() else { return };
-    let focus = ds.focus.as_ref().map(|f| f.0);
-    for (wi, d) in ds.wins.iter_mut().enumerate() {
-        let want = wants.get(wi).copied().unwrap_or(false);
-        if want == d.dodge {
-            continue;
-        }
-        d.dodge = want;
-        // In use (pointer on it, dragging, keyboard focus): it hides when that ends.
-        let busy = d.tracking || d.drag.is_some() || focus == Some(wi);
-        if !busy && !d.moving {
-            reveal(d, !auto_hides(cfg, ds.user_hidden, d), cfg.slide);
-        }
-    }
+    let Some(ds) = a.dock.as_ref() else { return };
+    let fg = unsafe { GetForegroundWindow() };
+    // A dock shows while its settings are being changed, and under Start (which sits on it).
+    let settings = a.settings_win.as_ref().is_some_and(|s| s.hwnd == fg);
+    let start = is_start(fg).is_some().then(|| unsafe { MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) });
+    let covers: Vec<(bool, bool)> = ds
+        .wins
+        .iter()
+        .map(|d| {
+            let c = crate::edge::cover(d.mon);
+            let dodges = cfg.dodge && !cfg.autohide && !settings && start != Some(d.mon);
+            // Smart hide: also when the window in front merely reaches over the shelf.
+            let covered = dodges && (crate::sys::maximized_on(d.mon, c.front, d.hwnd) || (cfg.smart_hide && crate::sys::covers(d.mon, c.front, d.hwnd, d.shelf_screen())));
+            (covered, cfg.hide_fullscreen && c.full)
+        })
+        .collect();
+    set_cover(a, &covers);
 }
 
-pub fn check_fullscreen(a: &mut App) {
-    let on = a.store.dock.hide_fullscreen;
+/// What covers each dock's display: (`covered`, `full`) for dock i.
+fn set_cover(a: &mut App, covers: &[(bool, bool)]) {
     let Some(ds) = a.dock.as_mut() else { return };
-    for d in &mut ds.wins {
-        let fs = on && crate::sys::fullscreen_on(d.mon, d.hwnd);
-        if fs != d.fs_hidden {
-            d.fs_hidden = fs;
-            unsafe {
-                let _ = ShowWindow(d.hwnd, if fs { SW_HIDE } else { SW_SHOWNOACTIVATE });
-            }
-            d.dirty = true;
+    for (d, now) in ds.wins.iter_mut().zip(covers) {
+        if (d.covered, d.full) != *now {
+            (d.covered, d.full) = *now;
+            d.pinned = false;
         }
     }
+    stow(a);
 }
 
 /// Unread notifications changed: badges follow.
@@ -4783,6 +4875,36 @@ otes.txt".into() }, DockKind::Separator, DockKind::RecycleBin]);
         }
     }
 
+    /// An app open only on the second display has its icon fetched, its tile found, and is not
+    /// launched again from the first (its tile showed a letter there and never bounced).
+    #[test]
+    fn every_displays_dock_counts() {
+        let mut a = App::new(crate::create_window().unwrap()).unwrap();
+        let mut ds = Docks::new();
+        ds.wins = vec![create().unwrap(), create().unwrap()];
+        let mut s = Slot::blank("rx".into(), SlotKind::App);
+        s.icon = r"c:\no\such.exe".into();
+        s.windows = vec![HWND(9 as _)];
+        ds.wins[1].slots = vec![s];
+        assert_eq!(ds.key_of(HWND(9 as _)).as_deref(), Some("rx"));
+        a.dock = Some(ds);
+        request_icons(&mut a);
+        assert!(a.icon_req.contains(&icon_key(r"c:\no\such.exe")), "asked for");
+        a.dock.take().unwrap().wins.into_iter().for_each(destroy);
+    }
+
+    /// A tile pinned by its program goes by the app's Start entry: name, and an icon that outlives
+    /// the updates that move the program.
+    #[test]
+    fn a_pinned_program_shows_as_its_start_entry() {
+        let names = [crate::launcher::AppEntry { name: "Discord".into(), id: "com.squirrel.Discord".into() }];
+        let mut expand = |id: &str| if id.starts_with("com.") { r"c:\x\discord\discord.exe".to_string() } else { id.to_lowercase() };
+        let shown = face(&names, &mut expand, r"C:\X\Discord\app-1.0.9272\Discord.exe");
+        assert_eq!(shown, ("Discord".into(), crate::launcher::shell_path("com.squirrel.Discord")));
+        let other = face(&names, &mut expand, r"C:\X\tool.exe");
+        assert_eq!(other, ("Tool".into(), r"C:\X\tool.exe".into()));
+    }
+
     #[test]
     fn the_start_button_is_a_drawn_tile_that_matches_no_window() {
         let mut cfg = DockCfg::default();
@@ -5080,6 +5202,81 @@ otepad.exe".into() }, DockKind::Separator, DockKind::File { path: r"C:\Windows".
         }
     }
 
+    /// The whole way round, at real speed: the made-up pointer, the thread that watches it, its
+    /// message, the dock, and back.
+    #[test]
+    fn a_hidden_dock_answers_the_pointer_at_the_edge() {
+        unsafe {
+            let _ = windows::Win32::System::Ole::OleInitialize(None);
+        }
+        let mut a = App::new(crate::create_window().expect("window")).expect("app");
+        a.anim_ok = true;
+        a.store.dock = DockCfg { on: true, seeded: true, hotkey: false, dodge: false, hide_fullscreen: false, ..DockCfg::default() }; // not the desktop's own windows
+        a.store.dock.add(0, DockKind::File { path: r"C:\Windows\notepad.exe".into() });
+        sync(&mut a);
+        // Runs the dock for up to `ms`, or until it is out / away: how long that took.
+        fn run(a: &mut App, ms: u64, until: Option<bool>) -> Option<u128> {
+            let (t, h, mut m) = (Instant::now(), a.dock.as_ref()?.wins[0].hwnd, MSG::default());
+            while t.elapsed().as_millis() < ms as u128 {
+                while unsafe { PeekMessageW(&mut m, Some(h), crate::edge::WM_EDGE, crate::edge::WM_EDGE, PM_REMOVE) }.as_bool() {
+                    on_msg(a, h, m.message, m.wParam, m.lParam);
+                }
+                frame(a);
+                let d = &a.dock.as_ref()?.wins[0];
+                if until.is_some_and(|out| out != d.hidden() && (d.reveal.value - out as u8 as f32).abs() < 0.02) {
+                    return Some(t.elapsed().as_millis());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(4));
+            }
+            None
+        }
+        fn win(a: &mut App) -> &mut Dock {
+            &mut a.dock.as_mut().unwrap().wins[0]
+        }
+        let screen = flight::monitor_rect(win(&mut a).mon).unwrap();
+        let (corner, middle) = ((screen.left + 3, screen.bottom - 1), ((screen.left + screen.right) / 2, (screen.top + screen.bottom) / 2));
+        let hand = crate::edge::test_pointer(middle);
+        assert!(run(&mut a, 2000, Some(true)).is_some(), "shows with nothing in its way");
+        for (covered, full) in [(true, false), (false, true), (true, true)] {
+            set_cover(&mut a, &[(covered, full)]);
+            assert!(run(&mut a, 2000, Some(false)).is_some(), "steps aside ({covered} {full})");
+            run(&mut a, 60, None);
+            assert_eq!(win(&mut a).shown, !full, "no strip over full screen");
+            for _ in 0..3 {
+                hand.to(corner);
+                let t = run(&mut a, 3000, Some(true)).expect("comes out, far from the shelf too");
+                assert!(t < 900 && win(&mut a).shown, "out in {t} ms");
+                assert_eq!(run(&mut a, 500, Some(false)), None, "stays while the pointer does");
+                hand.to(middle);
+                let t = run(&mut a, 3000, Some(false)).expect("goes");
+                assert!(t < 1000, "gone in {t} ms");
+            }
+            // In use, it waits; done, it goes by itself.
+            hand.to(corner);
+            assert!(run(&mut a, 3000, Some(true)).is_some());
+            win(&mut a).drop_at = Some((0.0, 0.0));
+            hand.to(middle);
+            assert_eq!(run(&mut a, 700, Some(false)), None, "something is dragged over it");
+            win(&mut a).drop_at = None;
+            assert!(run(&mut a, 2000, Some(false)).is_some(), "then it goes");
+            // Back for good once nothing is in its way (a video left in place stuck it off screen).
+            set_cover(&mut a, &[(false, false)]);
+            assert!(win(&mut a).shown && run(&mut a, 2000, Some(true)).is_some(), "back");
+            assert_eq!(run(&mut a, 500, Some(false)), None, "and stays");
+        }
+        // The shortcut brings it out where it hides, until the pointer has been on it.
+        set_cover(&mut a, &[(true, false)]);
+        assert!(run(&mut a, 2000, Some(false)).is_some());
+        let h = win(&mut a).hwnd;
+        on_msg(&mut a, h, WM_HOTKEY, WPARAM(HOTKEY_ID as usize), LPARAM(0));
+        assert!(run(&mut a, 2000, Some(true)).is_some());
+        assert_eq!(run(&mut a, 700, Some(false)), None, "waits for the pointer");
+        on_msg(&mut a, h, WM_MOUSELEAVE, WPARAM(0), LPARAM(0));
+        assert!(run(&mut a, 2000, Some(false)).is_some(), "visited: away");
+        a.store.dock.on = false;
+        sync(&mut a);
+    }
+
     #[test]
     fn side_edges_switch_with_a_slide_and_follow_the_position_settings() {
         unsafe {
@@ -5152,10 +5349,10 @@ otepad.exe".into() }, DockKind::Separator, DockKind::File { path: r"C:\Windows".
         assert!(l.shelf_h > h0 && (l.icon - 24.0).abs() < 0.5, "a bigger dock, same icons: {} {}", l.shelf_h, l.icon);
         (a.store.dock.tile, a.store.dock.icon) = (48.0, 0.0);
         // A maximized app in front hides it; restored or minimized, it comes back.
-        set_dodge(&mut a, &[true]);
+        set_cover(&mut a, &[(true, false)]);
         settle(&mut a);
         assert!(win(&a).reveal.value < 0.01, "hidden behind a maximized app");
-        set_dodge(&mut a, &[false]);
+        set_cover(&mut a, &[(false, false)]);
         settle(&mut a);
         assert!(win(&a).reveal.value > 0.99, "back once it isn't");
         a.store.dock.along = 1.0;

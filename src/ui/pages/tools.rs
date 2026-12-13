@@ -46,7 +46,7 @@ impl Ui<'_> {
                 }
                 let key = path_key(&crate::launcher::shell_path(&app.id));
                 match a.thumbs.get(&key) {
-                    Some(img) => g.image(img, cx - 20.0, y + 10.0, 40.0, 40.0, 8.0, 1.0),
+                    Some(img) => g.app_icon(img, cx - 20.0, y + 10.0, 40.0),
                     None => {
                         g.fill_rrect(cx - 20.0, y + 10.0, 40.0, 40.0, 10.0, hex(0xFFFFFF, 0.1));
                         g.text(&app.name.chars().take(1).collect::<String>(), cx - 20.0, y + 10.0, 40.0, 40.0, 16.0, BOLD, Align::Center, WHITE);

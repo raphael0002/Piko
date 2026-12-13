@@ -189,7 +189,7 @@ A glass shelf of app icons at the bottom, left or right edge, magnifying under t
 
 - Running apps, window previews on hover, attention bounce, a downloads stack and recent apps
 - Minimize with **genie** or **scale** into tiles that carry a live thumbnail
-- Auto-hide: never, when maximized, when covered, or always
+- Auto-hide: never, when maximized, when covered, or always. Rest the pointer anywhere along the edge and it comes out, over full-screen apps too
 - One dock per display or one that follows you; icon size per display
 - Hot corners with an on-screen hint
 - Replaces the Windows taskbar, and gives it back when you turn the dock off
@@ -201,7 +201,7 @@ A slim bar across the top, the height of the closed notch so the two read as one
 - Start and the name of the app in front, with its menu
 - Clock, Control Center, battery, volume, network, Bluetooth, keyboard language, search and Task View
 - Now playing, microphone and camera dots, CPU and memory, notifications, and the tray icons behind one button
-- Steps aside behind maximized windows (Smart) and for full-screen games and video
+- Steps aside behind maximized windows (Smart) and for full-screen apps and video; rest the pointer at the top edge and it comes back
 
 ### One theme for everything
 
