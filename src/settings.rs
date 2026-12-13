@@ -2223,7 +2223,42 @@ fn handle(a: &mut App, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                 s.dirty = true;
                 return Some(LRESULT(0));
             }
+            let hwnd = s.hwnd;
             let Some((_, ed)) = s.edit.as_mut() else { return None };
+            if ctrl && matches!(vk, VK_V | VK_A | VK_C | VK_X) {
+                // Clipboard keys. WM_CHAR drops control codes, so Ctrl+V never reached the field before.
+                let whole = ed.focused; // whole value selected: paste/copy/cut act on all of it
+                match vk {
+                    VK_V => {
+                        if let Some(t) = sys::read_clipboard(hwnd) {
+                            if whole {
+                                ed.text.clear();
+                                ed.cursor = 0;
+                                ed.anchor = None;
+                            }
+                            ed.insert(&t);
+                        }
+                    }
+                    VK_A => ed.select_all(),
+                    _ => {
+                        let t = ed.selected().or_else(|| whole.then(|| ed.text.iter().collect()));
+                        if let Some(t) = t {
+                            sys::write_clipboard(hwnd, &t);
+                            if vk == VK_X {
+                                if whole && ed.selected().is_none() {
+                                    ed.text.clear();
+                                    ed.cursor = 0;
+                                } else {
+                                    ed.delete();
+                                }
+                            }
+                        }
+                    }
+                }
+                ed.focused = false;
+                s.dirty = true;
+                return Some(LRESULT(0));
+            }
             ed.focused = false; // any caret movement drops the select-all
             match vk {
                 VK_LEFT => ed.cursor = ed.cursor.saturating_sub(1),
