@@ -306,7 +306,7 @@ fn alive(h: isize) -> bool {
 
 /// Switches Windows' own transitions off for the dock's `windows`, so the genie is their only
 /// minimize animation. They lose Windows' maximize and close animations with it (Muelle's trade);
-/// Piko plays its own close (`closed`), and a window only just shown is left alone until Windows'
+/// their windows close at once (`closed`), and a window only just shown is left alone until Windows'
 /// open animation has played (switching transitions off cuts it short). `true` if some were left
 /// for later: look again in a moment.
 pub fn calm(windows: &[HWND]) -> bool {
@@ -338,8 +338,6 @@ pub fn calm(windows: &[HWND]) -> bool {
 /// Gives one window its transitions back (it is restored without the genie).
 pub fn uncalm(h: HWND) {
     let k = h.0 as isize;
-    // Its own animations would show its copy behind it.
-    let _ = FACE.try_with(|f| f.try_borrow_mut().map(|mut f| f.take_if(|f| f.hwnd == k)));
     if let Ok(mut calmed) = CALMED.lock() {
         if let Some(i) = calmed.iter().position(|&c| c == k) {
             calmed.swap_remove(i);
@@ -357,8 +355,6 @@ pub fn release_all() {
         }
     }
     let _ = SNAPS.try_with(|s| s.try_borrow_mut().map(|mut s| s.clear()));
-    let _ = FACE.try_with(|f| f.try_borrow_mut().map(|mut f| f.take()));
-    let _ = MINIMIZING.try_with(|m| m.try_borrow_mut().map(|mut m| m.take()));
     drop_spare();
 }
 
@@ -379,12 +375,6 @@ pub fn release_everywhere() {
 }
 
 /// The genie can fly this window (its own animation is off).
-/// Window `h`'s close copy is ready (or on its way).
-pub fn has_face(h: HWND) -> bool {
-    let k = h.0 as isize;
-    FACE.with(|f| f.borrow().as_ref().is_some_and(|f| f.hwnd == k)) || SHOT.with(|s| s.borrow().as_ref().is_some_and(|s| s.hwnd == k))
-}
-
 pub fn flies(h: HWND) -> bool {
     CALMED.lock().is_ok_and(|c| c.contains(&(h.0 as isize)))
 }
@@ -645,8 +635,6 @@ pub struct Flight {
     packing: Option<Receiver<Option<Arc<[u8]>>>>,
     /// A restore's full-resolution copy, unpacked while it flies, for its last frame.
     unpacking: Option<Receiver<Option<Px>>>,
-    /// A minimize's close copy, covering where the window was until the strips take off.
-    cover: Option<Face>,
 }
 
 unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -943,460 +931,15 @@ fn foreground() -> HWND {
 
 // ---------------- closing ----------------
 //
-// A calmed window has lost Windows' close animation, and once it is hidden there is nothing left
-// of it to animate. So the window in front is copied now and then (when it comes to the front,
-// on a mouse press — it may be on the close button —, after a move, and every few seconds if the
-// user did something), each copy on an overlay of its own that sits, shown, right behind the
-// window, where nobody sees it. When the window hides, its copy is already there: no frame shows
-// the desktop (showing the copy only then flickered). It comes up above the other windows and
-// shrinks a little as it fades, like Windows'. A move, a minimize or another desktop drops it.
-
-/// Posted by the copying worker when a copy is ready.
-pub const WM_DOCK_FACE: u32 = WM_APP + 94;
-/// Copies at most this often…
-const FACE_GAP: Duration = Duration::from_millis(350);
-/// How far the copy shrinks as it fades (Windows 11's close).
-const CLOSE_SCALE: f32 = 0.94;
-
-/// The window in front, copied and ready to fade.
-struct Face {
-    hwnd: isize,
-    /// Its rectangle when copied (a window moved since is not faded where it no longer is).
-    window: RECT,
-    /// The part of it copied: the overlay's rectangle.
-    visible: RECT,
-    overlay: HWND,
-    comp: Compositor,
-    _target: DesktopWindowTarget,
-    visual: windows::UI::Composition::SpriteVisual,
-}
-
-impl Drop for Face {
-    fn drop(&mut self) {
-        destroy(self.overlay);
-    }
-}
-
-/// A copy being made.
-struct Shot {
-    hwnd: isize,
-    window: RECT,
-    visible: RECT,
-    round: f32,
-    rx: Receiver<Option<Px>>,
-}
-
-thread_local! {
-    static FACE: RefCell<Option<Face>> = const { RefCell::new(None) };
-    static SHOT: RefCell<Option<Shot>> = const { RefCell::new(None) };
-    /// The close copy of a window that has just started minimizing: it still shows the window
-    /// where it was, until the genie's stand-in is up (see `face_minimizing`).
-    static MINIMIZING: RefCell<Option<(Face, Instant)>> = const { RefCell::new(None) };
-    /// The last copy started: which window, when, and the input tick then.
-    static LAST_FACE: std::cell::Cell<Option<(isize, Instant, u32)>> = const { std::cell::Cell::new(None) };
-    /// Until when a close fade plays: the screen then shows it, not the window behind.
-    static FADING: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
-    /// The window in front is being moved or sized by the user (between `MOVESIZESTART` and
-    /// `MOVESIZEEND`): no copy may be parked behind it, it would stay where the drag began.
-    /// The window (0: none).
-    static MOVING: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
-}
-
-/// Drops the parked copy and any copy being made.
-fn drop_face() {
-    FACE.with(|f| f.borrow_mut().take());
-    SHOT.with(|s| s.borrow_mut().take());
-}
-
-/// The user started (`true`) or ended a move or resize of the window in front. Its copy goes at
-/// once, synchronously with the start of the drag; a new one is made where it ends.
-pub fn face_moving(h: HWND, start: bool) {
-    MOVING.set(if start { h.0 as isize } else { 0 });
-    if start {
-        drop_face();
-        LAST_FACE.set(None);
-    } else {
-        face(h, true);
-    }
-}
-
-/// A close fade is on screen (a copy taken now would keep a ghost of the closed window).
-fn fading() -> bool {
-    FADING.get().is_some_and(|t| Instant::now() < t)
-}
-
-fn last_input() -> u32 {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
-    let mut li = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
-    if unsafe { GetLastInputInfo(&mut li) }.as_bool() { li.dwTime } else { 0 }
-}
-
-/// What is drawn of `h`, without its invisible resize borders.
-pub(super) fn frame_bounds(h: HWND) -> Option<RECT> {
-    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
-    let mut r = RECT::default();
-    unsafe { DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut RECT as *mut _, std::mem::size_of::<RECT>() as u32) }.ok()?;
-    (!is_empty(r)).then_some(r)
-}
-
-/// Copies window `h` for its close animation, if it is calmed and on screen. Skipped if copied
-/// less than `FACE_GAP` ago, and unless `fresh`, if it is the same window and the user has done
-/// nothing since (its copy is likely still right).
-pub fn face(h: HWND, fresh: bool) {
-    // A copy kept for a minimize the genie never took (it would stay where its window was).
-    MINIMIZING.with(|m| m.borrow_mut().take_if(|(_, at)| at.elapsed() > Duration::from_secs(1)));
-    unsafe {
-        if !flies(h) || IsIconic(h).as_bool() || !IsWindowVisible(h).as_bool() {
-            return;
-        }
-    }
-    prewarm();
-    let k = h.0 as isize;
-    if MOVING.get() != 0 {
-        return; // copied where the drag ends
-    }
-    // Its copy goes back right behind it (other windows may have come between), if it is still
-    // exactly where the window is; a copy anywhere else is a ghost.
-    let mut now = RECT::default();
-    let _ = unsafe { GetWindowRect(h, &mut now) };
-    FACE.with(|f| {
-        let mut f = f.borrow_mut();
-        match f.as_ref() {
-            Some(face) if face.hwnd == k && face.window == now => place_under(face.overlay, h),
-            Some(_) => drop(f.take()),
-            None => {}
-        }
-    });
-    if fading() {
-        return; // copied once the fade is over (`Closing::step`)
-    }
-    let input = last_input();
-    if let Some((was, at, tick)) = LAST_FACE.get() {
-        if at.elapsed() < FACE_GAP || (!fresh && was == k && tick == input) {
-            return;
-        }
-    }
-    if SHOT.with(|s| s.borrow().is_some()) {
-        return;
-    }
-    let mut window = RECT::default();
-    if unsafe { GetWindowRect(h, &mut window) }.is_err() {
-        return;
-    }
-    let Some(screen) = monitor_rect(unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) }) else { return };
-    let visible = intersect(frame_bounds(h).unwrap_or(window), screen);
-    if is_empty(visible) {
-        return;
-    }
-    let Some(permit) = CapturePermit::acquire() else { return };
-    let layered = unsafe { GetWindowLongW(h, GWL_EXSTYLE) } as u32 & WS_EX_LAYERED.0 != 0;
-    // Windows 11 rounds a window's corners (8 px at 100 %) unless it fills the screen.
-    let round = if unsafe { IsZoomed(h) }.as_bool() { 0.0 } else { 8.0 * unsafe { GetDpiForWindow(h) } as f32 / 96.0 };
-    let (tx, rx) = channel();
-    let worker = std::thread::Builder::new().name("piko-close-copy".into()).spawn(move || {
-        let image = capture(visible, layered);
-        drop(permit);
-        let _ = tx.send(image);
-        crate::sys::post_raw(WM_DOCK_FACE, 0, 0);
-    });
-    if worker.is_ok() {
-        LAST_FACE.set(Some((k, Instant::now(), input)));
-        SHOT.with(|s| *s.borrow_mut() = Some(Shot { hwnd: k, window, visible, round, rx }));
-    }
-}
-
-/// A copy is ready: it goes on a hidden overlay of its own, replacing the last one.
-pub fn face_ready() {
-    let Some(shot) = SHOT.with(|s| s.borrow_mut().take()) else { return };
-    let image = match shot.rx.try_recv() {
-        Ok(Some(image)) => image,
-        Err(TryRecvError::Empty) => {
-            SHOT.with(|s| *s.borrow_mut() = Some(shot));
-            return;
-        }
-        _ => return,
-    };
-    let h = HWND(shot.hwnd as *mut _);
-    // Hidden or moved while it was copied: the copy may show what is behind it.
-    let mut now = RECT::default();
-    if unsafe { !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() || GetWindowRect(h, &mut now).is_err() } || now != shot.window || fading() || MOVING.get() != 0 {
-        LAST_FACE.set(None); // copied again at the next chance
-        return;
-    }
-    // The same window where it was: only the picture changes, on the overlay already parked
-    // behind it (no new window, no change in the stacking order).
-    let reused = FACE.with(|f| {
-        let f = f.borrow();
-        let Some(face) = f.as_ref().filter(|f| f.hwnd == shot.hwnd && f.window == shot.window && f.visible == shot.visible) else { return false };
-        let swap = || -> Result<()> {
-            let surface = crate::gfx::image_surface(image.w, image.h, &image.bgra)?;
-            let brush = face.comp.CreateSurfaceBrushWithSurface(&surface)?;
-            brush.SetStretch(CompositionStretch::Fill)?;
-            face.visual.SetBrush(&brush)
-        };
-        swap().is_ok()
-    });
-    if reused {
-        return;
-    }
-    let made = (|| -> Option<Face> {
-        let comp = crate::gfx::compositor().ok()?;
-        let (overlay, target, root) = create_overlay(&comp, shot.visible)?;
-        activatable(overlay);
-        let build = || -> Result<windows::UI::Composition::SpriteVisual> {
-            let surface = crate::gfx::image_surface(image.w, image.h, &image.bgra)?;
-            let brush = comp.CreateSurfaceBrushWithSurface(&surface)?;
-            brush.SetStretch(CompositionStretch::Fill)?;
-            let visual = comp.CreateSpriteVisual()?;
-            let (w, h) = (image.w as f32, image.h as f32);
-            visual.SetSize(Vector2 { X: w, Y: h })?;
-            visual.SetCenterPoint(Vector3 { X: w / 2.0, Y: h / 2.0, Z: 0.0 })?;
-            visual.SetBrush(&brush)?;
-            if shot.round > 0.0 {
-                let shape = comp.CreateRoundedRectangleGeometry()?;
-                shape.SetSize(Vector2 { X: w, Y: h })?;
-                shape.SetCornerRadius(Vector2 { X: shot.round, Y: shot.round })?;
-                visual.SetClip(&comp.CreateGeometricClipWithGeometry(&shape)?)?;
-            }
-            root.Children()?.InsertAtTop(&visual)?;
-            Ok(visual)
-        };
-        match build() {
-            Ok(visual) => Some(Face { hwnd: shot.hwnd, window: shot.window, visible: shot.visible, overlay, comp, _target: target, visual }),
-            Err(_) => {
-                destroy(overlay);
-                None
-            }
-        }
-    })();
-    if let Some(f) = made {
-        place_under(f.overlay, h);
-        // The old copy goes after the new one is up (both behind the window).
-        FACE.with(|old| *old.borrow_mut() = Some(f));
-    }
-}
-
-/// Lets Windows activate the copy waiting behind its window. When the window goes, Windows
-/// activates the window next in line and brings it to the front, over the copy (the flash before
-/// the fade), unless that is the copy itself: still where it was, it fades, and once it is gone
-/// Windows activates the next window. Owned by a window of Piko's, it stays out of the taskbar
-/// and Alt+Tab (as a tool window, Windows would pass it over). The owner is shown, though of no
-/// size: Alt+Tab lists a window whose owner is hidden as an app of its own (the copy showed there
-/// as a second of the app it copies).
-fn activatable(overlay: HWND) {
-    thread_local! {
-        static OWNER: HWND = unsafe {
-            // Disabled: when the copy goes while active, Windows hands activation to its owner,
-            // which would then take the keyboard from the app that should come forward.
-            let h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("STATIC"), w!(""), WS_POPUP | WS_DISABLED, 0, 0, 0, 0, None, None, None, None).unwrap_or_default();
-            let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
-            h
-        };
-    }
-    unsafe {
-        let owner = OWNER.with(|o| *o);
-        // Owned windows stay above their owner: at the bottom, it leaves the copy free to go right
-        // behind any window (activating the last copy brought it up).
-        let _ = SetWindowPos(owner, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        let ex = GetWindowLongW(overlay, GWL_EXSTYLE) as u32 & !(WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0);
-        SetWindowLongW(overlay, GWL_EXSTYLE, ex as i32);
-        SetWindowLongPtrW(overlay, GWLP_HWNDPARENT, owner.0 as isize);
-    }
-}
-
-/// Shows `overlay` right behind `h`, not on top of everything.
-fn place_under(overlay: HWND, h: HWND) {
-    unsafe {
-        if GetWindow(h, GW_HWNDNEXT).ok() == Some(overlay) && IsWindowVisible(overlay).as_bool() {
-            return; // already there: moving it would only risk a frame of it in front
-        }
-        // Out of the always-on-top layer first (a new overlay starts there), while still hidden.
-        if GetWindowLongW(overlay, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 {
-            let _ = SetWindowPos(overlay, Some(HWND_NOTOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        }
-        let _ = SetWindowPos(overlay, Some(h), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-    }
-}
-
-/// Window `h` has started minimizing (it is already off the screen). Its close copy, parked right
-/// behind it, still shows it where it was: it stays up until the genie's stand-in covers it, since
-/// dropping it now shows what is behind for a frame or two (the flash before the genie).
-pub fn face_minimizing(h: HWND) {
-    let k = h.0 as isize;
-    if let Some(face) = FACE.with(|f| f.borrow_mut().take_if(|f| f.hwnd == k)) {
-        retire(face);
-    }
-}
-
-/// The minimize was handled: a copy the genie didn't take would stay where the window was.
-pub fn minimizing_done() {
-    MINIMIZING.with(|m| m.borrow_mut().take());
-}
-
-/// A close copy that has to go. Its window minimizing (Windows activates the next window, and
-/// that news comes before the minimize's), it is kept until the genie takes over instead.
-fn retire(face: Face) {
-    let h = HWND(face.hwnd as *mut _);
-    if unsafe { IsIconic(h) }.as_bool() && flies(h) {
-        MINIMIZING.with(|m| *m.borrow_mut() = Some((face, Instant::now())));
-    }
-}
-
-/// Window `h` moved, resized, (un)maximized or is minimizing: its copy would show around it, so
-/// it goes (a new one is made when the move ends).
-pub fn face_moved(h: HWND) {
-    let k = h.0 as isize;
-    FACE.with(|f| {
-        let mut f = f.borrow_mut();
-        let Some(face) = f.as_ref().filter(|f| f.hwnd == k) else { return };
-        let mut now = RECT::default();
-        let same = unsafe { GetWindowRect(h, &mut now).is_ok() && !IsIconic(h).as_bool() } && now == face.window;
-        if !same {
-            if let Some(face) = f.take() {
-                retire(face);
-            }
-        }
-    });
-}
-
-/// `fg` came to the front. A copy lives only behind the window in front: the hooks that see its
-/// window move, size and hide follow the front app's process, so a copy left behind another
-/// window would stay where that window was (a ghost, even after it closed). Piko's own windows
-/// in front (a dock menu) keep it: they are passing, and the window can't move meanwhile. A copy's
-/// window gone from view without being hidden (another virtual desktop) drops it too.
-pub fn face_check(fg: HWND) {
-    let k = fg.0 as isize;
-    // A drag whose end went unseen (its app lost the front meanwhile) must not stop every copy.
-    if MOVING.get() != 0 && MOVING.get() != k {
-        MOVING.set(0);
-    }
-    let ours = {
-        let mut pid = 0u32;
-        unsafe { GetWindowThreadProcessId(fg, Some(&mut pid)) };
-        pid == unsafe { windows::Win32::System::Threading::GetCurrentProcessId() }
-    };
-    FACE.with(|f| {
-        let mut f = f.borrow_mut();
-        let Some(face) = f.as_ref() else { return };
-        let h = HWND(face.hwnd as *mut _);
-        if (face.hwnd != k && !ours) || cloaked(h) || !unsafe { IsWindowVisible(h) }.as_bool() || !flies(h) {
-            if let Some(face) = f.take() {
-                retire(face);
-            }
-        }
-    });
-    if !ours {
-        SHOT.with(|s| {
-            s.borrow_mut().take_if(|s| s.hwnd != k);
-        });
-    }
-}
-
-/// DWM hides `h` (another virtual desktop, a suspended Store app).
-fn cloaked(h: HWND) -> bool {
-    let mut c = 0u32;
-    unsafe {
-        let _ = windows::Win32::Graphics::Dwm::DwmGetWindowAttribute(h, windows::Win32::Graphics::Dwm::DWMWA_CLOAKED, &mut c as *mut u32 as *mut _, 4);
-    }
-    c != 0
-}
-
-/// A close animation playing; its overlay goes when it is dropped.
-pub struct Closing {
-    face: Face,
-    until: Instant,
-}
-
-impl Closing {
-    /// Still playing. A window that came over the copy anyway (Windows can refuse Piko the
-    /// front once another app is in the foreground) has the copy moved up among the
-    /// always-on-top windows, under the docks: a frame off screen, rather than the whole fade.
-    pub fn step(&self, now: Instant) -> bool {
-        let overlay = self.face.overlay;
-        if unsafe { GetWindowLongW(overlay, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 == 0 && covered(overlay) {
-            unsafe {
-                let mut after = HWND_TOPMOST;
-                let mut dock = None;
-                while let Ok(d) = FindWindowExW(None, dock, w!("PikoDock"), None) {
-                    (after, dock) = (d, Some(d)); // in z-order: the last is the lowest
-                }
-                let _ = SetWindowPos(overlay, Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-            }
-        }
-        if now >= self.until && !fading() {
-            face(foreground(), true); // the window now in front, without the fade over it
-        }
-        now < self.until
-    }
-}
-
-/// A visible app window is in front of `overlay`, over some of it.
-fn covered(overlay: HWND) -> bool {
-    let mut r = RECT::default();
-    if unsafe { GetWindowRect(overlay, &mut r) }.is_err() {
-        return false;
-    }
-    let mut w = overlay;
-    while let Ok(above) = unsafe { GetWindow(w, GW_HWNDPREV) } {
-        w = above;
-        if unsafe { GetWindowLongW(w, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 != 0 {
-            return false; // always-on-top windows from here up, over every app
-        }
-        let mut a = RECT::default();
-        if unsafe { IsWindowVisible(w).as_bool() && GetWindowRect(w, &mut a).is_ok() } && !is_empty(intersect(a, r)) && !cloaked(w) {
-            return true;
-        }
-    }
-    false
-}
+// A calmed window has lost Windows' close animation and simply goes. Piko plays none of its own
+// (Dec 2026): it could only fade a screen copy taken earlier, which flickered back to old content
+// as the window closed, and stayed on screen when the news of the close was missed.
 
 /// Window `h` was hidden (closed, or put away to the tray). It gets its transitions back, so when
-/// it is shown again Windows opens it with its own animation; and if it is the window last copied,
-/// that copy shrinks a little and fades where it was, over the apps and under the dock.
-pub fn closed(h: HWND, seconds: f32) -> Option<Closing> {
-    let k = h.0 as isize;
-    let was_calm = flies(h);
-    SEEN.with(|s| s.borrow_mut().remove(&k));
-    // Taken before `uncalm`, which drops a copy behind a window that animates itself.
-    let face = FACE.with(|f| f.borrow_mut().take_if(|f| f.hwnd == k));
-    if was_calm {
-        uncalm(h);
-    }
-    if SHOT.with(|s| s.borrow().as_ref().is_some_and(|s| s.hwnd == k)) {
-        SHOT.with(|s| s.borrow_mut().take()); // what it copies now is what is behind it
-    }
-    let face = face?;
-    // Minimized first (to the tray): the genie took it. Moved since its copy: not where it was
-    // (`face_moved` normally drops it before).
-    let mut now = RECT::default();
-    let moved = unsafe { GetWindowRect(h, &mut now) }.is_ok() && now != face.window;
-    if !was_calm || moved || unsafe { IsIconic(h) }.as_bool() {
-        return None;
-    }
-    let play = || -> Result<()> {
-        let c = &face.comp;
-        let ease = c.CreateCubicBezierEasingFunction(Vector2 { X: 0.4, Y: 0.0 }, Vector2 { X: 1.0, Y: 1.0 })?;
-        let duration = TimeSpan { Duration: (seconds * 1e7) as i64 };
-        let fade = c.CreateScalarKeyFrameAnimation()?;
-        fade.InsertKeyFrame(0.0, 1.0)?;
-        fade.InsertKeyFrameWithEasingFunction(1.0, 0.0, &ease)?;
-        fade.SetDuration(duration)?;
-        let shrink = c.CreateVector3KeyFrameAnimation()?;
-        shrink.InsertKeyFrame(0.0, Vector3 { X: 1.0, Y: 1.0, Z: 1.0 })?;
-        shrink.InsertKeyFrameWithEasingFunction(1.0, Vector3 { X: CLOSE_SCALE, Y: CLOSE_SCALE, Z: 1.0 }, &ease)?;
-        shrink.SetDuration(duration)?;
-        face.visual.StartAnimation(h!("Opacity"), &fade)?;
-        face.visual.StartAnimation(h!("Scale"), &shrink)
-    };
-    play().ok()?;
-    let until = Instant::now() + Duration::from_secs_f32(seconds) + Duration::from_millis(50);
-    FADING.set(Some(FADING.get().map_or(until, |t| t.max(until))));
-    // Windows has just activated another window and raised it over the copy: back in front, in
-    // its own layer (moved among the always-on-top windows, it would be off screen for a frame).
-    unsafe {
-        let _ = SetWindowPos(face.overlay, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-    }
-    Some(Closing { face, until })
+/// it is shown again Windows opens it with its own animation.
+pub fn closed(h: HWND) {
+    SEEN.with(|s| s.borrow_mut().remove(&(h.0 as isize)));
+    uncalm(h);
 }
 
 impl Flight {
@@ -1492,7 +1035,6 @@ impl Flight {
             captured: None,
             packing: Some(packing),
             unpacking: None,
-            cover: MINIMIZING.with(|m| m.borrow_mut().take_if(|(f, _)| f.hwnd == hwnd.0 as isize)).map(|(f, _)| f),
         })
     }
 
@@ -1542,7 +1084,6 @@ impl Flight {
             captured: None,
             packing: None,
             unpacking: snap.sharp.and_then(unpack_later),
-            cover: None,
         })
     }
 
@@ -1563,8 +1104,6 @@ impl Flight {
                 };
                 let thumb = *thumb;
                 let Ok(drive) = self.take_off(captured) else { return false };
-                // The strips are where the window was: its close copy would show as they leave.
-                self.cover = None;
                 // The clock starts now, so copying the screen does not eat into the flight.
                 self.phase = Phase::Flying { start: Instant::now(), _drive: drive, stand_in: Some((thumb, 0)) };
                 true
@@ -1849,263 +1388,30 @@ mod tests {
         assert_eq!(back, image);
     }
 
-    /// When its window hides, the copy waiting behind it must already be on screen: sampled
-    /// every few ms, the spot never shows what is behind both (the flash before the fade).
+    /// Closing (Dec 2026): Piko used to park a screen copy behind the window in front and fade it on
+    /// close; it flickered back to old content and could stay behind. Nothing of Piko's may show.
     #[test]
-    #[ignore = "shows a window on screen and reads screen pixels"]
-    fn native_the_copy_is_on_screen_the_moment_its_window_hides() {
-        use windows::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
+    #[ignore = "needs an interactive desktop; shows a small window"]
+    fn native_a_closed_window_leaves_nothing_of_piko_on_screen() {
+        use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, ShowWindow, SW_HIDE, WS_VISIBLE};
         unsafe {
-            // An ordinary window, as apps are (not always on top), brought to the front.
-            let win = CreateWindowExW(WS_EX_TOOLWINDOW, w!("STATIC"), w!("Piko flash test"), WS_POPUP | WS_BORDER, 300, 300, 400, 300, None, None, None, None).expect("window");
-            let _ = ShowWindow(win, SW_SHOW);
-            let _ = SetWindowPos(win, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
-            let pump = || {
-                let mut m = MSG::default();
-                while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
-                    let _ = TranslateMessage(&m);
-                    DispatchMessageW(&m);
-                }
-            };
-            for _ in 0..20 {
-                pump();
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            calm(&[win]);
-            std::thread::sleep(OPENING);
-            calm(&[win]);
-            LAST_FACE.set(None);
-            face(win, true);
-            let t = Instant::now();
-            while FACE.with(|f| f.borrow().is_none()) {
-                assert!(t.elapsed() < Duration::from_secs(3));
-                pump();
-                face_ready();
-            }
-            for _ in 0..10 {
-                pump();
-                std::thread::sleep(Duration::from_millis(16));
-            }
-            // A copy of the composed screen (CAPTUREBLT: layered windows, like the overlay, too).
-            use windows::Win32::Graphics::Gdi::{BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, SelectObject, CAPTUREBLT, SRCCOPY};
-            let dc = GetDC(None);
-            let mem = CreateCompatibleDC(Some(dc));
-            let bmp = CreateCompatibleBitmap(dc, 4, 4);
-            SelectObject(mem, bmp.into());
-            let px = || {
-                let _ = BitBlt(mem, 0, 0, 4, 4, Some(dc), 498, 448, SRCCOPY | CAPTUREBLT);
-                GetPixel(mem, 2, 2).0
-            };
-            let light = |p: u32| (0..3).map(|i| ((p >> (i * 8)) & 255) as i32).sum::<i32>() / 3;
-            assert!(light(px()) > 230, "the window is on screen");
-            // A dark window that comes to the front a moment later, as the window Windows activates
-            // when an app's window is gone (often only once its process ends, after it hid).
-            unsafe extern "system" fn dark_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-                unsafe { DefWindowProcW(h, m, w, l) }
-            }
-            let class = w!("PikoFlashTestDark");
-            let _ = RegisterClassW(&WNDCLASSW {
-                lpfnWndProc: Some(dark_proc),
-                hbrBackground: windows::Win32::Graphics::Gdi::HBRUSH(windows::Win32::Graphics::Gdi::GetStockObject(windows::Win32::Graphics::Gdi::BLACK_BRUSH).0),
-                lpszClassName: class,
-                ..Default::default()
-            });
-            let dark = CreateWindowExW(WS_EX_TOOLWINDOW, class, w!(""), WS_POPUP, 250, 250, 500, 400, None, None, None, None).expect("dark");
-            let _ = SetWindowPos(dark, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-            for _ in 0..5 {
-                pump();
-                std::thread::sleep(Duration::from_millis(16));
-            }
-            let _ = ShowWindow(win, SW_HIDE);
-            let closing = closed(win, 0.5);
-            assert!(closing.is_some());
-            let t = Instant::now();
-            let mut seen = Vec::new();
-            let mut raised = false;
-            while t.elapsed() < Duration::from_millis(160) {
-                seen.push((t.elapsed().as_millis(), light(px())));
-                if !raised && t.elapsed() > Duration::from_millis(50) {
-                    let _ = SetWindowPos(dark, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-                    raised = true;
-                }
-                closing.as_ref().unwrap().step(Instant::now()); // as the dock does every frame
-                pump();
-            }
-            let _ = DestroyWindow(dark);
-            let _ = ReleaseDC(None, dc);
-            FACE.with(|f| f.borrow_mut().take());
-            uncalm(win);
-            let _ = DestroyWindow(win);
-            println!("{seen:?}");
-            // On screen by the next frame (the window went before Piko could know), then fading
-            // from white, it only ever darkens: never gone, then back.
-            let first = seen.iter().position(|s| s.1 > 200).expect("the copy shows");
-            assert!(seen[first].0 <= 17, "the copy is there by the next frame: {seen:?}");
-            let fading = &seen[first..];
-            assert!(fading.iter().all(|s| s.1 > 60), "the copy never leaves the screen: {seen:?}");
-            assert!(fading.windows(2).all(|w| w[1].1 <= w[0].1 + 12), "the copy never leaves the screen: {seen:?}");
-        }
-    }
-
-    /// The close animation with a window this test owns: once calmed it is copied onto an
-    /// overlay behind it; hidden, it gets its transitions back (Windows opens it again with its
-    /// own animation) and the copy fades on screen, then everything is gone.
-    #[test]
-    #[ignore = "needs an interactive desktop and DWM; shows a small window fading out"]
-    fn native_a_hidden_window_fades_out_and_gets_its_transitions_back() {
-        unsafe {
-            let win = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("STATIC"), w!("Piko close test"), WS_OVERLAPPEDWINDOW, 140, 140, 320, 200, None, None, None, None).expect("window");
-            let _ = ShowWindow(win, SW_SHOWNOACTIVATE);
-            let pump = || {
-                let mut m = MSG::default();
-                while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
-                    let _ = TranslateMessage(&m);
-                    DispatchMessageW(&m);
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            };
-            pump();
-            face(win, true);
-            assert!(SHOT.with(|s| s.borrow().is_none()), "not copied while it has its own close animation");
+            let win = CreateWindowExW(WS_EX_TOOLWINDOW, w!("STATIC"), w!("Piko close test"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 200, 160, 360, 240, None, None, None, None).expect("window");
             calm(&[win]);
             std::thread::sleep(OPENING);
             calm(&[win]);
             assert!(flies(win));
-            face(win, true);
-            let t = Instant::now();
-            while FACE.with(|f| f.borrow().as_ref().is_none_or(|f| f.hwnd != win.0 as isize)) {
-                assert!(t.elapsed() < Duration::from_secs(3), "the copy arrives");
-                pump();
-                face_ready(); // the worker's message goes to Piko's main window, absent here
-            }
-            let overlay = FACE.with(|f| f.borrow().as_ref().map(|f| f.overlay)).unwrap();
-            assert!(IsWindowVisible(overlay).as_bool(), "ready, behind the window");
-            assert_eq!(GetWindow(win, GW_HWNDNEXT).ok(), Some(overlay), "right behind it");
-            let _ = SetWindowPos(win, None, 150, 140, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER);
-            face_moved(win);
-            assert!(!IsWindow(Some(overlay)).as_bool(), "a move drops it");
-            LAST_FACE.set(None);
-            face(win, true);
-            let t = Instant::now();
-            while FACE.with(|f| f.borrow().is_none()) {
-                assert!(t.elapsed() < Duration::from_secs(3), "copied again where it is now");
-                pump();
-                face_ready();
-            }
-            let overlay = FACE.with(|f| f.borrow().as_ref().map(|f| f.overlay)).unwrap();
-            LAST_FACE.set(Some((win.0 as isize, Instant::now(), last_input())));
-            face(win, false);
-            assert!(SHOT.with(|s| s.borrow().is_none()), "not copied again so soon");
-            // Another window, behind it.
-            let other = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("STATIC"), w!("Piko close test 2"), WS_OVERLAPPEDWINDOW, 100, 100, 400, 300, None, None, None, None).expect("window");
-            let _ = ShowWindow(other, SW_SHOWNOACTIVATE);
-            calm(&[other]);
-            std::thread::sleep(OPENING);
-            calm(&[other]);
             let _ = ShowWindow(win, SW_HIDE);
-            let c = closed(win, 0.2).expect("it fades");
+            closed(win);
             assert!(!flies(win), "its own transitions are back");
-            assert!(IsWindowVisible(overlay).as_bool(), "the copy is on screen");
-            // The window in front during the fade is not copied yet: its copy would keep the fading
-            // window, and raising the fading copy raises its sibling over that window with it (the
-            // closed window shown frozen for seconds).
-            LAST_FACE.set(None);
-            face(other, true);
-            assert!(SHOT.with(|s| s.borrow().is_none()), "not copied while a close fades over it");
-            let t = Instant::now();
-            while c.step(Instant::now()) {
-                assert!(t.elapsed() < Duration::from_secs(2), "the fade ends");
-                pump();
+            let mut after = None;
+            while let Ok(o) = FindWindowExW(None, after, w!("PikoGenie"), None) {
+                let mut pid = 0;
+                GetWindowThreadProcessId(o, Some(&mut pid));
+                assert!(pid != std::process::id() || !IsWindowVisible(o).as_bool(), "nothing over the closed window");
+                after = Some(o);
             }
-            LAST_FACE.set(None);
-            face(other, true);
-            assert!(SHOT.with(|s| s.borrow().as_ref().is_some_and(|s| s.hwnd == other.0 as isize)), "copied once the fade is over");
-            drop(c);
-            assert!(!IsWindow(Some(overlay)).as_bool(), "nothing left on screen");
-            assert!(closed(win, 0.2).is_none(), "once");
-            SHOT.with(|s| s.borrow_mut().take());
-            uncalm(other);
-            let _ = DestroyWindow(other);
-            let _ = DestroyWindow(win);
-        }
-    }
-
-    /// The drag ghost (Dec 2026): a copy parked behind a window must never be left where the
-    /// window was. A drag drops it at its start and copies again where it ends; the copy of a
-    /// window no longer in front goes (its process's moves aren't watched any more); a copy is
-    /// recycled, not re-created, while its window stays put; and a stale copy is never re-parked.
-    #[test]
-    #[ignore = "needs an interactive desktop and DWM; shows a small window"]
-    fn native_a_copy_never_stays_where_a_dragged_window_was() {
-        unsafe {
-            let win = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("STATIC"), w!("Piko ghost test"), WS_OVERLAPPEDWINDOW, 200, 160, 360, 240, None, None, None, None).expect("window");
-            let _ = ShowWindow(win, SW_SHOWNOACTIVATE);
-            let pump = || {
-                let mut m = MSG::default();
-                while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
-                    let _ = TranslateMessage(&m);
-                    DispatchMessageW(&m);
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            };
-            let copied = |what: &str| {
-                let t = Instant::now();
-                while FACE.with(|f| f.borrow().as_ref().is_none_or(|f| f.hwnd != win.0 as isize)) || SHOT.with(|s| s.borrow().is_some()) {
-                    assert!(t.elapsed() < Duration::from_secs(3), "{what}");
-                    pump();
-                    face_ready();
-                }
-                FACE.with(|f| f.borrow().as_ref().map(|f| (f.overlay, f.window))).unwrap()
-            };
-            calm(&[win]);
-            std::thread::sleep(OPENING);
-            calm(&[win]);
-            LAST_FACE.set(None);
-            face(win, true);
-            let (overlay, at) = copied("the first copy arrives");
-            assert!(IsWindowVisible(overlay).as_bool());
-
-            // Copied again where it stands: the same overlay, only its picture changes.
-            LAST_FACE.set(None);
-            face(win, true);
-            let (again, _) = copied("copied again");
-            assert_eq!(again, overlay, "recycled, not a new window");
-
-            // A drag starts: gone at once, before the window has moved a pixel.
-            face_moving(win, true);
-            assert!(!IsWindow(Some(overlay)).as_bool(), "no copy left at the drag's start");
-            LAST_FACE.set(None);
-            face(win, true);
-            assert!(SHOT.with(|s| s.borrow().is_none()), "nothing copied mid-drag");
-            let _ = SetWindowPos(win, None, 520, 300, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER);
-            face_moving(win, false);
-            let (moved, now) = copied("copied where the drag ended");
-            assert_ne!(now, at);
-            let mut r = RECT::default();
-            let _ = GetWindowRect(moved, &mut r);
-            assert!(r.left >= 520 && r.top >= 300, "the new copy is where the window is: {r:?}");
-
-            // Another app in front: the copy goes (its window's moves are no longer watched).
-            face_check(GetDesktopWindow());
-            assert!(!IsWindow(Some(moved)).as_bool(), "no copy behind a window not in front");
-
-            // A copy whose window moved unseen is dropped, never parked again.
-            LAST_FACE.set(None);
-            face(win, true);
-            let (third, _) = copied("copied once more");
-            let _ = SetWindowPos(win, None, 260, 200, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER);
-            LAST_FACE.set(Some((win.0 as isize, Instant::now(), last_input())));
-            face(win, false);
-            assert!(!IsWindow(Some(third)).as_bool(), "a stale copy is dropped, not re-parked");
-
-            // A drag whose end never arrived: another window in front clears it.
-            face_moving(win, true);
-            face_check(GetDesktopWindow());
-            assert_eq!(MOVING.get(), 0, "a lost drag end doesn't stop every later copy");
-
-            drop_face();
-            uncalm(win);
-            let _ = DestroyWindow(win);
+            destroy(win);
+            release_all();
         }
     }
 

@@ -4079,7 +4079,6 @@ impl App {
             crate::cornerhint::WM_CORNER => crate::cornerhint::on(wp.0, lp.0, self.anim_ok),
             crate::dock::taskband::WM_DOCK_PROGRESS => crate::dock::progress_changed(self),
             crate::dock::WM_DOCK_MIN => crate::dock::minimize_start(self, HWND(wp.0 as *mut _)),
-            crate::dock::flight::WM_DOCK_FACE => crate::dock::flight::face_ready(),
             crate::dock::WM_DOCK_RESTORE => crate::dock::restore_start(self, HWND(wp.0 as *mut _)),
             WM_APP_DRAG if wp.0 == 2 => {
                 let on = self.hit(x, y) == Some(Act::DropSend);
